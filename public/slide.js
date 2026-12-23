@@ -1,0 +1,8 @@
+// A pipe: a smooth line through its points, a frame every half metre, and what is waiting inside it.
+export const R = 2;
+const cr = (a, b, c, d, t) => .5*((2*b)+(-a+c)*t+(2*a-5*b+4*c-d)*t*t+(-a+3*b-3*c+d)*t*t*t);
+export function frameSlide(def) { const P = def.pts, raw = []; for (let i = 0; i < P.length-1; i++) { const a = P[Math.max(0,i-1)], b = P[i], c = P[i+1], d = P[Math.min(P.length-1,i+2)]; for (let k = 0; k < 40; k++) raw.push([0,1,2].map(j => cr(a[j],b[j],c[j],d[j],k/40))); } raw.push(P[P.length-1]);
+  const S = [raw[0]]; let acc = 0; for (let i = 1; i < raw.length; i++) { let a = raw[i-1], b = raw[i], l = Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]); while (acc+l >= .5) { const t = (.5-acc)/l; a = a.map((v,j) => v+(b[j]-v)*t); S.push(a); l = Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]); acc = 0; } acc += l; }
+  const n = S.length, C = S.map(p => [p[0],p[1]+R,p[2]]), T = [], Bn = [], N = []; for (let i = 0; i < n; i++) { const a = C[Math.max(0,i-1)], b = C[Math.min(n-1,i+1)], l = Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]), t = [(b[0]-a[0])/l,(b[1]-a[1])/l,(b[2]-a[2])/l], h = Math.hypot(t[0],t[2])||1, r = [-t[2]/h,0,t[0]/h]; T.push(t); Bn.push(r); N.push([r[1]*t[2]-r[2]*t[1],r[2]*t[0]-r[0]*t[2],r[0]*t[1]-r[1]*t[0]]); }
+  const o = def.open, open = C.map(c => !!o && c[0] > o[0] && c[0] < o[1] && c[1] > o[2] && c[1] < o[3] && c[2] > o[4] && c[2] < o[5]); return { ...def, n, len: (n-1)*.5, C, T, B: Bn, N, open, obs: def.obs || [], bb: [0,1,2].map(j => [Math.min(...C.map(c => c[j]))-3, Math.max(...C.map(c => c[j]))+3]) }; }
+export const obsAngle = (o, t) => o.a+(o.m ? o.m*Math.sin(o.v*t+o.ph) : 0);

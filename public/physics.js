@@ -1,0 +1,103 @@
+// Player physics: collision is against voxels; slides are ridden along their pipe. No DOM, so tests run it too.
+import { R, obsAngle } from './slide.js';
+const CELL = .5; export let slides = []; export const setSlides = s => slides = s;
+export const G = 11.5, JUMP = 6.2, SPEED = 7, HW = 0.32, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
+export class World {
+  constructor(layout) { this.l = layout; this.dyn = []; }
+  cell(x, y, z) { return this.l.cell(x, y, z); }
+  at(x, y, z) { const c = this.cell(Math.floor(x/CELL), Math.floor(y/CELL), Math.floor(z/CELL)); return c !== 0 && c !== 255; }
+  box(x0, y0, z0, x1, y1, z1) {
+    const e = 1e-4, f = Math.floor;
+    for (let y = f((y0+e)/CELL); y <= f((y1-e)/CELL); y++) for (let z = f((z0+e)/CELL); z <= f((z1-e)/CELL); z++) for (let x = f((x0+e)/CELL); x <= f((x1-e)/CELL); x++) { const c = this.cell(x, y, z); if (c !== 0 && c !== 255) return true; }
+    for (const b of this.dyn) if (x1 > b.x[0]+e && x0 < b.x[1]-e && y1 > b.y[0]+e && y0 < b.y[1]-e && z1 > b.z[0]+e && z0 < b.z[1]-e) return true;
+    return false;
+  }
+  hit(p, h) { return this.box(p[0]-HW, p[1], p[2]-HW, p[0]+HW, p[1]+h, p[2]+HW); }
+  // distance along a ray to the first wall
+  ray(o, d, max = 120) {
+    let t = 0, x = Math.floor(o[0]/CELL), y = Math.floor(o[1]/CELL), z = Math.floor(o[2]/CELL);
+    const s = d.map(v => v > 0 ? 1 : -1), dt = d.map(v => Math.abs(CELL/(v || 1e-9)));
+    const c = [x, y, z], m = [0,1,2].map(i => { const f = o[i]/CELL - c[i]; return (d[i] > 0 ? 1-f : f) * dt[i]; }); let ax = 0;
+    while (t < max) {
+      const v = this.cell(c[0], c[1], c[2]);
+      if (v !== 0 && v !== 255) { const n = [0,0,0]; n[ax] = -s[ax]; return this.rayDyn(o, d, { t, n, c: [...c], m: v }); }
+      ax = m[0] < m[1] ? (m[0] < m[2] ? 0 : 2) : (m[1] < m[2] ? 1 : 2); t = m[ax]; m[ax] += dt[ax]; c[ax] += s[ax];
+    }
+    return this.rayDyn(o, d, { t: max, n: [0,1,0], c: null, m: 0 });
+  }
+  rayDyn(o, d, best) {
+    for (const b of this.dyn) { let a = 0, z = best.t, ax = 0; const r = [b.x, b.y, b.z];
+      for (let i = 0; i < 3; i++) { const iv = 1/(d[i] || 1e-9); let p = (r[i][0]-o[i])*iv, q = (r[i][1]-o[i])*iv; if (p > q) [p, q] = [q, p]; if (p > a) { a = p; ax = i; } z = Math.min(z, q); }
+      if (a < z && a > 0 && a < best.t) { const n = [0,0,0]; n[ax] = -Math.sign(d[ax]); best = { t: a, n, c: null, m: 3 }; } }
+    return best;
+  }
+}
+export const newBody = p => ({ p: [...p], v: [0,0,0], h: TALL, ground: false, duck: false, sl: null, cool: 0, burn: 0, ext: [0,0] });
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+export function frame(S, s) {
+  const f = Math.max(0, Math.min(S.n - 1.001, s*2)), i = Math.floor(f), t = f - i, m = (A) => [0,1,2].map(k => A[i][k] + (A[i+1][k]-A[i][k])*t);
+  return { C: m(S.C), T: m(S.T), B: m(S.B), N: m(S.N), open: S.open[i], i };
+}
+export function onSlide(F, th, h) { const r = RIDE - h, s = Math.sin(th)*r, c = -Math.cos(th)*r; return [0,1,2].map(k => F.C[k] + F.B[k]*s + F.N[k]*c); }
+function capture(b) {
+  for (let k = 0; k < slides.length; k++) { const S = slides[k];
+    if (S.bb.some((q, j) => b.p[j] < q[0] || b.p[j] > q[1])) continue;
+    let best = 1e9, bi = 0; for (let i = 0; i < S.n; i++) { const c = S.C[i], d = (c[0]-b.p[0])**2 + (c[1]-b.p[1])**2 + (c[2]-b.p[2])**2; if (d < best) { best = d; bi = i; } }
+    if (bi > S.n - 4) continue;
+    const r = [0,1,2].map(j => b.p[j] - S.C[bi][j]), a = dot(r, S.B[bi]), n = dot(r, S.N[bi]), t = dot(r, S.T[bi]);
+    if (bi === 0 && t < 0) continue;
+    const q = Math.hypot(a, n); if (n > 0.3 || q > R + 0.7 || (S.open[bi] && q < RIDE - 0.55 && b.v[1] < 0 && b.v[1] > -30 && q < 0.9)) continue;
+    if (S.open[bi] && b.v[1] > 1) continue;
+    if (q < RIDE - 0.75) continue;
+    b.sl = { k, s: bi*0.5 + Math.max(0, t), th: Math.atan2(a, -n), w: dot(b.v, S.B[bi])/R, v: Math.max(4, dot(b.v, S.T[bi])), h: 0, vh: 0 }; b.duck = false; return true;
+  }
+  return false;
+}
+// inp: mx (right), mz (forward) in -1..1, jump (pressed this tick), yaw
+export function step(b, inp, dt, w) {
+  b.cool -= dt; b.hop = false; b.die = null;
+  const sn = Math.sin(inp.yaw), cs = Math.cos(inp.yaw);
+  if (b.sl) {
+    const q = b.sl, S = slides[q.k], F = frame(S, q.s), nx = frame(S, q.s + 1), steep = -F.T[1];
+    q.v += (G*1.1*steep + inp.mz*2.5*(Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0) - 0.024*q.v*q.v) * dt; q.v = Math.max(S.kind === 'ice' ? 7 : 5, Math.min(S.kind === 'ice' ? 26 : 22, q.v));
+    // swing up the wall in bends, steer with the stick (relative to where you look)
+    const bend = dot([nx.T[0]-F.T[0], nx.T[1]-F.T[1], nx.T[2]-F.T[2]], F.B), wx = -cs*inp.mx + sn*inp.mz*0.4, wz = sn*inp.mx + cs*inp.mz*0.4;
+    const steer = Math.max(-1, Math.min(1, wx*F.B[0] + wz*F.B[2]));
+    q.w += (-G*1.0/R*Math.sin(q.th) - bend*q.v*q.v/R*0.55 + steer*9.5) * dt; q.w *= Math.exp(-1.6*dt); q.th += q.w*dt;
+    if (q.h > 0 || q.vh > 0) { q.vh -= G*dt; q.h = Math.max(0, q.h + q.vh*dt); if (q.h === 0) q.vh = 0; if (q.h > 1.5) { q.h = 1.5; q.vh = 0; } }
+    if (F.open) { const lim = 1.42; if (Math.abs(q.th) > lim) { q.th = lim*Math.sign(q.th); if (q.w*q.th > 0) q.w *= -0.3; } }
+    q.s += q.v*dt; b.p = onSlide(F, q.th, q.h); b.v = [0,1,2].map(k => F.T[k]*q.v); b.ground = q.h === 0; b.h = TALL;
+    for (const o of S.obs) { const ds = q.s - o.s; if (ds < -.9 || ds > .5) continue; const a = obsAngle(o, inp.t || 0); if (o.t === 'saw' ? Math.abs(q.th - a) < .40 && q.h < .95 && Math.abs(ds) < .55 : o.a*q.th > -.10 && Math.abs(ds) < .4) { b.die = o.t; return; } }
+    if (inp.jump) { b.hop = true;
+      if (F.open) { b.v = [0,1,2].map(k => F.T[k]*q.v*0.75 + F.B[k]*(steer*6.5 + q.w*0.8)); b.v[1] = Math.max(b.v[1], 0) + JUMP; b.p[1] += 0.3; b.sl = null; b.cool = 0.35; b.ground = false; return; }
+      if (q.h === 0) { q.vh = 4.9; q.h = 0.01; } }
+    if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += 2; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
+    return;
+  }
+  // walking and falling
+  const l = Math.hypot(inp.mx, inp.mz), k = l > 1 ? 1/l : 1, sp = SPEED*(b.duck ? 0.55 : 1);
+  const tx = (sn*inp.mz - cs*inp.mx)*k*sp, tz = (cs*inp.mz + sn*inp.mx)*k*sp, acc = b.ground ? (w.cell(Math.floor(b.p[0]*2), Math.floor((b.p[1]-.3)*2), Math.floor(b.p[2]*2)) === 17 ? 1.7 : 14) : (l > 0.1 ? 3.2 : 0.4), f = 1 - Math.exp(-acc*dt);
+  b.v[0] += (tx - b.v[0])*f; b.v[2] += (tz - b.v[2])*f;
+  if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) { b.v[1] = JUMP; b.ground = false; b.hop = true; }
+  b.v[1] = Math.max(-28, b.v[1] - G*dt);
+  const n = Math.max(1, Math.ceil(Math.hypot(...b.v)*dt/0.25)), d = b.v.map(v => v*dt/n);
+  for (let i = 0; i < n; i++) {
+    for (const ax of [0, 2]) {
+      const q = [...b.p]; q[ax] += d[ax]; if (!d[ax]) continue;
+      if (!w.hit(q, b.h)) { b.p = q; continue; }
+      let ok = false; const wantDown = l > 0.1;
+      for (const up of [0.26, 0.52]) { const u = [q[0], b.p[1]+up, q[2]]; if ((b.ground || b.v[1] < 0.5) && !w.hit(u, b.h) && !w.hit([b.p[0], b.p[1]+up, b.p[2]], b.h)) { b.p = u; ok = true; break; } }
+      if (ok) continue;
+      if (!b.duck && wantDown && !w.hit(q, DUCK)) { b.duck = true; b.h = DUCK; b.p = q; continue; }       // duck by itself in tight gaps
+      // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
+      const o = ax === 0 ? 2 : 0; let slip = false; for (const e of [0.12, -0.12, 0.3, -0.3]) { const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { b.p[o] += Math.sign(e)*Math.min(Math.abs(e), 0.06); slip = true; break; } }
+      if (!slip) { b.v[ax] = 0; d[ax] = 0; }
+    }
+    const q = [b.p[0], b.p[1]+d[1], b.p[2]];
+    if (!w.hit(q, b.h)) { b.p = q; b.ground = false; }
+    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -7) b.land = -b.v[1]; if (b.v[1] < -19.5) b.die = 'fall'; b.v[1] = 0; d[1] = 0; b.ground = true; }
+    else { b.v[1] = 0; d[1] = 0; }
+    if (b.cool <= 0 && capture(b)) return;
+  }
+  if (b.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
+}

@@ -34,7 +34,7 @@ On a trackpad or phone the gun fires by itself when it is aimed at something. Tu
 
 - `server/src/gen.rs` digs the dungeon. `server/src/main.rs` runs the shared world.
 - `server/src/bake.rs` builds and lights the rooms (once per dungeon, kept in `rooms-<seed>.v2`). `public/gfx.js` draws them, `public/physics.js` moves you, `public/menu.js` is the start screen.
-- Sound: ambience by Gemini Neon (`public/ambience.js`), physical sounds by Gemini Hydrogen (`public/tones.js`).
+- Sound: ambience by Gemini Neon (`public/ambience.js`), music and reverb by Neon (`public/music.js`), physical sounds by Gemini Hydrogen (`public/tones.js`).
 - `tools/creatures.mjs` sculpts the figures into `public/creatures.bin`.
 
 Build and run the server: `cd server && cargo run --release -- ../public 8666 ../save.json`

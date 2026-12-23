@@ -1,0 +1,6 @@
+// Do two people far out in a great chamber get each other from the server? node tools/pair.mjs <game address>
+const G = process.argv[2].replace(/^http/, 'ws')+'ws', at = [-13500, -1975.8, -22703.3];
+const one = async (name, dx) => { const ws = new WebSocket(G), c = { ws }; ws.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'joined') c.pid = m.pid; if (m.t === 's') { c.s = m; c.n = (c.n || 0)+1; } }; await new Promise((r, n) => { ws.onopen = r; ws.onerror = n; }); ws.send(JSON.stringify({ t: 'join', dev: 'x', slot: 0, key: 'n:'+name, name, color: '#777777' })); for (let i = 0; i < 40 && !c.pid; i++) await new Promise(r => setTimeout(r, 100)); c.iv = setInterval(() => ws.send(JSON.stringify({ t: 'i', pid: c.pid, dev: 'x', p: [at[0]+dx, at[1], at[2]], v: [0,0,0], y: 0, x: 0, f: 1, w: 0 })), 50); return c; };
+const a = await one('Ann', 0), b = await one('Bo', 4); await new Promise(r => setTimeout(r, 12000)); let bad = 0;
+for (const [n, c, o] of [['Ann', a, b], ['Bo', b, a]]) { const p = c.s.pl.find(p => p[0] === o.pid); if (!p || Math.abs(p[3][1]-at[1]) > 1) bad++; console.log(p ? 'ok  ' : 'FAIL', n, 'gets the other one after 12 s at', p?.[3]?.join(), 'updates', c.n); }
+clearInterval(a.iv); clearInterval(b.iv); a.ws.close(); b.ws.close(); process.exitCode = bad ? 1 : 0;

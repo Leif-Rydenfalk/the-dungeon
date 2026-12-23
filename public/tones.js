@@ -94,7 +94,6 @@ export function makeTones(ctx, out) {
   const pinkBuf = makeNoiseBuffer(2.8, 'pink');
   const brownBuf = makeNoiseBuffer(2.8, 'brown');
   const crackleBuf = makeNoiseBuffer(1.6, 'crackle');
-  const irBuf = makeTiledHallIR();
 
   const curveLen = 1024;
   const curve = new Float32Array(curveLen);
@@ -121,16 +120,7 @@ export function makeTones(ctx, out) {
   const wetBus = ctx.createGain();
   wetBus.gain.value = 1.0;
 
-  const convolver = ctx.createConvolver();
-  convolver.normalize = false;
-  convolver.buffer = irBuf;
-
-  const wetReturn = ctx.createGain();
-  wetReturn.gain.value = 0.62;
-
-  wetBus.connect(convolver);
-  convolver.connect(wetReturn);
-  wetReturn.connect(shaper);
+  // the room adds the reverb (audio.js), once, for everything: nothing is connected here
 
   function envAR(g, t, atk, dec, peak, exp = true) {
     const a = Math.max(0.002, atk);

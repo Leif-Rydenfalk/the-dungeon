@@ -1,10 +1,18 @@
 # The Dungeon
 
-A game from a dream: pipes of cold water, white tile, light panels, long dark rooms, and no map. Made to be played by one family on a TV, laptops and phones at once.
+A game from a dream: pipes of cold water, white tile, light panels, long dark rooms, and no map. Everybody is in the same dungeon, and what you take is gone for the next person.
 
-## Play
+**Play it now: https://play.ce-net.com/dungeon/** (computer, phone, tablet, TV browser; up to four controllers on one screen)
 
-1. On the Mac by the TV, double-click **START DUNGEON** and leave its small window open. If the Mac asks about incoming connections, press **Allow**.
+**Read the dream it came from: [DREAM.md](DREAM.md)**
+
+Open source under the [AGPL-3.0](LICENSE). Rust server, three.js page, no accounts, no trackers, no build step for the page.
+
+## Play with your own family
+
+The public dungeon is shared with strangers. To have one of your own:
+
+1. Build the server (below) and start it on the computer by the TV: `dream-dungeon public 8666 save.json`. If the computer asks about incoming connections, allow them.
 2. Write your name, press **START**, scroll down through the levels, press **START** again. You see everybody who has joined, in the level they are in.
 3. **PHONES** shows the code phones scan, on the same wifi. PS5 controllers connect to the Mac by cable or Bluetooth: ✕ to appear, up and down to choose a level, ✕ to go in. Up to four share the screen.
 
@@ -42,4 +50,16 @@ Build and run the server: `cd server && cargo run --release -- ../public 8666 ..
 
 Tests: `node tools/explore.mjs 1,2,3` walks up to every slide, rides it, and walks every level of those dungeons. `node tools/sealed.mjs 11` lists rooms nobody can enter. `node tools/party.mjs` plays a four-player game. Both use the `START DUNGEON` program in this folder; it is the built server (`server/target/release/dream-dungeon`, or your own cargo target folder).
 
-three.js is used under its MIT licence (`public/three.LICENSE.txt`).
+## Put it on the internet
+
+Three settings turn the server into a public one:
+
+- `DUNGEON_URL=https://example.org/dungeon/`: the address players use. With it, nobody can press mega reset or change the rules, a name alone does not open somebody else's progress, and a new dungeon is dug after the elevator has left and everybody is gone.
+- `DUNGEON_PATH=/dungeon`: serve everything below that path.
+- `DUNGEON_BIND=127.0.0.1`: listen only to the web server in front of it.
+
+Positions and hits are reported by the players' own computers, so a cheater can cheat. That is fine for a family; keep it in mind for a public one.
+
+## Licence
+
+The game is AGPL-3.0: use it, change it, sell it, host it, and share your changes under the same terms. three.js is used under its MIT licence (`public/three.LICENSE.txt`).

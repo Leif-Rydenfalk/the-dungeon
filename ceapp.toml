@@ -2,7 +2,7 @@
 [app]
 name    = "game.dungeon"
 version = "0.2.0"
-summary = "a shared procedural dungeon for one family, played in the browser"
+summary = "a shared procedural dungeon from a dream, played in the browser"
 
 [launch]
 contract = 1
@@ -27,5 +27,5 @@ expect_body   = "The Dungeon"
 service = "ce.game.dungeon"
 topic   = "game.dungeon/ctl"
 base    = "http://127.0.0.1:8666"
-summary = "the family dungeon: page, world and players"
+summary = "the dungeon: page, world and players"
 health  = "/"

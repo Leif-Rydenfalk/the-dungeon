@@ -7,3 +7,4 @@ START DUNGEON
 .DS_Store
 rooms-*
 sound/
+dist/

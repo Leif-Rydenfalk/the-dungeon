@@ -21,7 +21,7 @@ fn range(v: &Value, p: V3, pad: f32) -> bool { (0..3).all(|i| { let r = &v[i]; p
 use gen::{Gen, Grid, Rng};
 
 #[derive(Clone)]
-struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], lvl: i64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64 }
+struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], lvl: i64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3 }
 struct Boss { id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
@@ -78,8 +78,8 @@ impl Game {
         for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
         for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); } q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
     }
-    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], lvl: 1, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t } }
-    fn spawn_at(&mut self, i: usize) { let s = &self.lvl["spawns"][(self.players[i].lvl-1) as usize]; let mut p = v3(&s["p"]); let yaw = s["yaw"].as_f64().unwrap() as f32; p[0] += self.rng.r(-1.5, 1.5); p[2] += self.rng.r(-1.0, 1.0); let q = &mut self.players[i]; q.p = p; q.v = [0.0; 3]; q.yaw = yaw; q.hp = q.maxhp; q.dead = 0.0; q.safe = 2.5; let (c, m) = (q.conn, json!({"t":"tp","pid":q.pid,"p":jp(p),"yaw":yaw})); self.to(c, m); }
+    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], lvl: 1, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
+    fn spawn_at(&mut self, i: usize) { let s = &self.lvl["spawns"][(self.players[i].lvl-1) as usize]; let mut p = v3(&s["p"]); let yaw = s["yaw"].as_f64().unwrap() as f32; p[0] += self.rng.r(-1.5, 1.5); p[2] += self.rng.r(-1.0, 1.0); let q = &mut self.players[i]; q.p = p; q.v = [0.0; 3]; q.yaw = yaw; q.hp = q.maxhp; q.dead = 0.0; q.safe = 2.5; q.hold = self.t+1.0; let (c, m) = (q.conn, json!({"t":"tp","pid":q.pid,"p":jp(p),"yaw":yaw})); self.to(c, m); }
     fn pass_turn(&mut self, from: u32) { if !self.turns { return } let on: Vec<u32> = self.players.iter().filter(|p| p.on).map(|p| p.pid).collect(); if on.is_empty() { self.turn = 0; return } let i = on.iter().position(|p| *p == from).map(|i| (i+1)%on.len()).unwrap_or(0); self.turn = on[i]; self.dirty = true; if let Some(i) = self.pi(self.turn) { let n = self.players[i].name.clone(); self.say(&format!("{n}'s turn")); } }
 
     fn hurt(&mut self, i: usize, mut n: f32, by: &str) {
@@ -240,7 +240,7 @@ impl Game {
         if m["t"] == "opt" { if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
         let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
         match m["t"].as_str().unwrap_or("") {
-            "i" if !dead => { let p = &mut self.players[i]; p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { p.w = w } }
+            "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { p.w = w } }
             "burn" => { self.players[i].safe = 0.0; self.players[i].armor = 0.0; self.hurt(i, 9999.0, "lava") }
             "giveup" if !dead => { self.players[i].safe = 0.0; self.players[i].armor = 0.0; self.hurt(i, 9999.0, "gave up") }
             "again" if dead => { self.spawn_at(i) }
@@ -289,6 +289,7 @@ async fn conn(s: WebSocket, g: App) {
 }
 /// The address phones on the same wifi can reach. A VPN often owns the default route, so ask the real network cards first.
 fn lan() -> String {
+    if let Ok(b) = std::env::var("DUNGEON_BIND") { if b != "0.0.0.0" { return b } }
     for n in 0..8 { if let Ok(o) = std::process::Command::new("ipconfig").args(["getifaddr", &format!("en{n}")]).output() { let ip = String::from_utf8_lossy(&o.stdout).trim().to_string(); if !ip.is_empty() && !ip.starts_with("169.254") && ip.parse::<std::net::Ipv4Addr>().is_ok() { return ip } } }
     std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| { s.connect("192.0.2.1:9")?; s.local_addr() }).map(|a| a.ip().to_string()).unwrap_or("localhost".into())
 }
@@ -311,8 +312,10 @@ async fn main() {
         .route("/world.json", get({ let g = g.clone(); move || { let w = g.lock().unwrap().lvl.to_string(); async move { ([(header::CONTENT_TYPE, "application/json")], w) } } })).route("/url", get(move || { let u = format!("http://{}:{port}", lan()); async move { u } }))
         .route("/qr.svg", get(move || async move { let u = format!("http://{}:{port}", lan()); let s = qrcode::QrCode::new(u.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s).into_response() }))
         .fallback_service(tower_http::services::ServeDir::new(root)).layer(gz).layer(nc).with_state(g.clone());
-    let lst = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.unwrap_or_else(|_| { println!("The dungeon is already open on this computer: http://localhost:{port}"); if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).status(); } std::process::exit(1) });
+    let lst = tokio::net::TcpListener::bind((std::env::var("DUNGEON_BIND").unwrap_or("0.0.0.0".into()).as_str(), port)).await.unwrap_or_else(|_| { println!("The dungeon is already open on this computer: http://localhost:{port}"); if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).status(); } std::process::exit(1) });
     println!("\n  THE DUNGEON IS OPEN\n\n  TV / this computer:  http://localhost:{port}\n  Phones on the wifi:  {u2}\n");
+    // on ce-net: say again every ten minutes that this node has the game, because records expire
+    if let Ok(name) = std::env::var("DUNGEON_SERVICE") { std::thread::spawn(move || loop { let ok = std::process::Command::new("ce").args(["discover", "advertise", &name]).stdout(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false); println!("{name} {}", if ok { "announced on ce-net" } else { "could not be announced on ce-net" }); std::thread::sleep(Duration::from_secs(600)); }); }
     // started by double-click: show it on this screen and keep the computer awake while it runs
     if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).spawn(); let _ = std::process::Command::new("caffeinate").args(["-dims", "-w", &std::process::id().to_string()]).spawn(); println!("  Keep this window open while you play. Closing it stops the game; your progress is saved.\n"); }
     axum::serve(lst, app).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await.unwrap_or(()); w2(&g);

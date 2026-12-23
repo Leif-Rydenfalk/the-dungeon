@@ -33,7 +33,7 @@ On a trackpad or phone the gun fires by itself when it is aimed at something. Tu
 ## Change it
 
 - `server/src/gen.rs` digs the dungeon. `server/src/main.rs` runs the shared world.
-- `server/src/bake.rs` builds and lights the rooms (once per dungeon, kept in `rooms-<seed>.v3`). `public/gfx.js` draws them, `public/physics.js` moves you, `public/menu.js` is the start screen.
+- `server/src/bake.rs` builds and lights the rooms (once per dungeon, kept in `rooms-<seed>.v3`). `public/gfx.js` draws them, `public/physics.js` moves you, `public/menu.js` holds the few words of the start screen; `dream()` in `public/main.js` is the picture behind them: the camera drifting through real rooms, and everybody who joined standing in their level.
 - Sound: the building itself (`public/ambience.js`, one steady bed that leans a little by place), one short room reverb (`public/audio.js`), physical sounds by Gemini Hydrogen (`public/tones.js`), music in the arenas and the tower only, by Gemini Neon (`public/music.js`).
 - Rooms: `strange()` in `gen.rs` holds the kinds of room (23 halls, 7 corridors). A new kind is one line there, made of the shapes in `ms()`; nothing solid is allowed just inside a doorway.
 - `tools/creatures.mjs` sculpts the figures into `public/creatures.bin`.

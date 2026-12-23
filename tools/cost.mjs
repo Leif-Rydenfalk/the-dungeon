@@ -1,0 +1,9 @@
+// What one picture costs the graphics chip, place by place: OUT=<folder> node tools/look.mjs <game> tools/cost.mjs
+export default async ({ ev, wait, shot }) => {
+  for (let i = 0; i < 60 && !await ev('return !!window.__dd'); i++) await wait(300);
+  await ev(`document.querySelector('#name').value='Tess'; document.querySelector('#name').oninput(); window.__dd.enter(true)`); await wait(2500);
+  const list = await ev(`const d=window.__dd,W=d.L.w,out=[['first room',null]],seen={}; for(const q of W.rooms){ const b=q.b,a=(b[1]-b[0])*(b[5]-b[4]); const k=q.th+q.l; if((seen[k]||0)>=1||a<90) continue; seen[k]=1; out.push([q.th+' '+q.l,[(b[0]+b[1])/2+1.5,b[2]+.6,b[4]+1.6]]); } return out.slice(0,${+process.env.MAX || 9})`);
+  const only = process.env.ONLY ? process.env.ONLY.split(',') : null; let n = 0;
+  for (const [name, p] of list) { if (only && !only.some(o => name.startsWith(o))) continue; await ev(`const l=window.__dd.locals[0]; if(${JSON.stringify(p)}) l.body.p=${JSON.stringify(p)}; l.body.v=[0,0,0]; l.yaw=0; l.pitch=0;`); await wait(p ? 1800 : 500);
+    console.log(name.padEnd(12), await ev(`const d=window.__dd,g=d.ren.getContext(),b=new Uint8Array(4),P=d.post,f=P.render.bind(P); let a=null; const o=P.render; P.render=(s,w,v)=>{a=[s,w,v]}; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); delete P.render; if(!a) return 'nothing drawn'; const t=[]; for(let i=0;i<9;i++){ const s=performance.now(); f(...a); g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,b); t.push(performance.now()-s); } t.sort((x,y)=>x-y); return t[4].toFixed(1)+' ms (best '+t[0].toFixed(1)+') at '+P.w+'x'+P.h+', '+(t[4]/(P.w*P.h)*1e6).toFixed(1)+' ms per million'`)); if (process.env.OUT) await shot(process.env.OUT+'/'+String(n++).padStart(2, '0')+'-'+name.replace(/ /g, '-')+'.jpg'); }
+};

@@ -1,15 +1,16 @@
 //! Dream dungeon server. One world, shared by everyone, that never resets by itself:
 //! taken loot, dead monsters, pulled levers and broken walls stay that way until "reset".
 mod bake;
+mod codes;
 mod gen;
-use axum::{extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State}, http::{header, HeaderValue}, response::{IntoResponse, Response}, routing::get, Router};
+use axum::{extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Extension}, http::{header, HeaderValue, StatusCode}, response::{IntoResponse, Response}, routing::get, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 use tokio::sync::mpsc;
 
 type V3 = [f32; 3];
-fn v3(v: &Value) -> V3 { let f = |i: usize| v[i].as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-4000.0, 4000.0) as f32; [f(0), f(1), f(2)] }
+fn v3(v: &Value) -> V3 { let f = |i: usize| v[i].as_f64().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-40000.0, 40000.0) as f32; [f(0), f(1), f(2)] }
 fn sub(a: V3, b: V3) -> V3 { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
 fn add(a: V3, b: V3, k: f32) -> V3 { [a[0]+b[0]*k, a[1]+b[1]*k, a[2]+b[2]*k] }
 fn len(a: V3) -> f32 { (a[0]*a[0]+a[1]*a[1]+a[2]*a[2]).sqrt() }
@@ -28,23 +29,36 @@ struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
 struct Drop { id: u32, k: char, p: V3, from: V3, n: i64 }
 struct Lift { id: String, x: [f32; 2], z: [f32; 2], y0: f32, y1: f32, y: f32, speed: f32, dir: f32, wait: f32 }
 
+/// what has changed behind people's backs. A place nobody is near turns into another one: chambers as soon as the last person has left, rooms a little later.
+/// Everybody gets the same count, and works out the same place from it.
+#[derive(Default)] struct Turns { land: HashMap<usize, u32>, room: HashMap<usize, u32>, near: HashMap<(bool, usize), f64>, boxes: Vec<[f32; 6]>, next: f64 }
+impl Turns {
+    fn new(lvl: &Value) -> Self { Turns { boxes: lvl["rooms"].as_array().into_iter().flatten().map(|r| std::array::from_fn(|i| r["b"][i].as_f64().unwrap_or(0.0) as f32)).collect(), ..Default::default() } }
+    fn slot(p: V3) -> Option<usize> { if p[1] > -1000.0 { return None } let (x, z) = ((p[0]/3000.0+4.5).round() as i32, ((p[2]+9000.0)/3000.0+4.5).round() as i32); ((0..10).contains(&x) && (0..10).contains(&z)).then_some((x+z*10) as usize) }
+    /// true if some place changed
+    fn pass(&mut self, t: f64, who: &[V3]) -> bool { if t < self.next { return false } self.next = t+0.5;
+        for p in who { if let Some(i) = Self::slot(*p) { self.near.insert((true, i), t); } else { for (i, b) in self.boxes.iter().enumerate() { let d = |k: usize| (b[k*2]-p[k]).max(p[k]-b[k*2+1]).max(0.0); if d(0).hypot(d(2)) < 42.0 && d(1) < 14.0 { self.near.insert((false, i), t); } } } }
+        let gone: Vec<(bool, usize)> = self.near.iter().filter(|(k, s)| t-**s > if k.0 { 1.2 } else { 6.0 }).map(|(k, _)| *k).collect(); for k in &gone { self.near.remove(k); *(if k.0 { &mut self.land } else { &mut self.room }).entry(k.1).or_insert(0) += 1; } !gone.is_empty() }
+    fn out(m: &HashMap<usize, u32>) -> Vec<[usize; 2]> { m.iter().map(|(k, v)| [*k, *v as usize]).collect() }
+    fn back(v: &Value) -> HashMap<usize, u32> { v.as_array().into_iter().flatten().filter_map(|e| Some((e[0].as_u64()? as usize, e[1].as_u64()? as u32))).collect() }
+}
 struct Game {
     lvl: Value, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
     players: Vec<Player>, mobs: Vec<Mob>, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
     taken: HashSet<usize>, veins: HashMap<usize, i64>, doors: HashSet<String>, lamps: [bool; 3], dark: bool, dark_cd: f32, 
-    elev: f32, won: bool, time: f64, pvp: bool, turns: bool, turn: u32, dirty: bool, save_dirty: bool,
+    turns_at: Turns, elev: f32, won: bool, time: f64, pvp: bool, turns: bool, turn: u32, dirty: bool, save_dirty: bool,
     conns: HashMap<u64, mpsc::Sender<String>>, lob: HashMap<u64, Vec<(String, i64)>>,
 }
 
 const MAXP: usize = 16;
-/// Open to strangers (DUNGEON_URL is the address they use): nobody can erase or change the shared world, a name alone
-/// does not open somebody else's progress, and one noisy connection cannot drown the others.
-fn public() -> Option<&'static str> { static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); P.get_or_init(|| std::env::var("DUNGEON_URL").ok()).as_deref() }
-const WALKED: [u64; 2] = [4, 11]; // dungeons walked from end to end by tools/explore.mjs; a public world only uses these
+const GEN: i64 = 4; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+/// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
+const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
+fn coded() -> bool { static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *P.get_or_init(|| std::env::var_os("DUNGEON_ROOMS").is_some()) }
 impl Game {
     fn new(seed: u64) -> Self {
         let t = std::time::Instant::now(); let lvl = Gen::build(seed); println!("dungeon {seed}: {} rooms per level, made in {:?}", lvl["counts"], t.elapsed()); let g = Grid::new(lvl.clone());
-        let mut s = Game { lvl, seed, g, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: false, dark_cd: 4.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, conns: HashMap::new(), lob: HashMap::new() };
+        let turns_at = Turns::new(&lvl); let mut s = Game { lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: false, dark_cd: 4.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, conns: HashMap::new(), lob: HashMap::new() };
         s.populate(); s
     }
     fn populate(&mut self) {
@@ -64,14 +78,14 @@ impl Game {
     fn say(&self, t: &str) { self.all(json!({"t":"say","m":t})); }
     fn pi(&self, pid: u32) -> Option<usize> { self.players.iter().position(|p| p.pid == pid) }
 
-    fn world(&self) -> Value { json!({"t":"w","taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"open":public().is_some(),"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.lvl,p.on])).collect::<Vec<_>>()}) }
-    fn save(&self) -> Value { json!({"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"gen":3,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
+    fn world(&self) -> Value { json!({"t":"w","tl":Turns::out(&self.turns_at.land),"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.lvl,p.on])).collect::<Vec<_>>()}) }
+    fn save(&self) -> Value { json!({"tl":Turns::out(&self.turns_at.land),"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
         "mobs":self.mobs.iter().filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
         "drops":self.drops.iter().map(|d| json!([d.k.to_string(),jp(d.p),d.n])).collect::<Vec<_>>(),
         "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"lvl":p.lvl,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
     fn load(&mut self, s: &Value) {
         let us = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect::<Vec<_>>()).unwrap_or_default();
-        self.taken = us(&s["taken"]).into_iter().map(|x| x as usize).collect();
+        self.turns_at.land = Turns::back(&s["tl"]); self.turns_at.room = Turns::back(&s["tr"]); self.taken = us(&s["taken"]).into_iter().map(|x| x as usize).collect();
         for v in s["veins"].as_array().into_iter().flatten() { self.veins.insert(v[0].as_u64().unwrap_or(0) as usize, v[1].as_i64().unwrap_or(0)); }
         self.doors = s["doors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         for i in 0..3 { self.lamps[i] = s["lamps"][i].as_bool().unwrap_or(i != 1); }
@@ -129,7 +143,7 @@ impl Game {
     }
 
     fn tick(&mut self, dt: f32) {
-        self.t += dt as f64; let on = self.players.iter().any(|p| p.on); if !on { return } if !self.won { self.time += dt as f64; }
+        self.t += dt as f64; { let who: Vec<V3> = self.players.iter().filter(|p| p.on).map(|p| p.p).collect(); if self.turns_at.pass(self.t, &who) { self.dirty = true; self.save_dirty = true; } } let on = self.players.iter().any(|p| p.on); if !on { return } if !self.won { self.time += dt as f64; }
         // players: respawn, new level, pick things up
         for i in 0..self.players.len() {
             if !self.players[i].on { continue }
@@ -231,16 +245,15 @@ impl Game {
     fn msg(&mut self, conn: u64, m: &Value) {
         let s = |k: &str, n: usize| m[k].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(n).collect::<String>();
         if m["t"] == "join" {
-            let (key, name, color) = (s("key", 40), s("name", 12), s("color", 7)); if key.is_empty() { return } let key = if public().is_some() { format!("{key}|{}", s("dev", 40)) } else { key }; let color = if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) { color } else { "#66ccff".into() };
+            let (key, name, color) = (s("key", 40), s("name", 12), s("color", 7)); if key.is_empty() { return } let color = if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) { color } else { "#66ccff".into() };
             if self.players.iter().filter(|p| p.on).count() >= MAXP { self.to(conn, json!({"t":"say","m":"The dungeon is full"})); return }
             let dev = s("dev", 40); let now = self.t;
             if let Some(p) = self.players.iter().find(|p| p.key == key) { if p.on && p.conn != conn && p.dev != dev { self.to(conn, json!({"t":"taken","slot":m["slot"],"name":name})); return } }
-            let i = match self.players.iter().position(|p| p.key == key) { Some(i) => { let p = &mut self.players[i]; p.conn = conn; p.on = true; p.name = name; p.color = color; p.dead = 0.0; i } None => { while public().is_some() && self.players.len() > 150 { let Some(o) = (0..self.players.len()).filter(|i| !self.players[*i].on).min_by(|a, b| self.players[*a].seen.total_cmp(&self.players[*b].seen)) else { break }; self.players.remove(o); } let p = self.fresh(conn, &key, &name, &color); self.players.push(p); self.players.len()-1 } };
+            let i = match self.players.iter().position(|p| p.key == key) { Some(i) => { let p = &mut self.players[i]; p.conn = conn; p.on = true; p.name = name; p.color = color; p.dead = 0.0; i } None => { while self.players.len() > 150 { let Some(o) = (0..self.players.len()).filter(|i| !self.players[*i].on).min_by(|a, b| self.players[*a].seen.total_cmp(&self.players[*b].seen)) else { break }; self.players.remove(o); } let p = self.fresh(conn, &key, &name, &color); self.players.push(p); self.players.len()-1 } };
             if let Some(l) = m["lvl"].as_i64() { if l >= 1 && l < self.players[i].lvl { self.players[i].lvl = l; } }
             self.players[i].dev = dev; self.players[i].seen = now; let (pid, n) = (self.players[i].pid, self.players[i].name.clone()); self.to(conn, json!({"t":"joined","slot":m["slot"],"pid":pid})); self.spawn_at(i); if self.turns && self.pi(self.turn).map(|j| !self.players[j].on).unwrap_or(true) { self.turn = pid; } self.dirty = true; self.save_dirty = true; self.say(&format!("{n} joined")); return
         }
-        if public().is_some() && (m["t"] == "reset" || m["t"] == "opt") { return }
-        if m["t"] == "reset" { let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF; self.reset(gen::good_seed(seed)); return }
+        if m["t"] == "reset" { let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF; self.reset(if coded() { *WALKED.iter().find(|s| **s != self.seed).unwrap() } else { gen::good_seed(seed) }); return }
         if m["t"] == "lobby" { let v: Vec<(String, i64)> = m["who"].as_array().into_iter().flatten().take(5).filter_map(|w| Some((w[0].as_str()?.chars().filter(|c| !c.is_control()).take(12).collect(), w[1].as_i64()?.clamp(1, 4)))).collect(); if v.is_empty() { self.lob.remove(&conn); } else { self.lob.insert(conn, v); } let w = self.world(); self.all(w); return }
         if m["t"] == "opt" { if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
         let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
@@ -274,25 +287,73 @@ impl Game {
     fn gone(&mut self, i: usize) { let (n, pid) = (self.players[i].name.clone(), self.players[i].pid); self.say(&format!("{n} left")); if self.turn == pid { self.pass_turn(pid) } self.save_dirty = true; self.dirty = true; }
 }
 
+/// read a saved world, or start one. A save from an older generator keeps its people and what they carry, but the dungeon is dug anew.
+fn revive(save: &std::path::Path, away: u64, seed: impl FnOnce(Option<u64>) -> u64) -> Game {
+    let old = std::fs::read(save).ok().and_then(|s| match serde_json::from_slice::<Value>(&s) { Ok(v) => Some(v), Err(e) => { println!("save file is damaged ({e}); keeping it as .damaged.json"); let _ = std::fs::rename(save, save.with_extension("damaged.json")); None } });
+    let Some(v) = old else { return Game::new(seed(None)) }; let was = v["seed"].as_str().and_then(|s| s.parse::<u64>().ok());
+    // back after a while: it was a dream, so it is another dungeon. What people carry they keep
+    let long = std::fs::metadata(save).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > away);
+    if v["gen"] == GEN && !long { if let Some(s) = was { let mut g = Game::new(s); g.load(&v); println!("continuing the saved dungeon ({})", save.display()); return g } }
+    if v["gen"] != GEN { let _ = std::fs::copy(save, save.with_extension("older-dungeon.json")); } let mut g = Game::new(seed(was)); let mut p = json!({"players":v["players"],"pvp":v["pvp"],"turns":v["turns"]}); for q in p["players"].as_array_mut().into_iter().flatten() { q["lvl"] = json!(q["lvl"].as_i64().unwrap_or(1).min(3)) }
+    g.load(&json!({"mobs":g.save()["mobs"],"players":p["players"],"pvp":p["pvp"],"turns":p["turns"]})); g.save_dirty = true; g
+}
+/// write the world down if anything changed. Before a mega reset replaces a dungeon on disk, the old one is put aside.
+fn write(g: &App, sv: &std::path::Path) {
+    let s = { let mut g = hold(g); if !g.save_dirty { return } g.save_dirty = false; g.save() };
+    if let Some(o) = std::fs::read(sv).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) { if o["seed"] != s["seed"] { let _ = std::fs::copy(sv, sv.with_extension(format!("before-reset-{}.json", o["seed"].as_str().unwrap_or("x")))); } }
+    let t = sv.with_extension("tmp"); if std::fs::write(&t, s.to_string()).and_then(|_| std::fs::rename(&t, sv)).is_err() { hold(g).save_dirty = true; eprintln!("could not save to {}", sv.display()) }
+}
+fn hold(g: &App) -> std::sync::MutexGuard<'_, Game> { g.lock().unwrap_or_else(|e| e.into_inner()) }
+/// one step of the world, and what everybody sees of it
+fn beat(g: &App) { let mut g = hold(g); g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } }
+
 type App = Arc<Mutex<Game>>;
 /// finished blocks of the current dungeon. Whatever a player is waiting for is built first, the rest in the background.
-struct Shop { seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, stop: std::sync::atomic::AtomicBool, kept: std::sync::atomic::AtomicBool }
+struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, stop: std::sync::atomic::AtomicBool, kept: std::sync::atomic::AtomicBool }
 impl Shop {
-    fn open(w: &Value, dir: &std::path::Path) -> Arc<Shop> { let file = dir.join(format!("rooms-{}.v3", w["seed"].as_str().unwrap_or(""))); let t = std::time::Instant::now(); let world = bake::World::new(w); let list = bake::blocks(&world); let mut kept: HashMap<(i32, i32, i32), Arc<Vec<u8>>> = HashMap::new(); let mut ks = vec![]; if let Ok(d) = std::fs::read(&file) { let i = |o: usize| i32::from_le_bytes(d[o..o+4].try_into().unwrap()); let n = i(0) as usize; if n == list.len() && d.len() > n+4 { ks = d[4..4+n].to_vec(); let mut o = 4+n; while o+16 <= d.len() { let l = i(o+12) as usize; if o+16+l > d.len() { break } kept.insert((i(o), i(o+4), i(o+8)), Arc::new(d[o+16..o+16+l].to_vec())); o += 16+l; } } } let full = kept.len() == list.len(); let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2); let step = list.len()/n+1; let sides = if !ks.is_empty() { ks } else { std::thread::scope(|s| { let hs: Vec<_> = list.chunks(step).map(|c| { let w = &world; s.spawn(move || { let mut e = bake::Eye::new(w); c.iter().map(|b| e.sides(b.0, b.1, b.2)).collect::<Vec<_>>() }) }).collect(); hs.into_iter().flat_map(|h| h.join().unwrap()).collect() }) }; println!("{} blocks mapped in {:?}", list.len(), t.elapsed()); let s = Arc::new(Shop { seed: w["seed"].as_str().unwrap_or("").into(), world, list, sides, done: Mutex::new(kept), busy: Default::default(), file, stop: Default::default(), kept: Default::default() });
+    fn open(w: &Value, dir: &std::path::Path) -> Arc<Shop> { let file = dir.join(format!("rooms-{}.v{GEN}", w["seed"].as_str().unwrap_or(""))); let t = std::time::Instant::now(); let world = bake::World::new(w); let list = bake::blocks(&world); let (kept, ks) = Shop::index(&file, list.len()).unwrap_or_default(); let full = kept.len() == list.len(); let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2); let step = list.len()/n+1; let sides = if !ks.is_empty() { ks } else { std::thread::scope(|s| { let hs: Vec<_> = list.chunks(step).map(|c| { let w = &world; s.spawn(move || { let mut e = bake::Eye::new(w); c.iter().map(|b| e.sides(b.0, b.1, b.2)).collect::<Vec<_>>() }) }).collect(); hs.into_iter().flat_map(|h| h.join().unwrap()).collect() }) }; println!("{} blocks mapped in {:?}", list.len(), t.elapsed()); let s = Arc::new(Shop { seed: w["seed"].as_str().unwrap_or("").into(), world, list, sides, at: Mutex::new(kept), done: Default::default(), busy: Default::default(), file, stop: Default::default(), kept: Default::default() });
         if full { println!("every room was already lit"); return s }
         // near the start of each level first, one quiet thread less than the machine has
         let mut order: Vec<_> = s.list.clone(); let sp: Vec<V3> = w["spawns"].as_array().unwrap().iter().map(|p| v3(&p["p"])).collect(); order.sort_by_key(|b| sp.iter().enumerate().map(|(i, p)| (len(sub([b.0 as f32*12.0+6.0, b.1 as f32*12.0+4.0, b.2 as f32*12.0+6.0], *p)) as i32)+i as i32*25).min().unwrap()); let q = Arc::new(Mutex::new(order.into_iter())); let total = s.list.len(); for k in 0..(n/2).max(1) { let (s, q) = (s.clone(), q.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let mut e = bake::Eye::new(&s.world); loop { if s.stop.load(std::sync::atomic::Ordering::Relaxed) { return } let Some(b) = q.lock().unwrap_or_else(|e| e.into_inner()).next() else { println!("all rooms lit in {:?}", t.elapsed()); s.keep(); return }; let w = std::time::Instant::now(); s.make(&mut e, b); if k == 0 { let d = s.done.lock().unwrap_or_else(|e| e.into_inner()).len(); if d%200 < 2 { println!("{d} of {total} rooms lit") } } std::thread::sleep(w.elapsed()/4); } }); } s }
-    fn keep(&self) { let d = self.done.lock().unwrap_or_else(|e| e.into_inner()); if d.len() < self.list.len() || std::env::var_os("DUNGEON_NO_CACHE").is_some() || self.kept.swap(true, std::sync::atomic::Ordering::Relaxed) { return } let mut o = Vec::with_capacity(1 << 26); o.extend((self.list.len() as i32).to_le_bytes()); o.extend(&self.sides); for (k, v) in d.iter() { for i in [k.0, k.1, k.2, v.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(v.iter()) } drop(d); let t = self.file.with_extension("tmp"); if std::fs::write(&t, o).and_then(|_| std::fs::rename(&t, &self.file)).is_err() { eprintln!("could not keep the lit rooms") } else if let Ok(d) = std::fs::read_dir(self.file.parent().unwrap_or(std::path::Path::new("."))) { for e in d.flatten() { let n = e.file_name().to_string_lossy().to_string(); if n.starts_with("rooms-") && n.ends_with(".v3") && e.path().file_name() != self.file.file_name() { let _ = std::fs::remove_file(e.path()); } } } }
-    fn make(&self, e: &mut bake::Eye, b: (i32, i32, i32)) -> Arc<Vec<u8>> { if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(&b) { return v.clone() } if !self.busy.lock().unwrap_or_else(|e| e.into_inner()).insert(b) { loop { std::thread::sleep(Duration::from_millis(3)); if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(&b) { return v.clone() } } } let v = Arc::new(e.block(b.0, b.1, b.2)); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); v }
+    /// where every lit room is in the file, without reading the rooms themselves
+    fn index(file: &std::path::Path, want: usize) -> Option<(HashMap<(i32, i32, i32), (u64, usize)>, Vec<u8>)> { use std::os::unix::fs::FileExt; let f = std::fs::File::open(file).ok()?; let size = f.metadata().ok()?.len(); let mut h = [0u8; 16]; f.read_exact_at(&mut h[..4], 0).ok()?; let i = |h: &[u8], o: usize| i32::from_le_bytes(h[o..o+4].try_into().unwrap()); if i(&h, 0) as usize != want { return None } let mut ks = vec![0; want]; f.read_exact_at(&mut ks, 4).ok()?; let (mut o, mut m) = (4+want as u64, HashMap::new()); while o+16 <= size { f.read_exact_at(&mut h, o).ok()?; let l = i(&h, 12) as u64; if o+16+l > size { break } m.insert((i(&h, 0), i(&h, 4), i(&h, 8)), (o+16, l as usize)); o += 16+l; } Some((m, ks)) }
+    fn have(&self, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> { if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) } let (o, l) = *self.at.lock().unwrap_or_else(|e| e.into_inner()).get(b)?; use std::os::unix::fs::FileExt; let mut v = vec![0; l]; std::fs::File::open(&self.file).ok()?.read_exact_at(&mut v, o).ok()?; Some(Arc::new(v)) }
+    fn ready(&self) -> bool { self.at.lock().unwrap_or_else(|e| e.into_inner()).len() == self.list.len() }
+    fn keep(&self) { let d = self.done.lock().unwrap_or_else(|e| e.into_inner()); if d.len() < self.list.len() || std::env::var_os("DUNGEON_NO_CACHE").is_some() || self.kept.swap(true, std::sync::atomic::Ordering::Relaxed) { return } let mut o = Vec::with_capacity(1 << 26); o.extend((self.list.len() as i32).to_le_bytes()); o.extend(&self.sides); for (k, v) in d.iter() { for i in [k.0, k.1, k.2, v.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(v.iter()) } drop(d); let t = self.file.with_extension("tmp"); if std::fs::write(&t, o).and_then(|_| std::fs::rename(&t, &self.file)).is_err() { eprintln!("could not keep the lit rooms") } else if coded() { if let Some((m, _)) = Shop::index(&self.file, self.list.len()) { if m.len() == self.list.len() { *self.at.lock().unwrap_or_else(|e| e.into_inner()) = m; self.done.lock().unwrap_or_else(|e| e.into_inner()).clear(); } } } else if let Ok(d) = std::fs::read_dir(self.file.parent().unwrap_or(std::path::Path::new("."))) { for e in d.flatten() { let n = e.file_name().to_string_lossy().to_string(); if n.starts_with("rooms-") && n.contains(".v") && e.path().file_name() != self.file.file_name() { let _ = std::fs::remove_file(e.path()); } } } }
+    fn make(&self, e: &mut bake::Eye, b: (i32, i32, i32)) -> Arc<Vec<u8>> { if let Some(v) = self.have(&b) { return v } if !self.busy.lock().unwrap_or_else(|e| e.into_inner()).insert(b) { loop { std::thread::sleep(Duration::from_millis(3)); if let Some(v) = self.have(&b) { return v } } } let v = Arc::new(e.block(b.0, b.1, b.2)); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); v }
 }
-async fn ws(up: WebSocketUpgrade, State(g): State<App>) -> Response { up.max_message_size(16*1024).on_upgrade(move |s| conn(s, g)) }
-async fn conn(s: WebSocket, g: App) {
+/// the lit rooms of every dungeon in use. Games with the same dungeon share them.
+pub struct Shops { dir: PathBuf, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, dug: std::sync::atomic::AtomicBool }
+const POOL: usize = 5; // whole dungeons ready to walk into, 250 MB of light each
+impl Shops {
+    /// a dungeon that is ready and is not the one they had. Taking one starts the digging of a fresh one
+    fn fresh(self: &Arc<Self>, was: Option<u64>) -> u64 { let n = || { use std::hash::{BuildHasher, Hasher}; std::collections::hash_map::RandomState::new().build_hasher().finish() }; let l: Vec<u64> = self.pool.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|s| Some(*s) != was).collect(); let s = if l.is_empty() { WALKED[(n()%WALKED.len() as u64) as usize] } else { l[(n()%l.len() as u64) as usize] };
+        if !self.dug.swap(true, std::sync::atomic::Ordering::Relaxed) { let me = self.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(120)); let s = gen::good_seed(n() & 0xFFFF_FFFF); me.light(s); std::thread::sleep(Duration::from_secs(1200)); me.dug.store(false, std::sync::atomic::Ordering::Relaxed); }); } s }
+    /// the dungeons whose rooms are already lit on disk, and the walked ones to fill up. Lit rooms beyond that, or from an older digger, are thrown out
+    fn kept(&self) -> Vec<u64> { let end = format!(".v{GEN}"); let mut l: Vec<(std::time::SystemTime, u64)> = vec![]; let files: Vec<PathBuf> = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rooms-") && n.contains(".v") })).collect(); for p in &files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if let Some(s) = n.strip_prefix("rooms-").and_then(|n| n.strip_suffix(&end)).and_then(|s| s.parse().ok()) { l.push((p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), s)) } } l.sort(); l.reverse(); let mut o: Vec<u64> = l.into_iter().map(|e| e.1).take(POOL).collect(); for s in WALKED { if o.len() < POOL && !o.contains(&s) { o.push(s) } } o.reverse(); for p in files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if !o.iter().any(|s| n == format!("rooms-{s}{end}")) { let _ = std::fs::remove_file(p); } } o }
+    fn light(&self, s: u64) { let shop = self.get(&Arc::new(Mutex::new(Game::new(s)))); while !shop.ready() { std::thread::sleep(Duration::from_secs(1)) } let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner()); if !p.contains(&s) { p.push(s) } while p.len() > POOL { let old = p.remove(0); if let Some(o) = self.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.to_string()) { let _ = std::fs::remove_file(&o.file); } } }
+    fn get(&self, g: &App) -> Arc<Shop> { let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner()); let w = { let g = hold(g); let s = g.lvl["seed"].as_str().unwrap_or(""); if let Some(s) = o.get(s) { return s.clone() } g.lvl.clone() }; if !coded() { for (_, s) in o.drain() { s.stop.store(true, std::sync::atomic::Ordering::Relaxed) } } let s = Shop::open(&w, &self.dir); o.insert(s.seed.clone(), s.clone()); s } }
+/// the world a request is about, and the address its join code shows
+#[derive(Clone)] pub struct Here { g: App, shops: Arc<Shops>, link: String, dead: Arc<std::sync::atomic::AtomicBool> }
+async fn ws(up: WebSocketUpgrade, Extension(h): Extension<Here>) -> Response { up.max_message_size(16*1024).on_upgrade(move |s| conn(s, h)) }
+fn bytes(v: Vec<u8>) -> Response { ([(header::CONTENT_TYPE, "application/octet-stream")], v).into_response() }
+/// everything one world serves; which world is in the request (Here)
+fn pages(root: PathBuf) -> Router {
+    Router::new().route("/ws", get(ws)).route("/map.bin", get(|Extension(h): Extension<Here>| async move { let s = h.shops.get(&h.g); let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } bytes(o) }))
+        .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
+        .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
+        .route("/world.json", get(|Extension(h): Extension<Here>| async move { let w = hold(&h.g).lvl.to_string(); ([(header::CONTENT_TYPE, "application/json")], w) })).route("/url", get(|Extension(h): Extension<Here>| async move { h.link }))
+        .route("/qr.svg", get(|Extension(h): Extension<Here>| async move { let s = qrcode::QrCode::new(h.link.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s) }))
+        .fallback_service(tower_http::services::ServeDir::new(root)).layer(tower_http::compression::CompressionLayer::new()).layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
+}
+async fn conn(s: WebSocket, h: Here) {
+    let g = h.g.clone();
     let (mut tx, mut rx) = s.split(); let (q, mut out) = mpsc::channel::<String>(256);
     if g.lock().unwrap_or_else(|e| e.into_inner()).conns.len() >= 120 { return }
     let id = { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); let id = g.id() as u64+1_000_000; g.conns.insert(id, q); let w = g.world(); g.to(id, w); id };
     let w = tokio::spawn(async move { while let Some(m) = out.recv().await { if tx.send(Message::Text(m.into())).await.is_err() { break } } });
     let (mut left, mut at) = (400.0f32, std::time::Instant::now());
-    while let Some(Ok(m)) = rx.next().await { match m { Message::Text(t) => if let Ok(v) = serde_json::from_str::<Value>(&t) { left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now(); let cost = match v["t"].as_str() { Some("lobby") | Some("join") => 20.0, Some("i") => 1.0, _ => 4.0 }; if left < cost { continue } left -= cost;
+    while let Some(Ok(m)) = rx.next().await { if h.dead.load(std::sync::atomic::Ordering::Relaxed) { break } match m { Message::Text(t) => if let Ok(v) = serde_json::from_str::<Value>(&t) { left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now(); let cost = match v["t"].as_str() { Some("lobby") | Some("join") => 20.0, Some("i") => 1.0, _ => 4.0 }; if left < cost { continue } left -= cost;
         let g = g.clone(); if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.lock().unwrap_or_else(|e| e.into_inner()).msg(id, &v))).is_err() { break } }, Message::Close(_) => break, _ => {} } }
     { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); g.conns.remove(&id); if g.lob.remove(&id).is_some() { let w = g.world(); g.all(w); } for i in 0..g.players.len() { if g.players[i].conn == id && g.players[i].on { g.players[i].on = false; g.gone(i) } } } w.abort();
 }
@@ -307,21 +368,13 @@ fn lan() -> String {
 async fn main() {
     let a: Vec<String> = std::env::args().collect(); if a.get(1).map(|s| s == "--gen").unwrap_or(false) { println!("{}", Gen::build(gen::good_seed(a[2].parse().unwrap()))); return } let home = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.ancestors().skip(1).take(3).find(|d| d.join("public/main.js").exists()).map(|d| d.to_path_buf())).unwrap_or(".".into());
     let root = a.get(1).map(PathBuf::from).unwrap_or(home.join("public")); let port: u16 = a.get(2).and_then(|p| p.parse().ok()).unwrap_or(8666); let save = PathBuf::from(a.get(3).cloned().unwrap_or(home.join("save.json").to_string_lossy().into()));
-    let old = std::fs::read(&save).ok().and_then(|s| match serde_json::from_slice::<Value>(&s) { Ok(v) => Some(v), Err(e) => { println!("save file is damaged ({e}); keeping it as save.damaged.json"); let _ = std::fs::rename(&save, save.with_extension("damaged.json")); None } });
-    let seed = old.as_ref().filter(|v| v["gen"] == 3).and_then(|v| v["seed"].as_str()?.parse::<u64>().ok()); let fresh = seed.is_none(); if old.is_some() && fresh { let _ = std::fs::rename(&save, save.with_extension("older-dungeon.json")); }
-    let mut game = Game::new(seed.or(a.get(4).and_then(|s| s.parse().ok())).unwrap_or_else(|| { println!("digging a new dungeon..."); gen::good_seed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF) })); if let (Some(v), false) = (&old, fresh) { game.load(v); println!("continuing the saved dungeon ({})", save.display()) }
-    let save2 = save.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); let shop = Arc::new(Mutex::new(Shop::open(&game.lvl, &save2))); let g: App = Arc::new(Mutex::new(game)); let l = g.clone(); let sv = save.clone();
-    let write = move |g: &App| { let s = { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); if !g.save_dirty { return } g.save_dirty = false; g.save().to_string() }; let t = sv.with_extension("tmp"); if std::fs::write(&t, s).and_then(|_| std::fs::rename(&t, &sv)).is_err() { eprintln!("could not save to {}", sv.display()) } };
-    let w2 = write.clone();
-    let world = tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; { let mut g = l.lock().unwrap_or_else(|e| e.into_inner()); g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } } n += 1; if n%60 == 0 { write(&l) } if n%600 == 0 && public().is_some() { let mut g = l.lock().unwrap_or_else(|e| e.into_inner()); if g.won && !g.players.iter().any(|p| p.on) { let s = WALKED.into_iter().find(|s| *s != g.seed).unwrap(); g.reset(s); g.players.clear(); g.save_dirty = true } } } });
-    tokio::spawn(async move { let _ = world.await; eprintln!("the world stopped"); std::process::exit(3) }); // the service manager starts it again from the save
-    let gz = tower_http::compression::CompressionLayer::new(); let nc = tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    let url = format!("http://{}:{port}", lan()); let u2 = url.clone();
-    let app = Router::new().route("/ws", get(ws)).route("/map.bin", get({ let s = shop.clone(); let g = g.clone(); let dir = save2.clone(); move || { let s = { let mut cur = s.lock().unwrap_or_else(|e| e.into_inner()); let w = { let g = g.lock().unwrap_or_else(|e| e.into_inner()); if g.lvl["seed"].as_str() != Some(&cur.seed) { Some(g.lvl.clone()) } else { None } }; if let Some(w) = w { cur.stop.store(true, std::sync::atomic::Ordering::Relaxed); *cur = Shop::open(&w, &dir) } cur.clone() }; async move { let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } ([(header::CONTENT_TYPE, "application/octet-stream")], o) } } }))
-        .route("/b/{id}", get({ let s = shop.clone(); move |axum::extract::Path(id): axum::extract::Path<String>| { let s = s.lock().unwrap_or_else(|e| e.into_inner()).clone(); async move { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list.contains(&(n[0], n[1], n[2])) { return (axum::http::StatusCode::NOT_FOUND, "").into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); ([(header::CONTENT_TYPE, "application/octet-stream")], v.to_vec()).into_response() } } }))
-        .route("/world.json", get({ let g = g.clone(); move || { let w = g.lock().unwrap_or_else(|e| e.into_inner()).lvl.to_string(); async move { ([(header::CONTENT_TYPE, "application/json")], w) } } })).route("/url", get(move || { let u = public().map(String::from).unwrap_or_else(|| format!("http://{}:{port}", lan())); async move { u } }))
-        .route("/qr.svg", get(move || async move { let u = public().map(String::from).unwrap_or_else(|| format!("http://{}:{port}", lan())); let s = qrcode::QrCode::new(u.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s).into_response() }))
-        .fallback_service(tower_http::services::ServeDir::new(root)).layer(gz).layer(nc).with_state(g.clone());
+    let dir = save.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); let shops = Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), dug: Default::default() });
+    let mut u2 = format!("http://{}:{port}", lan()); let mut last: Option<(App, PathBuf)> = None;
+    let app = if let Some(d) = std::env::var_os("DUNGEON_ROOMS") { u2 = std::env::var("DUNGEON_HOME").unwrap_or(format!("{u2}/")); codes::hall(d.into(), u2.clone(), shops, root) } else {
+        let g: App = Arc::new(Mutex::new(revive(&save, u64::MAX, |_| a.get(4).and_then(|s| s.parse().ok()).unwrap_or_else(|| { println!("digging a new dungeon..."); gen::good_seed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF) })))); shops.get(&g); last = Some((g.clone(), save.clone())); let (l, sv) = (g.clone(), save.clone());
+        let world = tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; beat(&l); n += 1; if n%60 == 0 { write(&l, &sv) } } });
+        tokio::spawn(async move { let _ = world.await; eprintln!("the world stopped"); std::process::exit(3) }); // the service manager starts it again from the save
+        pages(root).layer(Extension(Here { g, shops, link: u2.clone(), dead: Default::default() })) };
     // behind a shared address: everything below one path, like /dungeon
     let app = match std::env::var("DUNGEON_PATH") { Ok(p) if p.len() > 1 => Router::new().nest_service(&p, app), _ => app };
     let lst = tokio::net::TcpListener::bind((std::env::var("DUNGEON_BIND").unwrap_or("0.0.0.0".into()).as_str(), port)).await.unwrap_or_else(|_| { println!("The dungeon is already open on this computer: http://localhost:{port}"); if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).status(); } std::process::exit(1) });
@@ -330,5 +383,5 @@ async fn main() {
     if let Ok(name) = std::env::var("DUNGEON_SERVICE") { std::thread::spawn(move || loop { let ok = std::process::Command::new("ce").args(["discover", "advertise", &name]).stdout(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false); println!("{name} {}", if ok { "announced on ce-net" } else { "could not be announced on ce-net" }); std::thread::sleep(Duration::from_secs(600)); }); }
     // started by double-click: show it on this screen and keep the computer awake while it runs
     if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).spawn(); let _ = std::process::Command::new("caffeinate").args(["-dims", "-w", &std::process::id().to_string()]).spawn(); println!("  Keep this window open while you play. Closing it stops the game; your progress is saved.\n"); }
-    axum::serve(lst, app).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await.unwrap_or(()); w2(&g);
+    axum::serve(lst, app).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await.unwrap_or(()); if let Some((g, p)) = last { write(&g, &p) }
 }

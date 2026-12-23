@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>The Dungeon</title><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#050808">
+<!-- The first page: type the group's six digits, or start a new game and get some to share. -->
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}[hidden]{display:none!important}
+html,body{height:100%;background:#050808;color:#dbe6e4;font:400 clamp(16px,2.4vh,26px)/1.4 Optima,Candara,"Segoe UI",sans-serif;overflow:hidden}
+.bg{position:fixed;inset:-6%;background:url(join.jpg) center/cover;filter:brightness(.9) blur(1.5px);animation:drift 40s ease-in-out infinite alternate}@keyframes drift{from{transform:scale(1.02)}to{transform:scale(1.14) translateY(-2%)}}
+.sh{position:fixed;inset:0;background:radial-gradient(#03050566,#030505c8 90%)}
+main{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:3.4vh;text-align:center;text-shadow:0 0 14px #000,0 0 4px #000;padding:20px}
+h1{font-weight:400;font-size:clamp(30px,6.4vh,76px);letter-spacing:.02em;line-height:1.1}
+.code{position:relative;display:flex;gap:clamp(8px,1.6vw,20px)}.code b{font-weight:400;width:.95em;font-size:clamp(38px,9.5vh,104px);line-height:1.25;border-bottom:2px solid #dbe6e455;min-height:1.25em}.code b:nth-child(4){margin-left:.35em}.code b.on{border-color:#dbe6e4}.code.bad b{border-color:#a34a42}
+.code input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:20px;border:0}
+p{min-height:1.4em;opacity:.8}button{background:none;border:0;color:inherit;font:inherit;text-shadow:inherit;opacity:.72;padding:10px 14px;cursor:pointer}button:hover,button:focus-visible{opacity:1;outline:0;text-decoration:underline;text-underline-offset:.35em;text-decoration-thickness:1px}
+@media(prefers-reduced-motion:reduce){.bg{animation:none}}
+</style></head><body><div class="bg"></div><div class="sh"></div>
+<main><h1>The Dungeon</h1><div class="code" id="code"><b></b><b></b><b></b><b></b><b></b><b></b><input id="in" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Game code, six digits" autofocus></div><p id="say" role="status">Type the game code</p><div><button id="new">Start a new game</button><div id="last"></div></div></main>
+<script>
+const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')], say = t => $('#say').textContent = t, here = location.pathname.replace(/\/?$/, '/'); let busy = false, pad = null, dial = Array(6).fill(0), at = 0;
+const mem = { get() { try { return JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(c => /^\d{6}$/.test(c)); } catch { return []; } }, add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} }, drop(c) { try { localStorage.setItem('dd.codes', JSON.stringify(mem.get().filter(x => x !== c))); } catch {} } };
+const show = c => c.slice(0, 3)+' '+c.slice(3);
+function draw() { const v = pad ? dial.join('') : inp.value; cells.forEach((e, i) => { e.textContent = v[i] || ''; e.className = i === (pad ? at : Math.min(v.length, 5)) ? 'on' : ''; }); }
+const enter = c => { mem.add(c); location.href = here+c+'/'; };
+async function go(c) { if (busy) return; busy = true; say('Looking for the game'); let s = 0; try { s = (await fetch(here+'find/'+c, { cache: 'no-store' })).status; } catch {} busy = false; if (s === 200) return enter(c); $('#code').classList.add('bad'); say(s === 404 ? 'No game has that code. Check the digits and try again.' : s === 429 ? 'Too many tries. Wait fifteen minutes, then try again.' : 'Could not reach the game. Check the connection and try again.'); if (s === 404) { mem.drop(c); last(); } inp.value = ''; draw(); }
+inp.oninput = () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 6); pad = null; $('#code').classList.remove('bad'); draw(); if (inp.value.length === 6) go(inp.value); };
+$('#new').onclick = async () => { if (busy) return; busy = true; say('Making a new game'); let r; try { r = await fetch(here+'new?make=1', { cache: 'no-store' }); } catch {} busy = false; if (r?.ok) return enter((await r.text()).trim()); say(r?.status === 429 ? 'You have made many games just now. Wait fifteen minutes, then try again.' : 'Could not make a new game. Try again in a minute.'); };
+function last() { $('#last').replaceChildren(...mem.get().slice(0, 2).map(c => { const b = document.createElement('button'); b.textContent = 'Back to '+show(c); b.onclick = () => go(c); return b; })); }
+// a controller on a TV: up and down turn a digit, left and right move, ✕ goes in
+let held = ''; setInterval(() => { const g = [...(navigator.getGamepads?.() || [])].find(Boolean); if (!g) return; const b = i => g.buttons[i]?.pressed, k = b(0) ? 'x' : b(12) || g.axes[1] < -.6 ? 'u' : b(13) || g.axes[1] > .6 ? 'd' : b(14) || g.axes[0] < -.6 ? 'l' : b(15) || g.axes[0] > .6 ? 'r' : ''; if (k === held) return; held = k; if (!k) return; if (!pad) { pad = g; say('Up and down change a digit. ✕ joins.'); draw(); return; } if (k === 'u') dial[at] = (dial[at]+1)%10; if (k === 'd') dial[at] = (dial[at]+9)%10; if (k === 'l') at = Math.max(0, at-1); if (k === 'r') at = Math.min(5, at+1); draw(); if (k === 'x') go(dial.join('')); }, 60);
+addEventListener('keydown', e => { if (e.target === document.body && /^\d$/.test(e.key)) inp.focus(); }); last(); draw(); addEventListener('pageshow', () => { busy = false; inp.value = ''; draw(); });
+</script></body></html>

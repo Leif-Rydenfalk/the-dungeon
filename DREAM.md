@@ -47,10 +47,12 @@ Built over two days, 22 and 23 December 2026, to be played at Christmas by the f
 11. **Strange architecture.** Many kinds of rooms and corridors that should not be next to each other.
 12. **The start screen, last.** "Do you know what a dream feels like? THAT is the vibe." So the buttons went away. You drift through the real rooms, the people who joined are standing there, and it says *press start*.
 
+13. **The rooms from the note.** The squeeze through gaps in building materials, the hidden stash at the elevator, the lava under the lower slide, two stars on opposite sides of the arena.
+14. **Suddenly it is kilometres wide.** "I want to suddenly stumble into a room which is kilometers left and right, and forests and mountains, and then there's a door, and when I walk through I get to the next place." So doors in ordinary walls open onto valleys inside tiled halls, bridges above the clouds, drowned arches, villages under a wall that never ends.
+15. **It is never the same twice.** "In a dream every room looks different, and even when you come back it looks different." So the earlier rule that the dungeon stays for ever is gone. A place holds still only while somebody is in it.
+
 ## Still not like the dream
 
-- The elevator had a hidden stash. This one does not yet.
-- Squeezing through tight gaps, up and down and right, "like a cave made with modern construction materials", exists only as corridors.
 - The figures in the dream looked better than these.
 
 If you had a dream like this one, open an issue and tell it.

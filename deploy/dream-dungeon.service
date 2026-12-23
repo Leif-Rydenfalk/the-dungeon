@@ -1,0 +1,21 @@
+# The public dungeon, behind a web server that passes /dungeon (web sockets too) to port 8667.
+[Unit]
+Description=The Dungeon, public world (play.ce-net.com/play-api/dungeon)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/apps/dream-dungeon-public
+Environment=DUNGEON_BIND=127.0.0.1 DUNGEON_PATH=/dungeon DUNGEON_URL=https://play.ce-net.com/play-api/dungeon/
+ExecStart=%h/apps/dream-dungeon-public/dream-dungeon public 8667 save.json 11
+Restart=always
+RestartSec=2
+MemoryMax=900M
+CPUWeight=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/apps/dream-dungeon-public
+
+[Install]
+WantedBy=default.target

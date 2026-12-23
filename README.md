@@ -2,9 +2,14 @@
 
 A game from a dream: pipes of cold water, white tile, light panels, long dark rooms, and no map. Everybody is in the same dungeon, and what you take is gone for the next person.
 
-**Play it now: https://play.ce-net.com/dungeon/** (computer, phone, tablet, TV browser; up to four controllers on one screen)
+**Play it now: https://play.ce-net.com/play-api/dungeon/** (computer, phone, tablet, TV browser; up to four controllers on one screen)
 
 **Read the dream it came from: [DREAM.md](DREAM.md)**
+
+| | | |
+|---|---|---|
+| ![A slide through a lit hall](shots/1.jpg) | ![The start of a slide](shots/2.jpg) | ![Out of the pipe, into the pool](shots/3.jpg) |
+| ![The purple room](shots/4.jpg) | ![A round basin in the dark](shots/5.jpg) | ![Arches](shots/6.jpg) |
 
 Open source under the [AGPL-3.0](LICENSE). Rust server, three.js page, no accounts, no trackers, no build step for the page.
 
@@ -57,6 +62,8 @@ Three settings turn the server into a public one:
 - `DUNGEON_URL=https://example.org/dungeon/`: the address players use. With it, nobody can press mega reset or change the rules, a name alone does not open somebody else's progress, and a new dungeon is dug after the elevator has left and everybody is gone.
 - `DUNGEON_PATH=/dungeon`: serve everything below that path.
 - `DUNGEON_BIND=127.0.0.1`: listen only to the web server in front of it.
+
+`deploy/dream-dungeon.service` is the unit play.ce-net.com runs, and `node tools/public.mjs https://your.address/dungeon/` checks a public dungeon from outside.
 
 Positions and hits are reported by the players' own computers, so a cheater can cheat. That is fine for a family; keep it in mind for a public one.
 

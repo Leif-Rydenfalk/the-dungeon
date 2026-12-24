@@ -6,5 +6,6 @@ server/target/
 START DUNGEON
 .DS_Store
 rooms-*
+!public/rooms-worker.js
 sound/
 dist/

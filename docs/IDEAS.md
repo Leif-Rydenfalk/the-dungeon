@@ -1,8 +1,8 @@
 # Ten next steps for The Dungeon
 
-Written 24 December 2026, after the speed work. None of these is built. The order is a guess until the family has played; what they say comes first.
+Written 24 December 2026, after the speed work. Number 1 is built, the rest are not. The order is a guess until the family has played; what they say comes first.
 
-1. **Sharp surfaces wait for a calm moment.** They now load while you play. In one of three test runs that went with pauses up to 0.5 s. Hold them back while rooms are still arriving or pictures run long. Check with `tools/open.mjs`.
+1. **Sharp surfaces wait for a calm moment.** Built. Pictures over 50 ms in the first 12 seconds, before and after, four runs each on a busy machine: 12, 13, 28, 8 and 9, 8, 17, 7. The sharp ones arrive 3 to 6 seconds later. Some long pictures remain and have another cause, not found yet.
 2. **The browser keeps files that never change.** The server sends `no-cache` on everything, so a second visit asks about every file again. Surfaces, three.js and creatures could carry a version in their name and be kept. Needs a server rebuild.
 3. **Creatures after the start.** `creatures.bin` is 1 MB on the way in, and the start waits for it. The first room needs none of it.
 4. **The game tells how it runs.** When a round ends, each screen sends its middle and longest picture time and its graphics chip, with no names. Then a slow device shows up without anybody describing it.

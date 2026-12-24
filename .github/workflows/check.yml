@@ -10,12 +10,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    name: Build on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: Build
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache@v4
@@ -23,16 +19,19 @@ jobs:
           path: |
             ~/.cargo/registry
             server/target
-          key: ${{ matrix.os }}-${{ hashFiles('server/Cargo.toml') }}
-      - run: cd server && cargo test --release && cargo build --release
+          key: linux-${{ hashFiles('server/Cargo.toml') }}
+      - run: cd server && cargo update -p vitruvian && cargo test --release && cargo build --release
       - uses: actions/upload-artifact@v4
-        with: { name: 'server-${{ matrix.os }}', path: server/target/release/dream-dungeon }
+        with: { name: server-linux, path: server/target/release/dream-dungeon }
       - uses: actions/upload-artifact@v4
-        with: { name: 'lock-${{ matrix.os }}', path: server/Cargo.lock }
+        with: { name: lock, path: server/Cargo.lock }
+      # the same for a Mac, built from here
+      - run: pip install -q ziglang cargo-zigbuild && rustup target add aarch64-apple-darwin && cd server && cargo zigbuild --release --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with: { name: server-mac, path: server/target/aarch64-apple-darwin/release/dream-dungeon }
   walk:
     name: Walk dungeon ${{ matrix.seed }}
     needs: build
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -43,6 +42,23 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
-        with: { name: server-ubuntu-latest, path: bin }
+        with: { name: server-linux, path: bin }
       - run: chmod +x bin/dream-dungeon && time bin/dream-dungeon --gen ${{ matrix.seed }} > world.json && ls -la world.json
       - run: DUNGEON_BIN=$PWD/bin/dream-dungeon node --max-old-space-size=12000 tools/explore.mjs ${{ matrix.seed }}
+  look:
+    name: Pictures
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: server-linux, path: bin }
+      - run: |
+          chmod +x bin/dream-dungeon; mkdir -p shots-out save; (bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &); sleep 20
+          CHROME=$(which google-chrome) SIZE=960,540 OUT=shots-out timeout 900 node tools/look.mjs 8666 tools/tour.mjs || true
+          tail -5 server.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: pictures, path: shots-out }

@@ -38,6 +38,7 @@ export class World {
 }
 export const newBody = p => ({ p: [...p], v: [0,0,0], h: TALL, ground: false, duck: false, sl: null, cool: 0, burn: 0, ext: [0,0] });
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const GR = 9.81;
 export function frame(S, s) {
   const f = Math.max(0, Math.min(S.n - 1.001, s*2)), i = Math.floor(f), t = f - i, m = (A) => [0,1,2].map(k => A[i][k] + (A[i+1][k]-A[i][k])*t);
   return { C: m(S.C), T: m(S.T), B: m(S.B), N: m(S.N), open: S.open[i], i };
@@ -53,7 +54,7 @@ function capture(b) {
     const q = Math.hypot(a, n); if (n > 0.3 || q > R + 0.7 || (S.open[bi] && q < RIDE - 0.55 && b.v[1] < 0 && b.v[1] > -30 && q < 0.9)) continue;
     if (S.open[bi] && b.v[1] > 1) continue;
     if (q < RIDE - 0.75) continue;
-    b.sl = { k, s: bi*0.5 + Math.max(0, t), th: Math.atan2(a, -n), w: dot(b.v, S.B[bi])/R, v: Math.max(4, dot(b.v, S.T[bi])), h: 0, vh: 0 }; b.duck = false; return true;
+    b.sl = { k, s: bi*0.5 + Math.max(0, t), th: Math.atan2(a, -n), w: dot(b.v, S.B[bi])/R, v: Math.max(1.6, dot(b.v, S.T[bi])), h: 0, vh: 0 }; b.duck = false; return true;
   }
   return false;
 }
@@ -63,11 +64,13 @@ export function step(b, inp, dt, w) {
   const sn = Math.sin(inp.yaw), cs = Math.cos(inp.yaw);
   if (b.sl) {
     const q = b.sl, S = slides[q.k], F = frame(S, q.s), nx = frame(S, q.s + 1), steep = -F.T[1];
-    q.v += (G*1.1*steep + inp.mz*2.5*(Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0) - 0.024*q.v*q.v) * dt; q.v = Math.max(S.kind === 'ice' ? 7 : 5, Math.min(S.kind === 'ice' ? 26 : 22, q.v));
+    // a body on a wet pipe: gravity down the slope, a little rubbing that grows where a bend presses you to the wall, air and water that hold you back with the square of the speed, and the stream, which carries you on where it is nearly level
+    const ice = S.kind === 'ice', turn = Math.hypot(...[0,1,2].map(k => nx.T[k]-F.T[k])), press = GR*Math.sqrt(Math.max(0, 1-steep*steep)) + q.v*q.v*turn, dir = Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0, flow = ice ? 0 : 3.4;
+    q.v += (GR*steep - press*(ice ? .02 : .05) - (ice ? .013 : .036)*q.v*q.v + inp.mz*.9*dir + (q.v < flow ? (flow-q.v)*2.2 : 0)) * dt; q.v = Math.max(ice ? 3 : 1.6, Math.min(24, q.v));
     // swing up the wall in bends, steer with the stick (relative to where you look)
     const bend = dot([nx.T[0]-F.T[0], nx.T[1]-F.T[1], nx.T[2]-F.T[2]], F.B), wx = -cs*inp.mx + sn*inp.mz*0.4, wz = sn*inp.mx + cs*inp.mz*0.4;
     const steer = Math.max(-1, Math.min(1, wx*F.B[0] + wz*F.B[2]));
-    q.w += (-G*1.0/R*Math.sin(q.th) - bend*q.v*q.v/R*0.55 + steer*9.5) * dt; q.w *= Math.exp(-1.6*dt); q.th += q.w*dt;
+    q.w += (-GR/R*Math.sin(q.th) - bend*q.v*q.v/R + steer*7) * dt; q.w *= Math.exp(-1.3*dt); q.th += q.w*dt;
     if (q.h > 0 || q.vh > 0) { q.vh -= G*dt; q.h = Math.max(0, q.h + q.vh*dt); if (q.h === 0) q.vh = 0; if (q.h > 1.5) { q.h = 1.5; q.vh = 0; } }
     if (F.open) { const lim = 1.42; if (Math.abs(q.th) > lim) { q.th = lim*Math.sign(q.th); if (q.w*q.th > 0) q.w *= -0.3; } }
     q.s += q.v*dt; b.p = onSlide(F, q.th, q.h); b.v = [0,1,2].map(k => F.T[k]*q.v); b.ground = q.h === 0; b.h = TALL;
@@ -75,7 +78,7 @@ export function step(b, inp, dt, w) {
     if (inp.jump) { b.hop = true;
       if (F.open) { b.v = [0,1,2].map(k => F.T[k]*q.v*0.75 + F.B[k]*(steer*6.5 + q.w*0.8)); b.v[1] = Math.max(b.v[1], 0) + JUMP; b.p[1] += 0.3; b.sl = null; b.cool = 0.35; b.ground = false; return; }
       if (q.h === 0) { q.vh = 4.9; q.h = 0.01; } }
-    if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += 2; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
+    if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += .5; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
     return;
   }
   // walking and falling

@@ -70,14 +70,14 @@ export function step(b, inp, dt, w) {
     // swing up the wall in bends, steer with the stick (relative to where you look)
     const bend = dot([nx.T[0]-F.T[0], nx.T[1]-F.T[1], nx.T[2]-F.T[2]], F.B), wx = -cs*inp.mx + sn*inp.mz*0.4, wz = sn*inp.mx + cs*inp.mz*0.4;
     const steer = Math.max(-1, Math.min(1, wx*F.B[0] + wz*F.B[2]));
-    q.w += (-GR/R*Math.sin(q.th) - bend*q.v*q.v/R + steer*7) * dt; q.w *= Math.exp(-1.3*dt); q.th += q.w*dt;
+    q.w += (-GR/R*Math.sin(q.th) - bend*q.v*q.v/R + steer*8.5) * dt; q.w *= Math.exp(-1.3*dt); q.th += q.w*dt;
     if (q.h > 0 || q.vh > 0) { q.vh -= G*dt; q.h = Math.max(0, q.h + q.vh*dt); if (q.h === 0) q.vh = 0; if (q.h > 1.5) { q.h = 1.5; q.vh = 0; } }
     if (F.open) { const lim = 1.42; if (Math.abs(q.th) > lim) { q.th = lim*Math.sign(q.th); if (q.w*q.th > 0) q.w *= -0.3; } }
     q.s += q.v*dt; b.p = onSlide(F, q.th, q.h); b.v = [0,1,2].map(k => F.T[k]*q.v); b.ground = q.h === 0; b.h = TALL;
     for (const o of S.obs) { const ds = q.s - o.s; if (ds < -.9 || ds > .5) continue; const a = obsAngle(o, inp.t || 0); if (o.t === 'saw' ? Math.abs(q.th - a) < .40 && q.h < .95 && Math.abs(ds) < .55 : o.a*q.th > -.10 && Math.abs(ds) < .4) { b.die = o.t; return; } }
     if (inp.jump) { b.hop = true;
       if (F.open) { b.v = [0,1,2].map(k => F.T[k]*q.v*0.75 + F.B[k]*(steer*6.5 + q.w*0.8)); b.v[1] = Math.max(b.v[1], 0) + JUMP; b.p[1] += 0.3; b.sl = null; b.cool = 0.35; b.ground = false; return; }
-      if (q.h === 0) { q.vh = 4.9; q.h = 0.01; } }
+      if (q.h === 0) { q.vh = 5.6; q.h = 0.01; } }
     if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += .5; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
     return;
   }

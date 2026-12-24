@@ -54,11 +54,14 @@ On a trackpad or phone the gun fires by itself when it is aimed at something. Tu
 - `public/dream.js` makes the great chambers up, `public/chambers.js` holds 22 drawn by hand that sometimes come back, `public/lands.js` builds them (in a worker, no drawing, so the tests can walk them), `public/landscape.js` and `public/trees.js` draw them, `public/chamber.js` has the doors and the walking. `public/rooms.js` changes the ordinary rooms.
 - Sound: the building itself (`public/ambience.js`, one steady bed that leans a little by place), one short room reverb (`public/audio.js`), physical sounds by Gemini Hydrogen (`public/tones.js`), music in the arenas and the tower only, by Gemini Neon (`public/music.js`).
 - Rooms: `strange()` in `gen.rs` holds the kinds of room (23 halls, 7 corridors). A new kind is one line there, made of the shapes in `ms()`; nothing solid is allowed just inside a doorway.
+- `public/rooms-worker.js` works out how a changed room looks, away from the drawing. Weak graphics chips and phones draw with fewer lights and mirror steps; `#lite` or `#full` after the address forces either.
 - `tools/creatures.mjs` sculpts the figures into `public/creatures.bin`.
 
 Build and run the server: `cd server && cargo run --release -- ../public 8666 ../save.json`
 
 Tests: `node tools/walk.mjs 200` walks from door to door and back in 200 chambers. `node tools/rooms.mjs <game address>` fills every room many times and checks that no doorway is shut off. `node tools/explore.mjs 1,2,3` walks up to every slide, rides it, and walks every level of those dungeons. `node tools/sealed.mjs 11` lists rooms nobody can enter. `node tools/party.mjs` plays a four-player game. Both use the `START DUNGEON` program in this folder; it is the built server (`server/target/release/dream-dungeon`, or your own cargo target folder).
+
+Speed, in a hidden Chrome through `node tools/look.mjs <game> <script>` (`GL=gl-egl` uses the real card on Linux, `SLOW=4` a processor four times slower): `tools/perf.mjs` every picture's length through a visit, `tools/hitch.mjs` what caused the long ones, `tools/great.mjs` the great chambers, `tools/family.mjs` a keyboard, four controllers and three other screens at once, `tools/phone.mjs` two thumbs, `tools/load.mjs` the wait before the start, `tools/shaky.mjs` a bad connection.
 
 ## Put it on the internet
 

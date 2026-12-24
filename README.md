@@ -61,7 +61,9 @@ Build and run the server: `cd server && cargo run --release -- ../public 8666 ..
 
 Tests: `node tools/walk.mjs 200` walks from door to door and back in 200 chambers. `node tools/rooms.mjs <game address>` fills every room many times and checks that no doorway is shut off. `node tools/explore.mjs 1,2,3` walks up to every slide, rides it, and walks every level of those dungeons. `node tools/sealed.mjs 11` lists rooms nobody can enter. `node tools/party.mjs` plays a four-player game. Both use the `START DUNGEON` program in this folder; it is the built server (`server/target/release/dream-dungeon`, or your own cargo target folder).
 
-Speed, in a hidden Chrome through `node tools/look.mjs <game> <script>` (`GL=gl-egl` uses the real card on Linux, `SLOW=4` a processor four times slower): `tools/perf.mjs` every picture's length through a visit, `tools/hitch.mjs` what caused the long ones, `tools/great.mjs` the great chambers, `tools/family.mjs` a keyboard, four controllers and three other screens at once, `tools/phone.mjs` two thumbs, `tools/load.mjs` the wait before the start, `tools/shaky.mjs` a bad connection.
+Speed, in a hidden Chrome through `node tools/look.mjs <game> <script>` (`GL=gl-egl` uses the real card on Linux, `SLOW=4` a processor four times slower): `tools/perf.mjs` every picture's length through a visit, `tools/hitch.mjs` what caused the long ones, `tools/great.mjs` the great chambers, `tools/family.mjs` a keyboard, four controllers and three other screens at once, `tools/phone.mjs` two thumbs, `tools/load.mjs` the wait before the start, `tools/shaky.mjs` a bad connection, `tools/open.mjs` the first seconds after it opens.
+
+`public/mat/small.webp` holds all 36 surfaces small (six by six, 256 pixels each: a0 to a17, then n0 to n17). The game opens on it and fetches the sharp ones afterwards, so make it again when a surface changes.
 
 ## Put it on the internet
 

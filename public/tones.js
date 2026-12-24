@@ -165,10 +165,11 @@ export function makeTones(ctx, out) {
     }
   }
 
+  let at = null; // where a sound comes from: left to right, and how dull the way makes it
   function makeBus(t, vol, wetAmt, nodes) {
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(vol, t);
-    bus.connect(dryBus);
+    if (at) { const f = ctx.createBiquadFilter(), p = ctx.createStereoPanner(); f.type = 'lowpass'; f.frequency.value = at[1]; p.pan.value = at[0]; bus.connect(f); f.connect(p); p.connect(dryBus); nodes.push(f, p); } else bus.connect(dryBus);
     nodes.push(bus);
     if (wetAmt > 0) {
       const wg = ctx.createGain();
@@ -542,6 +543,14 @@ export function makeTones(ctx, out) {
       autoCleanup(sources, nodes);
     },
 
+    // the one that hunts: bare weight on tile and a drag of nails, breath through too narrow a throat, and a scream when it has you in sight
+    hstep(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.7, nodes); playTone(t, { type: 'sine', freq: jit(74), freqEnd: 38, freqDur: 0.12, atk: 0.003, dec: 0.17, gain: 0.7 }, bus, nodes, sources); playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(330), q: 1.1, atk: 0.002, dec: 0.07, gain: 0.3 }, bus, nodes, sources); for (let i = 0; i < 3; i++) playNoise(crackleBuf, t+0.07+i*0.028, { filter: 'highpass', freq: jit(3100), q: 1.2, atk: 0.002, dec: 0.03, gain: 0.10 }, bus, nodes, sources); autoCleanup(sources, nodes); },
+    hbreath(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.6, nodes); playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(720), freqEnd: 1350, freqDur: 0.8, q: 3.2, pts: [[0.35, 0.34], [0.78, 0.12], [0.95, 0]] }, bus, nodes, sources); playVoice(t+0.95, { f0: jit(41), f1: jit(33), dur: 1.0, F1: 300, F2: 690, Q1: 4, Q2: 5, vibRate: 3, vibDepth: 3, rattleRate: 21, rattleDepth: 14, breath: 0.7, sawGain: 0.34, pts: [[0.2, 0.34], [0.6, 0.3], [1.05, 0]] }, bus, nodes, sources); autoCleanup(sources, nodes); },
+    hscream(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.85, nodes); playVoice(t, { f0: jit(410), f1: jit(690), dur: 1.25, F1: 900, F1End: 1300, F2: 2300, F2End: 2900, Q1: 3, Q2: 4, vibRate: 11, vibDepth: 38, rattleRate: 31, rattleDepth: 60, breath: 0.6, sawGain: 0.5, pts: [[0.09, 0.6], [0.7, 0.55], [1.3, 0]] }, bus, nodes, sources); playVoice(t+0.02, { f0: jit(97), f1: jit(61), dur: 1.3, F1: 420, F2: 900, Q1: 3, Q2: 4, vibRate: 6, vibDepth: 9, rattleRate: 26, rattleDepth: 18, breath: 0.5, sawGain: 0.6, pts: [[0.1, 0.5], [0.8, 0.4], [1.35, 0]] }, bus, nodes, sources); autoCleanup(sources, nodes); },
+    beat(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes); for (const [d, g] of [[0, 0.75], [0.17, 0.5]]) playTone(t+d, { type: 'sine', freq: 62, freqEnd: 40, freqDur: 0.09, atk: 0.006, dec: 0.12, gain: g }, bus, nodes, sources); autoCleanup(sources, nodes); },
+    creak(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.65, nodes); playNoise(brownBuf, t, { filter: 'lowpass', freq: 520, freqEnd: 240, freqDur: 0.6, pts: [[0.05, 0.6], [0.5, 0.5], [0.72, 0]] }, bus, nodes, sources); playNoise(crackleBuf, t+0.02, { filter: 'bandpass', freq: jit(860), freqEnd: 1240, freqDur: 0.5, q: 3, pts: [[0.08, 0.24], [0.45, 0.2], [0.6, 0]] }, bus, nodes, sources); playModal(t+0.62, [{ f: jit(92), dec: 0.22, g: 0.42 }, { f: jit(238), dec: 0.14, g: 0.2 }, { f: jit(611), dec: 0.08, g: 0.1 }], bus, nodes, sources); autoCleanup(sources, nodes); },
+    chest(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.5, nodes); playModal(t, [{ f: jit(310), dec: 0.06, g: 0.3 }, { f: jit(760), dec: 0.05, g: 0.16 }], bus, nodes, sources); playNoise(crackleBuf, t+0.05, { filter: 'bandpass', freq: jit(540), freqEnd: 900, freqDur: 0.4, q: 4, pts: [[0.06, 0.2], [0.34, 0.16], [0.46, 0]] }, bus, nodes, sources); [659, 988, 1319, 1976].forEach((f, i) => playModal(t+0.3+i*0.07, [{ f, dec: 0.5, g: 0.10, type: 'sine' }, { f: f*2.76, dec: 0.2, g: 0.03, type: 'sine' }], bus, nodes, sources)); autoCleanup(sources, nodes); },
+
     growl(t, vol) {
       const nodes = [], sources = [];
       const bus = makeBus(t, vol, 0.56, nodes);
@@ -761,12 +770,12 @@ export function makeTones(ctx, out) {
   };
 
   return {
-    play(name, volume = 1) {
+    play(name, volume = 1, from = null) {
       const fn = sounds[name];
       if (!fn || !ctx) return;
       const v = clamp(volume == null ? 1 : volume, 0, 1);
       if (v <= 0.0005) return;
-      fn(ctx.currentTime, v);
+      at = from; try { fn(ctx.currentTime, v); } finally { at = null; }
     }
   };
 }

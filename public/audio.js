@@ -10,6 +10,6 @@ export function ready() { if (A) return; const C = window.AudioContext || window
 // music only where something happens: the arenas and the top of the tower. Everywhere else the building is the music
 let asked = false; async function needMusic() { if (asked) return; asked = true; try { const m = await import('./music.js'), g = A.createGain(); g.gain.value = .32; g.connect(master); music = m.makeMusic(A, g); moodNow = {}; } catch (e) { console.warn('music', e); } }
 export const mute = () => { muted = !muted; if (master) master.gain.setTargetAtTime(muted ? 0 : .8, A.currentTime, .05); return muted; };
-export const sfx = (n, v = 1) => { if (A?.state === 'running' && !muted && v > .03) try { tones?.play(n, Math.min(1, v)); } catch {} };
+export const sfx = (n, v = 1, from) => { if (A?.state === 'running' && !muted && v > .012) try { tones?.play(n, Math.min(1, v), from); } catch {} };
 // s: what is around the player, a few times a second
 export function ambience(s) { if (A?.state !== 'running') return; try { amb?.set(s); space?.set(s.slide > 0 ? 'pipe' : s.big > .75 ? 'huge' : s.big > .3 ? 'hall' : 'room'); if (mood.boss || mood.sky) needMusic(); const m = { lit: .5, dark: 0, ice: 0, lava: 0, boss: mood.boss, sky: mood.sky }, k = JSON.stringify(m); if (music && moodNow.k !== k) { moodNow.k = k; music.set(m); } } catch {} }

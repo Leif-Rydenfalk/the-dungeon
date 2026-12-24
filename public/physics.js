@@ -1,7 +1,7 @@
 // Player physics: collision is against voxels; slides are ridden along their pipe. No DOM, so tests run it too.
 import { R, obsAngle } from './slide.js';
 const CELL = .5; export let slides = []; export const setSlides = s => slides = s;
-export const G = 11.5, JUMP = 6.2, SPEED = 7, HW = 0.32, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
+export const G = 11.5, JUMP = 6.2, SPEED = 8.4, RUN = 1.32, HW = 0.32, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
 export class World {
   constructor(layout) { this.l = layout; this.dyn = []; }
   cell(x, y, z) { return this.l.cell(x, y, z); }
@@ -12,6 +12,10 @@ export class World {
     for (const b of this.dyn) if (x1 > b.x[0]+e && x0 < b.x[1]-e && y1 > b.y[0]+e && y0 < b.y[1]-e && z1 > b.z[0]+e && z0 < b.z[1]-e) return true;
     return false;
   }
+  // deep water at the bottom of a shaft: a long fall ends in it and you walk away
+  soft(p) { for (const s of this.l.w?.soft || []) if (p[0] > s[0] && p[0] < s[1] && p[2] > s[2] && p[2] < s[3] && Math.abs(p[1]-s[4]) < 4) return true; return false; }
+  // below this there is nothing
+  gone(p) { for (const v of this.l.w?.voids || []) { const b = v.b; if (p[1] < v.y && p[1] > v.y-60 && p[0] > b[0] && p[0] < b[1] && p[2] > b[2] && p[2] < b[3]) return true; } return false; }
   hit(p, h) { return this.box(p[0]-HW, p[1], p[2]-HW, p[0]+HW, p[1]+h, p[2]+HW); }
   // distance along a ray to the first wall
   ray(o, d, max = 120) {
@@ -75,7 +79,7 @@ export function step(b, inp, dt, w) {
     return;
   }
   // walking and falling
-  const l = Math.hypot(inp.mx, inp.mz), k = l > 1 ? 1/l : 1, sp = SPEED*(b.duck ? 0.55 : 1);
+  const l = Math.hypot(inp.mx, inp.mz), k = l > 1 ? 1/l : 1, sp = SPEED*(b.duck ? 0.55 : inp.run ? RUN : 1);
   const tx = (sn*inp.mz - cs*inp.mx)*k*sp, tz = (cs*inp.mz + sn*inp.mx)*k*sp, acc = b.ground ? (w.cell(Math.floor(b.p[0]*2), Math.floor((b.p[1]-.3)*2), Math.floor(b.p[2]*2)) === 17 ? 1.7 : 14) : (l > 0.1 ? 3.2 : 0.4), f = 1 - Math.exp(-acc*dt);
   b.v[0] += (tx - b.v[0])*f; b.v[2] += (tz - b.v[2])*f;
   if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) { b.v[1] = JUMP; b.ground = false; b.hop = true; }
@@ -95,9 +99,10 @@ export function step(b, inp, dt, w) {
     }
     const q = [b.p[0], b.p[1]+d[1], b.p[2]];
     if (!w.hit(q, b.h)) { b.p = q; b.ground = false; }
-    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -7) b.land = -b.v[1]; if (b.v[1] < -19.5) b.die = 'fall'; b.v[1] = 0; d[1] = 0; b.ground = true; }
+    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -7) b.land = -b.v[1]; if (b.v[1] < -19.5 && !w.soft(b.p)) b.die = 'fall'; b.v[1] = 0; d[1] = 0; b.ground = true; }
     else { b.v[1] = 0; d[1] = 0; }
     if (b.cool <= 0 && capture(b)) return;
   }
+  if (!b.ground && b.v[1] < -8 && w.gone(b.p)) { b.die = 'void'; return; }
   if (b.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
 }

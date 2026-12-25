@@ -62,6 +62,15 @@ impl Gen {
     fn line(c: C, d: (i32, i32)) -> (f32, f32) { if d.0 != 0 { ((if d.0 > 0 { c.0+1 } else { c.0 }) as f32*S, c.2 as f32*S+6.0) } else { ((if d.1 > 0 { c.2+1 } else { c.2 }) as f32*S, c.0 as f32*S+6.0) } }
     /// is nothing planned where this doorway would be?
     fn fits(&self, a: usize, b: usize, c: C, d: (i32, i32)) -> bool { let (pl, pr) = self.thick(a, b, d); let (e, m) = Self::line(c, d); let y = c.1 as f32*S; let (u, v) = ((e-2.9-pl, e+2.9+pr), (m-1.9, m+1.9)); let (x, z) = if d.0 != 0 { (u, v) } else { (v, u) }; !self.keep.iter().any(|k| x.0 < k[1] && x.1 > k[0] && y < k[3] && y+2.3 > k[2] && z.0 < k[5] && z.1 > k[4]) }
+    /// what changes the way you can move and fight lies where gold already lay, so it can always be walked to. The axe and a pistol come before anything that bites; every other find is there several times, deeper and deeper
+    fn finds(&mut self) {
+        let Some(from) = self.spawns.first().map(|s| [0, 1, 2].map(|j| s["p"][j].as_f64().unwrap_or(0.0) as f32)) else { return }; let at = |l: &Value| [0, 1, 2].map(|j| l["p"][j].as_f64().unwrap_or(0.0) as f32);
+        let mut free: Vec<(usize, [f32; 3])> = self.loot.iter().enumerate().filter(|(_, l)| l["k"] == "g" && l["vein"] != 1).map(|(i, l)| (i, at(l))).collect(); let far = |p: [f32; 3]| ((p[0]-from[0]).powi(2)+(p[1]-from[1]).powi(2)*4.0+(p[2]-from[2]).powi(2)).sqrt();
+        free.sort_by(|a, b| far(a.1).total_cmp(&far(b.1))); let total = free.len(); if total < 60 { return } let mut used: Vec<[f32; 3]> = vec![];
+        // what, how much, and how far along: a share of all there is, nearest first
+        let list: [(&str, i64, f32); 17] = [("j", 4, 0.0), ("w", 0, 0.012), ("j", 0, 0.05), ("j", 0, 0.12), ("w", 1, 0.14), ("j", 1, 0.17), ("j", 4, 0.20), ("j", 2, 0.24), ("j", 1, 0.30), ("j", 0, 0.34), ("j", 2, 0.40), ("j", 3, 0.44), ("w", 2, 0.48), ("j", 1, 0.52), ("j", 3, 0.60), ("j", 2, 0.68), ("j", 3, 0.80)];
+        for (k, n, share) in list { let start = (total as f32*share) as usize; if let Some(q) = (start..free.len()).find(|q| used.iter().all(|u| { let p = free[*q].1; (p[0]-u[0]).abs()+(p[1]-u[1]).abs()+(p[2]-u[2]).abs() > 5.0 })) { let (i, p) = free[q]; used.push(p); self.loot[i]["k"] = json!(k); self.loot[i]["n"] = json!(n); } }
+    }
     /// cut the doorway. Half of the ordinary ones get a door in it, and doors stay shut until somebody opens them
     fn open(&mut self, a: usize, b: usize, c: C, d: (i32, i32), side: f32) {
         let (ra, rb) = (self.rooms[a].clone(), self.rooms[b].clone()); let y = c.1 as f32*S; let white = |t: &str| t == "pool" || t == "ice"; let tight = side == 0.0 && (ra.th == "tight" || rb.th == "tight") && ra.nf == 1 && rb.nf == 1; let (pl, pr) = self.thick(a, b, d); let slim = pl.max(pr) > 0.0 || ra.pad.0.max(ra.pad.1).max(rb.pad.0).max(rb.pad.1) > 0.0;
@@ -272,7 +281,7 @@ impl Gen {
         self.windows(); for i in 0..self.rooms.len() { self.furnish(i) } for i in 0..self.rooms.len() { self.hole(i) }
         let lamps = self.lifts.iter().find_map(|l| l.get("lamps").cloned())?; self.lifts.retain(|l| l.get("lamps").is_none());
         let counts: Vec<usize> = (1..5).map(|l| self.rooms.iter().filter(|r| r.l == l).count()).collect();
-        self.lights();
+        self.lights(); self.finds();
         Some(json!({"rooms":self.o_rooms,"solids":self.solids,"decor":self.decor,"mass":self.mass,"cuts":self.cuts,"water":self.water,"slides":self.slides,"panels":self.panels,"points":self.points,"loot":self.loot,"monsters":self.mobs,"doors":self.doors,"uses":self.uses,"spawns":self.spawns,"bosses":self.bosses,"darkSpawns":self.dark,"lifts":self.lifts,"holes":self.holes,"props":self.props,"voids":self.voids,"soft":self.soft,"climb":self.climb,"panes":self.panes,"zones":[zone1,zone2],"lamps":{"start":[1,0,1],"lampA":[0,1],"lampB":[1,2],"lampC":[0,1,2],"at":lamps},"sea":140.0,"counts":counts}))
     }
 }

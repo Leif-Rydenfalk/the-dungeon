@@ -88,6 +88,11 @@ export function step(b, inp, dt, w) {
   const tx = (sn*inp.mz - cs*inp.mx)*k*sp, tz = (cs*inp.mz + sn*inp.mx)*k*sp, acc = b.ground ? (w.cell(Math.floor(b.p[0]*2), Math.floor((b.p[1]-.3)*2), Math.floor(b.p[2]*2)) === 17 ? 1.1 : 8.5) : (l > 0.1 ? 1.9 : 0.25), f = 1 - Math.exp(-acc*dt);
   b.v[0] += (tx - b.v[0])*f; b.v[2] += (tz - b.v[2])*f;
   if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) { b.v[1] = JUMP; b.ground = false; b.hop = true; }
+  // what you have found on the way (inp.abil): 1 a second jump in the air, 2 up a bare wall, 8 a pack that lifts you. The strength for them comes back on the ground
+  const can = inp.abil || 0; if (b.ground) { b.again = 1; b.grip = 2.6; b.fuel = Math.min(2.4, (b.fuel ?? 2.4)+dt*1.6); } b.fly = b.wall = false;
+  if (!b.ground && !b.hop && inp.jump && can & 1 && b.again > 0) { b.again = 0; b.v[1] = JUMP*1.02; b.hop = true; b.twice = true; }
+  if (can & 2 && inp.hold && inp.mz > .3 && (b.grip ?? 0) > 0) { const e = .30, ux = Math.abs(sn) > Math.abs(cs) ? Math.sign(sn) : 0, uz = ux ? 0 : Math.sign(cs); if (w.hit([b.p[0]+ux*e, b.p[1]+.5, b.p[2]+uz*e], .6) && !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) { b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9); } }
+  if (!b.wall && can & 8 && inp.hold && !b.ground && (b.fuel ?? 0) > 0 && b.v[1] < 4.2 && !b.hop) { b.fly = true; b.fuel -= dt; b.v[1] += (G+9)*dt; }
   b.v[1] = Math.max(-28, b.v[1] - G*dt);
   // a ladder: walk at it and you go up, back off and you come down, stand still and you hang on
   const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-HW && b.p[0] < c[1]+HW && b.p[1] > c[2]-.1 && b.p[1] < c[3] && b.p[2] > c[4]-HW && b.p[2] < c[5]+HW); b.climb = !!rung;

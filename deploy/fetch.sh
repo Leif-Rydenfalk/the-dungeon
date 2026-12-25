@@ -12,5 +12,7 @@ rm -rf public dream-dungeon
 tar -xzf bundle.tgz
 test -x dream-dungeon && test -s public/index.html && test -s public/room-sound/README.md -o -d public/room-sound
 rm bundle.tgz bundle.sha256
+# does it start on a system like this one? Every library it asks for has to be here
+if ldd ./dream-dungeon 2>&1 | grep 'not found'; then echo 'it cannot start here'; exit 1; fi
 # only what runs is sent on
 rm -rf server tools docs .github

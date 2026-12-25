@@ -18,10 +18,10 @@ pub fn store(dir: &std::path::Path, body: &[u8], g: &App) -> Result<String, u16>
     // the same report sent twice, because the wifi went, is one report
     let id: String = meta["id"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect(); if id.len() < 8 { return Err(400) }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0); let (y, m, d) = date((now/86_400) as i64); let day = dir.join(format!("{y}-{m:02}-{d:02}")); std::fs::create_dir_all(&day).map_err(|_| 500u16)?; let file = day.join(format!("{id}.json")); if file.exists() { return Ok(id) }
-    if size(dir) > FULL { eprintln!("the reports are full: no more are taken"); return Err(507) }
     { let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); let today = now/86_400; let n = l.as_ref().filter(|l| l.0 == today).map_or(0, |l| l.1); if n >= DAY || l.as_ref().is_some_and(|l| l.2.elapsed().as_millis() < 700) { return Err(429) } *l = Some((today, n+1, Instant::now()));
       // a month of days is kept, so that nobody can fill the disk
       if n == 0 { let mut days: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect(); days.sort(); while days.len() > 30 { let _ = std::fs::remove_dir_all(days.remove(0)); } } }
+    if size(dir) > FULL { eprintln!("the reports are full: no more are taken"); return Err(507) }
     let (seed, dark, state) = { let g = hold(g); (g.seed, g.dark, g.save()) }; let mut o = tidy(&meta, 3); o["at"] = json!(now); o["seed"] = json!(seed.to_string()); o["gen"] = json!(GEN); o["night"] = json!(dark); o["build"] = json!(option_env!("GITHUB_SHA").unwrap_or("")); o["time"] = state["time"].clone();
     // the whole game as it was, in the form of a saved game: tools/again.mjs puts you back in the same spot of the same dungeon
     /* what a player is known by is nobody else's business: the save is kept without it */

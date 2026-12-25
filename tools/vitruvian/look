@@ -1,7 +1,8 @@
-s1 deck1 shots=In+the+command,Back+in+the+command&k=.8&nod=-.2&cols=1
-s2 deck1 shots=Back+in+the+crew,In+the+garden&k=.8&nod=-.2&cols=1
-s3 deck1 shots=In+the+reactor,In+the+satellite&k=.8&nod=-.14&cols=1
-r1 room1 shots=In+the+sunken,In+the+leather&k=.8&nod=-.18&cols=1
-r2 room1 shots=In+the+garage,Back+in+the+garage&k=.8&nod=-.18&cols=1
-r3 room1 shots=In+the+bar,In+the+fireside&k=.8&nod=-.18&cols=1
-v1 vast1 shots=In+the+hall,Back+in+the+hall&k=.8&nod=.06&cols=1
+cave0 cave1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+cave1 cave1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+star0 star1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+star1 star1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+garden0 garden1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+garden1 garden1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+brass0 brass1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+brass1 brass1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1

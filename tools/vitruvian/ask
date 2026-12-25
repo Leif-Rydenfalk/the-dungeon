@@ -1,3 +1,4 @@
-deck 1 kind=showroom;moves=command_deck,crew_lounge,garden_deck,reactor_hall,satellite_workshop,hall_of_machines
-room 1 kind=showroom;moves=sunken_lounge,leather_lounge,garage_loft,bar_and_billiards,fireside
-vast 1 kind=showroom;moves=hall_of_columns;width=3000
+cave 1 kind=showroom;moves=cave_home;width=1250
+star 1 kind=showroom;moves=star_house;width=1250
+garden 1 kind=showroom;moves=garden_hall;width=1250
+brass 1 kind=showroom;moves=brass_house;width=1250

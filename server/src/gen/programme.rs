@@ -35,7 +35,7 @@ impl Gen {
     /// typed parts become the dungeon's solids, trim, lamps and loot
     fn raise(&mut self, v: &Venue, o: (f32, f32, f32), r: &Room) -> bool {
         for p in &v.parts { self.part(p, o, r.th) }
-        let lit = seen(r.th, r.l); for l in &v.lamps { let q = [l.at[0] as f32+o.0, l.at[1] as f32+o.1, l.at[2] as f32+o.2]; if l.point { self.points.push(json!([q[0],q[1],q[2],l.half[0],l.power*1.25*lit,l.tint,1])) } else { self.panels.push(json!([q[0],q[1],q[2],l.half[0],l.half[1],l.power*2.6*lit,l.tint])) } }
+        let lit = seen(r.th, r.l) as f64; for l in &v.lamps { let q = [l.at[0] as f32+o.0, l.at[1] as f32+o.1, l.at[2] as f32+o.2]; if l.point { self.points.push(json!([q[0],q[1],q[2],l.half[0],l.power*1.25*lit,l.tint,1])) } else { self.panels.push(json!([q[0],q[1],q[2],l.half[0],l.half[1],l.power*2.6*lit,l.tint])) } }
         let c = r.mid(); let mut some = 0; for s in &v.spots { let q = [s.at[0] as f32+o.0, s.at[1] as f32+o.1, s.at[2] as f32+o.2]; if !self.r.p([0.25, 0.4, 0.6, 0.85][s.worth.min(3)]) || some > 14 { continue } some += 1; let chest = s.worth > 1 && self.r.p(if s.back { 0.45 } else { 0.18 }); if chest { self.chest(q[0], q[1], q[2], c, r.l) } else if self.r.p(0.25+0.1*s.worth as f32) { let vein = self.r.p(0.4); self.item("e", q[0], q[1], q[2], 1+s.worth as i64*2, vein) } else { let vein = self.r.p(0.3); self.gold(q[0], q[1], q[2], 4+4*s.worth as i64, vein) } }
         for w in &v.water { let b = [w[0] as f32+o.0, w[1] as f32+o.0, w[2] as f32+o.2, w[3] as f32+o.2]; self.water.push(json!({"b":b,"y":w[4] as f32+o.1,"k":0})) } !v.water.is_empty() }
 

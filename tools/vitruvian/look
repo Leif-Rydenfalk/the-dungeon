@@ -1,8 +1,7 @@
 s1 deck1 shots=In+the+command,Back+in+the+command&k=.8&nod=-.2&cols=1
-s2 deck1 shots=In+the+crew,Back+in+the+crew&k=.8&nod=-.2&cols=1
-s3 deck1 shots=In+the+sleeping,In+the+garden&k=.8&nod=-.2&cols=1
-s4 deck1 shots=In+the+reactor,Back+in+the+reactor&k=.8&nod=-.12&cols=1
-s5 deck1 shots=In+the+satellite,In+the+hall+of&k=.8&nod=-.2&cols=1
-r1 room1 shots=In+the+sunken,In+the+leather&k=.8&nod=-.22&cols=1
-r2 room1 shots=In+the+garage,Back+in+the+garage&k=.8&nod=-.22&cols=1
-r3 room1 shots=In+the+bar,In+the+fireside&k=.8&nod=-.22&cols=1
+s2 deck1 shots=Back+in+the+crew,In+the+garden&k=.8&nod=-.2&cols=1
+s3 deck1 shots=In+the+reactor,In+the+satellite&k=.8&nod=-.14&cols=1
+r1 room1 shots=In+the+sunken,In+the+leather&k=.8&nod=-.18&cols=1
+r2 room1 shots=In+the+garage,Back+in+the+garage&k=.8&nod=-.18&cols=1
+r3 room1 shots=In+the+bar,In+the+fireside&k=.8&nod=-.18&cols=1
+v1 vast1 shots=In+the+hall,Back+in+the+hall&k=.8&nod=.06&cols=1

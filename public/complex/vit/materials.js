@@ -16,7 +16,7 @@ const LOOK = {
   'fair skin': { roughness: 0.55 }, 'tan skin': { roughness: 0.52 }, 'dark skin': { roughness: 0.48 },
   // Furniture. A window of a car is darker than the room behind it.
   baize: { roughness: 1 }, 'green bottle': { roughness: 0.08, clearcoat: 1 }, 'amber glass': { roughness: 0.06, clearcoat: 1 }, 'tinted window': { roughness: 0.04, clearcoat: 1 },
-  headlight: { roughness: 0.05, metalness: 0.5, clearcoat: 1 }, 'tail light': { roughness: 0.12, clearcoat: 1 }, 'blue light': { glow: 2.4 }, 'violet light': { glow: 3.4 },
+  headlight: { roughness: 0.05, metalness: 0.5, clearcoat: 1 }, 'tail light': { roughness: 0.12, clearcoat: 1 }, 'blue light': { glow: 1.15 }, 'violet light': { glow: 1.8 }, 'dusk light': { glow: 0.55 }, 'horizon light': { glow: 0.9 }, 'day light': { glow: 1.5 },
   'green car paint': { roughness: 0.36, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.03 }, 'sand car paint': { roughness: 0.45, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.05 }, 'wine car paint': { roughness: 0.34, metalness: 0.4, clearcoat: 1, clearcoatRoughness: 0.03 },
   // Molten rock gives light; wet stone keeps a sheen; moss takes both away.
   lava: { glow: 4.5, roughness: 0.62 }, 'wet stone': { roughness: 0.34, metalness: 0.04 }, moss: { roughness: 1 },

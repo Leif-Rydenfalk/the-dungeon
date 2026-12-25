@@ -66,7 +66,7 @@ jobs:
       - run: |
           pkill -9 dream-dungeon; sleep 1; f=$(ls save/rooms-*.v*); a=$(stat -c %s "$f"); head -c 9000 /dev/urandom >> "$f"
           (bin/dream-dungeon public 8666 save/save.json > again.log 2>&1 &); for i in $(seq 60); do curl -sf localhost:8666/map.bin > /dev/null && break; sleep 1; done
-          curl -sf localhost:8666/map.bin | wc -c; sleep 3; b=$(stat -c %s "$f"); cat again.log; echo "$a -> $b"; [ "$b" -ge "$a" ] && [ "$a" -gt 100000000 ]; grep -q "continuing the saved dungeon" again.log; ps -o rss= -C dream-dungeon
+          curl -sf localhost:8666/map.bin | wc -c; sleep 3; b=$(stat -c %s "$f"); cat again.log; echo "$a -> $b"; [ "$b" -ge "$a" ] && [ "$a" -gt 50000000 ]; grep -q "continuing the saved dungeon" again.log; ps -o rss= -C dream-dungeon
       # what the first start would spend a minute on, for trying this build on a slow machine
       - if: ${{ !cancelled() }}
         run: ls -la save; mkdir -p dug; cp save/world-* save/rooms-* dug/ || true

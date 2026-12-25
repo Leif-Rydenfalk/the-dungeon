@@ -8,8 +8,9 @@ u=https://github.com/Leif-Rydenfalk/the-dungeon/releases/download/build-$c
 curl -fsSL --retry 3 -o bundle.tgz "$u/bundle.tgz"
 curl -fsSL --retry 3 -o bundle.sha256 "$u/bundle.sha256"
 sha256sum -c bundle.sha256
-rm -rf public dream-dungeon
+rm -rf public dream-dungeon dream-dungeon.aarch64
 tar -xzf bundle.tgz
+[ -x dream-dungeon.aarch64 ] || echo 'made before there was a file for ARM: it can only go where that is not needed'
 test -x dream-dungeon && test -s public/index.html && test -s public/room-sound/README.md -o -d public/room-sound
 rm bundle.tgz bundle.sha256
 # does it start on a system like this one? Every library it asks for has to be here

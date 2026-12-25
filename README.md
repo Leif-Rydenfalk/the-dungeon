@@ -81,3 +81,5 @@ Positions and hits are reported by the players' own computers, so a cheater can 
 ## Licence
 
 The game is AGPL-3.0: use it, change it, sell it, host it, and share your changes under the same terms. three.js is used under its MIT licence (`public/three.LICENSE.txt`).
+
+The weapons are models from [Poly Haven](https://polyhaven.com) (service pistol, bolt action rifle, hatchet, stick grenade, vintage flashlight; CC0). The hands come from the [WebXR input profiles](https://github.com/immersive-web/webxr-input-profiles) (MIT, `public/arms/hand.LICENSE.txt`). `tools/arms.py` bends the fingers round each grip and packs it all into `public/arms/`.

@@ -1,4 +1,0 @@
-// Works out what stands in a changed room, beside the game instead of in the middle of it. Gets the same dungeon the page has.
-import { model } from './gfx.js'; import { Layout } from './world.js'; import { World } from './physics.js'; import { Rooms } from './rooms.js';
-let R = null; const todo = []; onmessage = e => { const m = e.data; if (m.w) { const L = new Layout(JSON.parse(m.w)); R = new Rooms({ L, world: new World(L), seed: m.seed, doors: m.doors }); todo.splice(0).forEach(make); } else R ? make(m) : todo.push(m); };
-function make({ i, t }) { R.turn.set(i, t); const p = R.plan(i); if (!p) return postMessage({ i, t, r: null }); const g = model(p.P), a = {}; for (const k in g.attributes) a[k] = [g.attributes[k].array, g.attributes[k].itemSize]; postMessage({ i, t, r: { S: p.S, at: p.at, a } }, Object.values(a).map(v => v[0].buffer)); }

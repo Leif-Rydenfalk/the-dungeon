@@ -1,6 +1,6 @@
 # The Dungeon
 
-A game from a dream: pipes of cold water, white tile, light panels, long dark rooms, and no map. Ordinary doors open onto places kilometres wide. Everybody in your group is in the same dungeon, and it changes behind your backs.
+A game from a dream: one enormous building that only goes down. Every room could be a place you have been, a pool, a school, a hotel corridor, a station, and something about where it stands is wrong. It was a prison for gods, so nothing in it was made for people: no railings, stairs too big to climb, holes with no bottom. Everybody in your group is in the same dungeon, and it changes behind your backs.
 
 **Play it now: https://play.ce-net.com/play-api/dungeon/** (computer, phone, tablet, TV browser; up to four controllers on one screen)
 
@@ -33,13 +33,15 @@ Up to four controllers share one screen; PS5 controllers connect by cable or Blu
 | Change gun | Q | △ | gun |
 | Duck | Shift | ○ | duck |
 | Pause | M | Options | ≡ |
+| Send a picture and what is wrong | Ctrl B | | menu |
 
 On a trackpad or phone the gun fires by itself when it is aimed at something. Turn that off in the pause menu.
 
 ## How it works
 
-- **A dungeon is dug from one number.** About 560 rooms on three levels and a tower. Your group shares it: what you take, kill, pull or open stays that way for everybody.
-- **Doors lead somewhere far too big.** A place there is also one number: ground, sky, forest, weather, and what was built in it, from 17 kinds of ground, 15 kinds of landscape and 28 kinds of architecture that are never the same size twice. There are about four billion. Each has a door in and, far away, a door out.
+- **A dungeon is dug from one number.** Hundreds of rooms on three levels and a tower. Your group shares it: what you take, kill, pull or open stays that way for everybody.
+- **Everything is one building.** No door takes you somewhere else: what you see through a door, a window or a hole is really there, and you can walk, climb, slide or fall to it. The rooms are laid out by [Vitruvian](https://github.com/Leif-Rydenfalk/vitruvian), architecture written as rules: 132 kinds of room, how high each should be, vaults, domes, gables and saw roofs, stairs, ramps and ladders that a person could use, and lamps that hang from something.
+- **The great hall is empty the first time.** You go past it and further down. What you do there turns the lights off, and then it is not empty.
 - **Nothing is the same when you come back.** While somebody is in a place it stays as it is, so you see the same thing together. When the last one has left, it becomes another place. The ordinary rooms change too, once nobody is near: other tiles, other light, other things standing in them.
 - **Another dungeon each time.** When everybody has been away for ten minutes, the next game is in a new one. What you carry you keep.
 - **Dying ends your round.** You keep your gold, guns and level, and come back in from the level pages.
@@ -50,10 +52,9 @@ On a trackpad or phone the gun fires by itself when it is aimed at something. Tu
 ## Change it
 
 - `server/src/gen.rs` digs the dungeon. `server/src/main.rs` runs the shared world.
-- `server/src/bake.rs` builds and lights the rooms (once per dungeon, kept in `rooms-<seed>.v4`). `public/gfx.js` draws them, `public/physics.js` moves you, `public/menu.js` holds the few words of the start screen; `dream()` in `public/main.js` is the picture behind them: the camera drifting through real rooms, and everybody who joined standing in their level.
-- `public/dream.js` makes the great chambers up, `public/chambers.js` holds 22 drawn by hand that sometimes come back, `public/lands.js` builds them (in a worker, no drawing, so the tests can walk them), `public/landscape.js` and `public/trees.js` draw them, `public/chamber.js` has the doors and the walking. `public/rooms.js` changes the ordinary rooms.
-- Sound: the building itself (`public/ambience.js`, one steady bed that leans a little by place), one short room reverb (`public/audio.js`), physical sounds by Gemini Hydrogen (`public/tones.js`), music in the arenas and the tower only, by Gemini Neon (`public/music.js`).
-- Rooms: `strange()` in `gen.rs` holds the kinds of room (23 halls, 7 corridors). A new kind is one line there, made of the shapes in `ms()`; nothing solid is allowed just inside a doorway.
+- `server/src/bake.rs` builds and lights the rooms (once per dungeon, kept in `rooms-<seed>.v6`). `public/gfx.js` draws them, `public/physics.js` moves you, `public/menu.js` holds the few words of the start screen; `dream()` in `public/main.js` is the picture behind them: the camera drifting through real rooms, and everybody who joined standing in their level.
+- Rooms: Vitruvian decides what stands in them (`core/src/insides.rs`, `venue.rs`, `form.rs` there); `server/src/gen/programme.rs` builds what it answers. A new kind of room is added in Vitruvian, not here.
+- Sound: [room-sound](https://github.com/Leif-Rydenfalk/room-sound), taken out of Emberwild, sends rays from your head and makes echoes from the walls they hit. The building itself is `public/ambience.js`, physical sounds are `public/tones.js`, music in the arenas and the tower only is `public/music.js`. After cloning: `git submodule update --init`.
 - `public/rooms-worker.js` works out how a changed room looks, away from the drawing. Weak graphics chips and phones draw with fewer lights and mirror steps; `#lite` or `#full` after the address forces either.
 - `tools/creatures.mjs` sculpts the figures into `public/creatures.bin`.
 

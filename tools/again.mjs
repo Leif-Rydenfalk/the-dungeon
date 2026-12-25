@@ -1,0 +1,13 @@
+// Stand again where a report was made: node tools/again.mjs <report.json> <out.jpg> <server binary> [port]
+// The report's .save file is a whole saved game, so doors, taken gold, lights and changed rooms are as they were.
+import { spawn, execFileSync } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [file, out, bin, port = '8697'] = process.argv.slice(2), r = JSON.parse(fs.readFileSync(file)), here = path.dirname(fileURLToPath(import.meta.url)), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'again-')), save = path.join(dir, 'save.json'), old = file.replace(/\.json$/, '.save'); if (fs.existsSync(old)) fs.copyFileSync(old, save);
+  const s = spawn(path.resolve(bin), [path.resolve(here, '../public'), port, save, String(r.seed)], { cwd: dir, env: { ...process.env, DUNGEON_BIND: '127.0.0.1' }, stdio: 'ignore' });
+  try { for (let i = 0; i < 300; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/world.json`)).ok) break; } catch {} await new Promise(q => setTimeout(q, 500)); }
+    execFileSync(process.execPath, [path.join(here, 'look.mjs'), port, fileURLToPath(import.meta.url)], { env: { ...process.env, HASH: '#x', SIZE: (r.size || [1420, 708]).join(), REPORT: path.resolve(file), OUT: path.resolve(out) }, stdio: 'inherit' }); } finally { s.kill(); await new Promise(q => setTimeout(q, 400)); fs.rmSync(dir, { recursive: true, force: true }); } }
+export default async ({ ev, shot, wait }) => { const r = JSON.parse(fs.readFileSync(process.env.REPORT));
+  for (let i = 0; i < 400 && !await ev('return !!(window.__dd && document.querySelector("#title"))'); i++) await wait(250); await ev(`document.querySelector('#name').value='again'; document.querySelector('#name').dispatchEvent(new Event('input')); return 1`); await wait(600);
+  for (let i = 0; i < 40 && !await ev('return !!window.__dd.locals[0]?.body'); i++) { await ev(`dispatchEvent(new KeyboardEvent('keydown',{code:'Enter',key:'Enter',bubbles:true})); return 1`); await wait(700); }
+  await ev(`setInterval(()=>{ const l=window.__dd.locals[0]; if(!l) return; l.body.p=${JSON.stringify(r.p)}; l.body.v=[0,0,0]; l.body.sl=null; l.body.die=null; l.dead=false; l.yaw=${r.yaw}; l.pitch=${r.pitch}; },8); return 1`);
+  await wait(4000); for (let i = 0; i < 60 && await ev(`const l=window.__dd.locals[0]; return !l || l.lost || [...window.__dd.blocks.values()].some(e=>!e.done)`); i++) await wait(500); await wait(1500); await shot(process.env.OUT); console.log(process.env.OUT, r.text); };

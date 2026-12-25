@@ -12,8 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: |
-          git clone -q --depth 1 -b $(cat tools/vitruvian/branch) https://github.com/Leif-Rydenfalk/vitruvian v; git -C v log -1 --format=%H; cp tools/vitruvian/pack.rs v/core/examples/
-          cd v/core && cargo run --release --example pack -- $GITHUB_WORKSPACE/out 1,2,3,4,5,6
+          git clone -q --depth 1 -b $(cat tools/vitruvian/branch) https://github.com/Leif-Rydenfalk/vitruvian v; git -C v log -1 --format=%H; mkdir v/core/examples/pack && cp tools/vitruvian/pack.rs v/core/examples/pack/main.rs && cp tools/vitruvian/light.rs v/core/examples/pack/
+          cd v/core && cargo run --release --example pack -- $GITHUB_WORKSPACE/out 1,2,3,5
           cd $GITHUB_WORKSPACE && ls -la out && zstd -q --rm out/*.vit
       - uses: actions/upload-artifact@v4
         with: { name: designs, path: out }

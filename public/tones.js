@@ -938,6 +938,14 @@ export function makeTones(ctx, out) {
       autoCleanup(sources, nodes);
     },
 
+    // a sprung key on the bracelet goes down, and comes up again
+    key(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.12, nodes); playTone(t, { type: 'sine', freq: jit(210), freqEnd: 90, freqDur: 0.02, atk: 0.001, dec: 0.05, gain: 0.42 }, bus, nodes, sources); playModal(t, [{ f: jit(1480), dec: 0.03, g: 0.20 }, { f: jit(2710), dec: 0.016, g: 0.12 }, { f: jit(620), dec: 0.05, g: 0.14 }], bus, nodes, sources); autoCleanup(sources, nodes); },
+    keyup(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.10, nodes); playModal(t, [{ f: jit(1980), dec: 0.022, g: 0.15 }, { f: jit(3350), dec: 0.012, g: 0.08 }, { f: jit(880), dec: 0.03, g: 0.08 }], bus, nodes, sources); autoCleanup(sources, nodes); },
+    // the console writes a letter
+    tick(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.04, nodes); playModal(t, [{ f: jit(2350, 0.06), dec: 0.010, g: 0.12 }, { f: jit(1210, 0.06), dec: 0.014, g: 0.07 }], bus, nodes, sources); autoCleanup(sources, nodes); },
+    // cloth and a strap, when the arm comes up
+    raise(t, vol) { const nodes = [], sources = [], bus = makeBus(t, vol, 0.25, nodes); playTone(t, { type: 'sine', freq: jit(130), freqEnd: 190, freqDur: 0.16, atk: 0.05, dec: 0.16, gain: 0.16 }, bus, nodes, sources); playModal(t+0.11, [{ f: jit(960), dec: 0.05, g: 0.07 }, { f: jit(2140), dec: 0.03, g: 0.04 }], bus, nodes, sources); autoCleanup(sources, nodes); },
+
     // somebody shakes a heavy door that is bolted on the other side
     locked(t, vol) {
       const nodes = [], sources = [];

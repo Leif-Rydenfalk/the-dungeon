@@ -6,8 +6,8 @@ use super::*; use super::deep::*; use super::places::*; use vitruvian::{form, in
 const MIX: [&[usize]; 4] = [&[], &[0, 0, 0, 1, 3, 13, 13], &[1, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 0, 12, 13, 13, 13], &[4, 5, 6, 6, 8, 9, 9, 9, 10, 10, 11, 12, 12, 2, 0, 13]];
 pub(super) fn is(th: &str) -> bool { th != "library" && insides::INSIDES.iter().any(|i| i.id == th) }
 /// how high such a room wants to be
-pub(super) fn high(th: &str) -> Option<(f32, f32)> { is(th).then(|| { let h = insides::FAMILIES[insides::inside(th).family].2; (h.0.max(3.2) as f32, h.1 as f32) }) }
-fn mat(s: Stuff) -> i32 { match s { Stuff::Concrete => CONC, Stuff::White => WHITE, Stuff::Dark => DARK, Stuff::Steel => STEEL, Stuff::Wood => PLY, Stuff::Stone => STONE, Stuff::Gold => GOLD, Stuff::Books => BOOKS, Stuff::Chrome => CHROME, Stuff::Lamp => LAMP, Stuff::Red => 28, Stuff::Blue => 29, Stuff::Yellow => 30, Stuff::Green => 31, Stuff::Mat => 32, Stuff::Hay => 33, Stuff::Soil => 34, Stuff::Check => 35, Stuff::Pane => 36, Stuff::Carpet => 37, Stuff::Ornate => 38, Stuff::Paper => 39, Stuff::Sick => 40, Stuff::Grid => 41, Stuff::Triangles => 42, Stuff::Grass => 43, Stuff::Asphalt => 44, Stuff::Brick => 45, Stuff::Rust => 46, Stuff::PoolTile => 47 } }
+pub(super) fn high(th: &str, n: (f32, f32), most: f32, seed: u64) -> Option<f32> { is(th).then(|| form::height(insides::inside(th), n.0 as f64, n.1 as f64, most as f64, &mut math::Rng::new(seed)).max(3.2) as f32) }
+fn mat(s: Stuff) -> i32 { match s { Stuff::Concrete => CONC, Stuff::White => WHITE, Stuff::Dark => DARK, Stuff::Steel => STEEL, Stuff::Wood => PLY, Stuff::Stone => STONE, Stuff::Gold => GOLD, Stuff::Books => BOOKS, Stuff::Chrome => CHROME, Stuff::Lamp => LAMP, Stuff::LampCool => 50, Stuff::LampRed => 51, Stuff::LampPurple => 52, Stuff::LampWhite => 53, Stuff::LampGreen => 54, Stuff::LampAmber => 55, Stuff::LampCyan => 56, Stuff::Red => 28, Stuff::Blue => 29, Stuff::Yellow => 30, Stuff::Green => 31, Stuff::Mat => 32, Stuff::Hay => 33, Stuff::Soil => 34, Stuff::Check => 35, Stuff::Pane => 36, Stuff::Carpet => 37, Stuff::Ornate => 38, Stuff::Paper => 39, Stuff::Sick => 40, Stuff::Grid => 41, Stuff::Triangles => 42, Stuff::Grass => 43, Stuff::Asphalt => 44, Stuff::Brick => 45, Stuff::Rust => 46, Stuff::PoolTile => 47 } }
 /// white is tile only where there is water or illness; everywhere else it is old plaster
 fn worn(s: Stuff, th: &str) -> i32 { if s == Stuff::White && !matches!(insides::FAMILIES[insides::inside(th).family].0, "water" | "care") { 48 } else { mat(s) } }
 pub(super) fn stuff(th: &str) -> [i32; 3] { let s = insides::inside(th).stuff; [worn(s[0], th), worn(s[1], th), worn(s[2], th)] }
@@ -35,12 +35,12 @@ impl Gen {
     /// typed parts become the dungeon's solids, trim, lamps and loot
     fn raise(&mut self, v: &Venue, o: (f32, f32, f32), r: &Room) -> bool {
         for p in &v.parts { self.part(p, o, r.th) }
-        let lit = seen(r.th, r.l) as f64; for l in &v.lamps { let q = [l.at[0] as f32+o.0, l.at[1] as f32+o.1, l.at[2] as f32+o.2]; if l.point { self.points.push(json!([q[0],q[1],q[2],l.half[0],l.power*1.25*lit,l.tint,1])) } else { self.panels.push(json!([q[0],q[1],q[2],l.half[0],l.half[1],l.power*2.6*lit,l.tint])) } }
+        let lit = seen(r.th, r.l) as f64; for l in &v.lamps { let q = [l.at[0] as f32+o.0, l.at[1] as f32+o.1, l.at[2] as f32+o.2]; if l.point { self.points.push(json!([q[0],q[1],q[2],l.half[0],l.power*1.25*lit,l.tint,1])) } else { let mut v = json!([q[0],q[1],q[2],l.half[0],l.half[1],l.power*2.6*lit,l.tint]); if l.bare { v.as_array_mut().unwrap().push(json!(1)) } self.panels.push(v) } }
         let c = r.mid(); let mut some = 0; for s in &v.spots { let q = [s.at[0] as f32+o.0, s.at[1] as f32+o.1, s.at[2] as f32+o.2]; if !self.r.p([0.25, 0.4, 0.6, 0.85][s.worth.min(3)]) || some > 14 { continue } some += 1; let chest = s.worth > 1 && self.r.p(if s.back { 0.45 } else { 0.18 }); if chest { self.chest(q[0], q[1], q[2], c, r.l) } else if self.r.p(0.25+0.1*s.worth as f32) { let vein = self.r.p(0.4); self.item("e", q[0], q[1], q[2], 1+s.worth as i64*2, vein) } else { let vein = self.r.p(0.3); self.gold(q[0], q[1], q[2], 4+4*s.worth as i64, vein) } }
         for w in &v.water { let b = [w[0] as f32+o.0, w[1] as f32+o.0, w[2] as f32+o.2, w[3] as f32+o.2]; self.water.push(json!({"b":b,"y":w[4] as f32+o.1,"k":0})) } !v.water.is_empty() }
 
     /// one part of Vitruvian's, `o` away from where it was drawn
-    fn part(&mut self, p: &Part, o: (f32, f32, f32), th: &str) {
+    pub(super) fn part(&mut self, p: &Part, o: (f32, f32, f32), th: &str) {
         let b = |i: usize, o: f32| (p.b[i] as f32+o, p.b[i+1] as f32+o); let (x, y, z) = (b(0, o.0), b(2, o.1), b(4, o.2)); let m = worn(p.stuff, th); let (w, d, h) = (x.1-x.0, z.1-z.0, y.1-y.0); let q: Vec<f32> = p.p.iter().map(|v| *v as f32).collect();
         let slim = w.min(d) < 0.7 || p.shape == Shape::Ring && q[1] < 0.16; let k = match p.shape { Shape::Pillar => 2, Shape::Egg => 3, Shape::Drum => 4, Shape::Ramp => 5, Shape::Ring => 8, Shape::Spike => 7, _ => 0 };
         let mut own = |k: i32, q: [f32; 5]| self.mass.push(json!({"k":k,"b":[x.0,x.1,y.0,y.1,z.0,z.1],"p":q,"m":m}));

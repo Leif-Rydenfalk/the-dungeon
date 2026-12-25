@@ -121,7 +121,7 @@ export function makeSpace(ctx, make) {
   set(10, 0, true);
   // as measured. The three kept rooms are for where nothing can be measured: the menu and the hall
   const hear = (p, right) => { if (!real) return false; const now = ctx.currentTime; for (const q of taps) q.g.gain.setTargetAtTime(0, now, 0.45); curSize = NaN; real.set(p, { right }); return true; };
-  const guess = (...a) => { if (real) real.wet.gain.setTargetAtTime(0, ctx.currentTime, 0.45); set(...a); };
+  const guess = (...a) => { if (real) { const n = ctx.currentTime; real.wet.gain.setTargetAtTime(0, n, 0.45); for (const q of real.taps) q.g.gain.setTargetAtTime(0, n, 0.45); } set(...a); };
   return { input, output, set: guess, hear };
 }
 

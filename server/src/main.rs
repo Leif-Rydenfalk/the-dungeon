@@ -51,7 +51,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 6; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 7; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 fn coded() -> bool { static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *P.get_or_init(|| std::env::var_os("DUNGEON_ROOMS").is_some()) }
@@ -299,7 +299,7 @@ impl Game {
                 if w == 3 { let d = norm(v3(&m["d"])); self.shoot('r', add(o, d, 0.4), d, 26.0, pid, 0.0); return }
                 let dmg = [13.0, 9.0, 11.0, 0.0][w]*(1.0+0.16*self.players[i].fine[w] as f32); let d = norm(v3(&m["d"]));
                 for h in m["h"].as_array().into_iter().flatten().take(20) { let n = h[2].as_f64().unwrap_or(1.0).clamp(0.0, 10.0) as f32*dmg; let id = h[1].as_u64().unwrap_or(0); match h[0].as_str().unwrap_or("") { "m" => self.hit_mob(id as u32, n, d, pid), "b" => self.hit_boss(id as i64, n), "l" => self.vein(id as usize, n as i64), "p" if self.pvp => if let Some(j) = self.pi(id as u32) { let k = self.players[i].name.clone(); self.hurt(j, n, &format!("was shot by {k}")) }, _ => {} } } }
-            "buy" if !dead => { let near = self.lvl["uses"].as_array().unwrap().iter().any(|u| u["kind"] == "shop" && len(sub(v3(&u["p"]), self.players[i].p)) < 6.0); if !near { return } let it = m["item"].as_u64().unwrap_or(99) as usize; let Some(&cost) = [60i64, 160, 320, 25, 15, 40, 90].get(it) else { return }; let p = &mut self.players[i]; if p.gold < cost || (it < 3 && p.guns[it+1]) || (it == 4 && p.hp >= p.maxhp) { self.to(conn, json!({"t":"no","pid":pid})); return } p.gold -= cost;
+            "buy" if !dead => { let near = self.lvl["uses"].as_array().unwrap().iter().any(|u| u["kind"] == "shop" && len(sub(v3(&u["p"]), self.players[i].p)) < 6.0); if !near { return } let it = m["item"].as_u64().unwrap_or(99) as usize; let Some(&cost) = [60i64, 160, 320, 25, 15, 40, 90].get(it) else { return }; let p = &mut self.players[i]; if p.gold < cost || (it < 3 && p.guns[it+1]) || (it == 4 && p.hp >= p.maxhp || it == 6 && p.maxhp >= 400.0) { self.to(conn, json!({"t":"no","pid":pid})); return } p.gold -= cost;
                 match it { 0..=2 => { self.give(i, 'w', it as i64+1, false); } 3 => { self.give(i, 'a', 1, false); } 4 => p.hp = p.maxhp, 5 => p.armor = (p.armor+50.0).min(150.0), _ => { p.maxhp = (p.maxhp+25.0).min(p.maxhp.max(400.0)); p.hp = p.maxhp } } self.save_dirty = true; self.to(conn, json!({"t":"bought","pid":pid})); }
             "use" if !dead => { let id = s("id", 12); let Some(u) = self.lvl["uses"].as_array().unwrap().iter().find(|u| u["id"] == id.as_str()).cloned() else { return }; let me = self.players[i].p; let n = self.players[i].name.clone();
                 if u["kind"] != "lift" && len(sub(v3(&u["p"]), me)) > 5.0 { return }

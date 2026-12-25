@@ -5,7 +5,7 @@
 use std::io::Write; mod light { include!("light.rs"); }
 use vitruvian::{catalogue, model::{kind_info, MATS}};
 fn main() {
-    let a: Vec<String> = std::env::args().collect(); let ask = a.get(3).cloned().unwrap_or("kind=complex".into()); std::fs::create_dir_all(&a[1]).unwrap();
+    let a: Vec<String> = std::env::args().collect(); let ask = a.get(3).cloned().unwrap_or("kind=complex".into()); let name = a.get(4).cloned().unwrap_or_default(); std::fs::create_dir_all(&a[1]).unwrap();
     for s in a[2].split(',') {
         let t = std::time::Instant::now(); let Some(m) = catalogue::build(&catalogue::parse(&format!("{ask};seed={s}"))) else { println!("{s}: nothing"); continue }; let ms = t.elapsed().as_millis();
         let q = |s: &str| format!("{s:?}"); let mut mats = vec![]; let (mut pos, mut nrm): (Vec<u8>, Vec<u8>) = (vec![], vec![]); let mut lo = [f32::MAX; 3]; let mut hi = [f32::MIN; 3];
@@ -21,13 +21,13 @@ fn main() {
         let els: Vec<String> = big.iter().take(60).map(|e| format!("[{},{}]", q(&e.0), e.1)).collect(); let n = pos.len()/12;
         // what stops light and what gives it. Glass and water let it through
         let lin = |c: u32| [16, 8, 0].map(|k| { let v = (c >> k & 255) as f32/255.0; if v < 0.04045 { v/12.92 } else { ((v+0.055)/1.055).powf(2.4) } }); let mut tris = vec![];
-        for (i, b) in m.bufs.iter().enumerate() { let name = MATS[i].1; if b.pos.is_empty() || name.contains("glass") || name.contains("water") { continue } let glow = match name { "lamp" => 70.0, "red light" | "amber light" | "green light" => 14.0, "lava" => 9.0, _ => 0.0 }; let c = lin(MATS[i].2); let w = b.nrm.len()/(b.pos.len().max(3)/3);
+        for (i, b) in m.bufs.iter().enumerate() { let name = MATS[i].1; if b.pos.is_empty() || name.contains("glass") || name.contains("water") { continue } let glow = match name { "lamp" => 70.0, "red light" | "amber light" | "green light" => 14.0, "blue light" => 5.0, "violet light" => 9.0, "lava" => 9.0, _ => 0.0 }; let c = lin(MATS[i].2); let w = b.nrm.len()/(b.pos.len().max(3)/3);
             for (p, n) in b.pos.chunks(9).zip(b.nrm.chunks(w*3)) { let v = |k: usize| [p[k*3], p[k*3+2], -p[k*3+1]]; let mut q = [0.0f32; 3]; for k in 0..3 { q[0] += n[k*w] as f32; q[1] += n[k*w+2] as f32; q[2] -= n[k*w+1] as f32 } let l = (q[0]*q[0]+q[1]*q[1]+q[2]*q[2]).sqrt().max(1e-6); tris.push(light::Tri { p: [v(0), v(1), v(2)], n: q.map(|x| x/l), albedo: c.map(|x| x.min(0.82)), glow: c.map(|x| x*glow) }) } }
         let (mut a0, mut a1) = ([f32::MAX, lo[1].max(-3.0), f32::MAX], [f32::MIN, m.top as f32+1.5, f32::MIN]); for s in &m.spaces { for c in &s.corners { for (k, v) in [(0, c.x as f32), (2, -c.y as f32)] { a0[k] = a0[k].min(v-4.0); a1[k] = a1[k].max(v+4.0) } } }
         let t1 = std::time::Instant::now(); let scene = light::Scene::new(tris); let g = light::bake(&scene, a0, a1, 1.0, std::thread::available_parallelism().map_or(4, |n| n.get())); println!("  lit in {:.1} s", t1.elapsed().as_secs_f32());
         let half = |v: &Vec<[f32; 4]>| v.iter().flatten().flat_map(|v| light::half(*v).to_le_bytes()).collect::<Vec<u8>>(); let (la, sk) = (half(&g.lamps), half(&g.sky)); let doorways: Vec<String> = m.elems.iter().filter(|e| kind_info(e.kind).0 == "door").flat_map(|e| e.ranges.iter().map(move |r| format!("[{},{},{},{}]", q(&e.name), r.mat, r.start, r.count))).collect();
         let head = format!("{{\"seed\":{s},\"title\":{},\"verts\":{n},\"lo\":{lo:?},\"hi\":{hi:?},\"mats\":[{}],\"spaces\":[{}],\"doors\":[{}],\"facts\":[{}],\"elems\":[{}],\"leaves\":[{}],\"air\":{{\"lo\":{:?},\"n\":{:?},\"step\":{}}}}}\n", q(&m.title), mats.join(","), spaces.join(","), doors.join(","), facts.join(","), els.join(","), doorways.join(","), g.lo, g.n, g.step);
-        let mut f = std::fs::File::create(format!("{}/{s}.vit", a[1])).unwrap(); f.write_all(head.as_bytes()).unwrap(); f.write_all(&pos).unwrap(); f.write_all(&nrm).unwrap(); f.write_all(&la).unwrap(); f.write_all(&sk).unwrap();
+        let mut f = std::fs::File::create(format!("{}/{name}{s}.vit", a[1])).unwrap(); f.write_all(head.as_bytes()).unwrap(); f.write_all(&pos).unwrap(); f.write_all(&nrm).unwrap(); f.write_all(&la).unwrap(); f.write_all(&sk).unwrap();
         println!("{s}: {} | {} triangles, {} rooms, {} doors, {} levels, {ms} ms, box {lo:?} {hi:?}, broken rules {}", m.title, n/3, m.spaces.len(), m.doors.len(), m.storeys.len(), m.checks.iter().filter(|c| c.failed > 0).map(|c| c.rule).collect::<Vec<_>>().join(", "));
     }
 }

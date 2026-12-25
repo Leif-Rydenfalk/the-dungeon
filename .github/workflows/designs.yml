@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           git clone -q --depth 1 -b $(cat tools/vitruvian/branch) https://github.com/Leif-Rydenfalk/vitruvian v; git -C v log -1 --format=%H; mkdir v/core/examples/pack && cp tools/vitruvian/pack.rs v/core/examples/pack/main.rs && cp tools/vitruvian/light.rs v/core/examples/pack/
-          cd v/core && cargo run --release --example pack -- $GITHUB_WORKSPACE/out 1,2,3,5
+          cd v/core && set -o pipefail; cargo build --release --example pack 2>&1 | grep -E '^(error|warning: unused)' -A 14 | head -400; B=$(find .. -path '*release/examples/pack' | head -1); for a in $(cat $GITHUB_WORKSPACE/tools/vitruvian/ask); do $B $GITHUB_WORKSPACE/out ${a#*@} ${a%@*} $(echo $a | grep -q showroom && echo rooms); done
           cd $GITHUB_WORKSPACE && ls -la out && zstd -q --rm out/*.vit
       - uses: actions/upload-artifact@v4
         with: { name: designs, path: out }

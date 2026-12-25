@@ -5,7 +5,9 @@ set -eu
 new=$(cd current && pwd -P); app=$HOME/apps/dream-dungeon-public; old=$HOME/apps/dream-dungeon-backups/$(date +%Y%m%d-%H%M%S)
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ "${1:-}" = stop ] && { systemctl --user stop dream-dungeon; exit 0; }
-test -x "$new/dream-dungeon" && test -s "$new/public/index.html" && test -d "$app"
+# one file for each kind of processor; what was kept from before has only the one that ran here
+bin() { [ -f "$1/dream-dungeon.$(uname -m)" ] && echo "$1/dream-dungeon.$(uname -m)" || echo "$1/dream-dungeon"; }
+test -x "$(bin "$new")" && test -s "$new/public/index.html" && test -d "$app"
 # the lit rooms of three dungeons are about 1 GB, less than the game before kept; 8 leaves the machine room for everybody else
 free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 8 ] || { echo "only $free GB free, 8 needed"; exit 1; }
 mkdir -p "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
@@ -13,7 +15,7 @@ mkdir -p "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
 (cd "$app" && for f in save*.json games/*.json; do [ -f "$f" ] && cp -a "$f" "$old/games/"; done) || true
 # the page and the server change together or not at all
 put() {
-  rm -rf "$app/.public" "$app/.public.old" && cp -a "$1/public" "$app/.public" && cp "$1/dream-dungeon" "$app/.new" && chmod 755 "$app/.new" &&
+  rm -rf "$app/.public" "$app/.public.old" && cp -a "$1/public" "$app/.public" && cp "$(bin "$1")" "$app/.new" && chmod 755 "$app/.new" &&
   mv "$app/public" "$app/.public.old" && mv "$app/.public" "$app/public" && mv "$app/.new" "$app/dream-dungeon" && rm -rf "$app/.public.old"
 }
 up() { n=0; while [ $n -lt 10 ]; do sleep 1; curl -fs -m 2 "${DUNGEON_AT:-http://127.0.0.1:8667/dungeon/}" 2>/dev/null | grep -q "The Dungeon" && return 0; n=$((n+1)); done; return 1; }
@@ -28,7 +30,7 @@ back() {
 trap 'back "stopped half way"' EXIT; trap 'exit 1' HUP INT TERM
 put "$new" || back "could not copy the new one"
 systemctl --user restart dream-dungeon || back "it does not start"
-up || { why=$(journalctl --user -u dream-dungeon -n 3 --no-pager -o cat 2>/dev/null | cut -c1-200 | tr '\n' ' '); back "the new one does not answer ($why)"; }
+up || { why=$(journalctl --user -u dream-dungeon -n 3 --no-pager -o cat 2>/dev/null | cut -c1-200 | tr '\n' ' '); back "the new one does not answer on $(uname -m) ($why)"; }
 trap - EXIT
 echo "serving $(basename "$new"); the one before is in $old"
 # five of the old ones are enough

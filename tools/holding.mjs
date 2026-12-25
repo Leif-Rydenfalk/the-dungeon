@@ -1,0 +1,11 @@
+// what you hold, as you see it in a real room: every weapon, lit and in the dark, and the empty hand
+export default async ({ ev, shot, wait }) => { const O = process.env.OUT; const t0 = Date.now(); while (Date.now()-t0 < 300000 && !await ev('return !!window.__dd?.enter')) await wait(1000);
+  console.log('loaded after', Math.round((Date.now()-t0)/1000), 's', await ev(`return performance.getEntriesByType('mark').map(m=>m.name+' '+Math.round(m.startTime)).join(', ')`)); if (!await ev('return !!window.__dd?.enter')) return;
+  await ev(`document.querySelector('#name').value='Tess'; document.querySelector('#name').oninput(); window.__dd.enter(true)`); await wait(5000);
+  const spot = await ev(`const D=window.__dd, w=D.world, R=D.L.w.rooms.filter(r=>/pool|bath|metro|atrium/.test(r.th)).sort((a,b)=>(b.b[1]-b.b[0])-(a.b[1]-a.b[0])); let best=null; for (const r of R.slice(0,6)) { const b=r.b; for (let i=1;i<8;i++) for (let j=1;j<8;j++) { const x=b[0]+(b[1]-b[0])*i/8, z=b[4]+(b[5]-b[4])*j/8, y=b[2]+.02; if (w.hit([x,y,z],1.8)) continue; for (let a=0;a<12;a++) { const t=a*Math.PI/6, h=w.ray([x,y+1.62,z],[Math.sin(t),0,Math.cos(t)],60).t, s=Math.min(h,24); if (h>4&&(!best||s>best.s)) best={s,p:[x,y,z],y:t,th:r.th}; } } } return best`); console.log(JSON.stringify(spot));
+  await ev(`const D=window.__dd, set=D.S.pl.set.bind(D.S.pl); D.S.pl.set=(k,v)=>{ v.guns=[1,1,0,1]; v.ammo=[1,20,0,9]; v.abil=window.__bare?v.abil&~16:v.abil|16; return set(k,v); }; return 1`);
+  const hold = (w, torch, extra = '') => ev(`clearInterval(window.__h); window.__h=setInterval(()=>{const l=window.__dd.locals[0]; if(!l) return; l.body.p=[${spot.p}]; l.body.v=[0,0,0]; l.body.sl=null; l.dead=false; l.yaw=${spot.y}; l.pitch=-.04; l.torch=${torch}; l.w=${w}; ${extra}},4); return 1`);
+  const lit = v => ev(`window.__dd.post.gloss?.uniforms.uDark.value.set(${v},${v},${v}); return 1`);
+  await hold(0, false); await wait(12000);
+  for (const [n, w, t, x, d] of [['pistol',0,false,'',1],['rifle',1,false,'',1],['grenade',3,false,'',1],['axe',4,false,'',1],['fist',4,false,'window.__bare=1; l.swing=.60;',1],['pistol-lamp',0,true,'window.__bare=0;',.016],['axe-lamp',4,true,'',.016]]) { await lit(d); await hold(w, t, x); await wait(2500); await shot(`${O}/${n}.jpg`); }
+};

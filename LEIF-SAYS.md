@@ -215,3 +215,5 @@ Nobody tidies this file up. New words go at the end.
 > that flashliguht looks bad and even you should see it. its horrible wtf
 
 > you ned to raise your standard and bar 10 fold wtf is htis shit. this is not procedural genration and computer gnerated worlds. this is slop. shit
+
+> i mean this ui and weapons kind of compltelty ruin the vibe and look like ass and the waepons needs external assets and refrence. you should be abel to understand that this looks horrible. vitruvuan just made an entire waterpark procedrually genrated. THATS the kind of shit and cotnributtusions you should make into vitruvian and our codebases in ways thats modular and rules based. you should easily be able to tell that the room generation youre doing is not really using vitruvian villa genratiion and the systems i asked you to and that it looks like absollute square shit with so many artifiacts without me having to tell you.

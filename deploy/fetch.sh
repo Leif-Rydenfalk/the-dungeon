@@ -8,9 +8,9 @@ u=https://github.com/Leif-Rydenfalk/the-dungeon/releases/download/build-$c
 curl -fsSL --retry 3 -o bundle.tgz "$u/bundle.tgz"
 curl -fsSL --retry 3 -o bundle.sha256 "$u/bundle.sha256"
 sha256sum -c bundle.sha256
-rm -rf public dream-dungeon
+rm -rf public dream-dungeon dream-dungeon.aarch64
 tar -xzf bundle.tgz
-test -x dream-dungeon && test -s public/index.html && test -s public/room-sound/README.md -o -d public/room-sound
+test -x dream-dungeon && test -x dream-dungeon.aarch64 && test -s public/index.html && test -s public/room-sound/README.md -o -d public/room-sound
 rm bundle.tgz bundle.sha256
 # does it start on a system like this one? Every library it asks for has to be here
 if ldd ./dream-dungeon 2>&1 | grep 'not found'; then echo 'it cannot start here'; exit 1; fi

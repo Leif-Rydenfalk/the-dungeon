@@ -33,6 +33,8 @@ export function metal(u = {}, o = {}) {
       float hp=vPart.x; burn_=hp<.985?smoothstep(hp-.16,hp+.22,n1*.8+n2*.25):0.; al=mix(al,vec3(.018,.014,.016),burn_*.92); al=mix(al,vec3(.05,.045,.05),max(rim_*.85,back_*.8)); diffuseColor.rgb=mix(al,uGhost.rgb,uGhost.a*.65)*uDim;`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=clamp(max(vMtl.x,.75*step(uDim,.99))+(n1-.5)*.22+chip*.05+burn_*.3,.04,1.);').replace('#include <metalnessmap_fragment>', 'float metalnessFactor=mix(vMtl.y,.75,chip)*(1.-burn_);')
       .replace('#include <emissivemap_fragment>', `float lamp=vMtl.z*5.; totalEmissiveRadiance+=vCol*lamp*mix(.05,1.,uOn*vPart.y)*(1.-burn_)*.85; totalEmissiveRadiance+=vec3(1.,.24,.04)*smoothstep(.55,.05,hp)*pow(n1,3.)*burn_*5.*(.65+.35*sin(uTime*9.+vObj.x*4.)); totalEmissiveRadiance+=vec3(1.,.17,.03)*vPart.z*uHot*3.2; totalEmissiveRadiance+=vec3(1.,.27,.05)*rim_*rim_*glow_*7.+vec3(1.,.2,.03)*glow_*glow_*burn_*1.5; totalEmissiveRadiance+=uGhost.rgb*uGhost.a*.35;`); };
+  // Safari throws every pixel away when a shader holds these cut-away lines, even where they are switched off. Consoles have no holes: leave them out
+  const f = m.onBeforeCompile; m.onBeforeCompile = s => { f(s); s.fragmentShader = s.fragmentShader.replace(/ *if\(vMtl\.w>\.5&&vMtl\.w<1\.5&&uOpen[^\n]*discard;\n/, '').replace(/ *if\(uGrid\.w>\.5\)[^\n]*\n/, ''); };
   m.customProgramCacheKey = () => 'metal'; return m;
 }
 

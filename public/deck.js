@@ -1,18 +1,20 @@
 // The console on the start screen: a solid thing with a lit screen and keys that go down, made with 3d-ui. It lies at the bottom left
 // over the picture of the place. The page's own field and buttons stay, unseen, for keyboards, fingers and screen readers.
 import * as T from './three.module.js';
-import { Panel, mount, h, Dev, Row, Col, Cap, Screen, FONT, environment, LAY } from './3d-ui/index.js';
+import { Panel, mount, h, Dev, Row, Col, Cap, Screen, FONT, LAY } from './3d-ui/index.js';
+import { surround, dots, free } from './wrist.js';
 const INK = '#7dffc0', DIM = '#3f9f78', HOT = '#ffb347', W = 508, TALL = 236;
 const NOISE = { down: ['key', .8], up: ['keyup', .55], touch: ['tick', .5], dead: ['no', .5] };
 
 export class Deck {
   // act: { press, move(-1 or 1), name, sound, join, back }
-  constructor(ren, snd, act) { this.act = act; this.s = null; this.key = ''; this.time = { value: 0 }; this.took = false; this.old = 0;
-    this.panel = new Panel({ env: environment(ren), time: this.time, quality: .8, sound: { play: (k, v = 1) => { const q = NOISE[k]; if (q) snd.sfx(q[0], q[1]*v); } } });
+  constructor(ren, snd, act, weak) { this.weak = weak; this.act = act; this.s = null; this.key = ''; this.time = { value: 0 }; this.took = false; this.old = 0;
+    this.panel = new Panel({ env: surround(ren), time: this.time, quality: weak ? .5 : .8, sound: { play: (k, v = 1) => { const q = NOISE[k]; if (q) snd.sfx(q[0], q[1]*v); } } });
     this.panel.lit.userData.u.uDim.value = .05; this.mat = new T.ShaderMaterial({ glslVersion: T.GLSL3, depthTest: false, depthWrite: false, transparent: true, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor, uniforms: { t: { value: null }, k: { value: 0 } },
       vertexShader: 'out vec2 v; void main(){ v=uv; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: `precision highp float; in vec2 v; out vec4 o_; uniform sampler2D t; uniform float k; void main(){ vec4 q=texture(t,v); if(q.a<.002) discard; ${LAY} o_=vec4(u,q.a)*k; }` });
     this.scene = new T.Scene(); const m = new T.Mesh(new T.PlaneGeometry(2, 2), this.mat); m.frustumCulled = false; this.scene.add(m); this.cam = new T.Camera(); }
-  size(w, h_) { if (w === this.w && h_ === this.h) return; this.w = w; this.h = h_; this.panel.resize(w, h_); this.key = ''; }
+  size(w, h_) { if (w === this.w && h_ === this.h) return; this.w = w; this.h = h_; this.panel.dpr = dots(w, h_, this.weak); this.panel.resize(w, h_); this.key = ''; }
+  drop() { for (const d of [...this.panel.devs]) this.panel.drop(d); free(this.panel); this.mat.dispose(); this.scene.children[0].geometry.dispose(); }
   // s: { scr, page, max, best, name, typing, ready, sound, code, here: [names] }
   show(s) { this.s = s; const k = JSON.stringify([s.scr, s.page, s.max, s.ready, s.sound, s.code, this.w, this.h]); if (k !== this.key) { this.key = k; const t = this.tree(); this.root ? this.root.update(t) : this.root = mount(this.panel, t); } }
   tree() { const s = this.s, a = this.act, want = Math.min(1.05, (this.w-28)/W, this.h*.46/TALL), k = want/Math.min(1, this.h/800, this.w/1180), lv = s.scr === 'levels';

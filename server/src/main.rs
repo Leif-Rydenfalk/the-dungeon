@@ -51,7 +51,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 9; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 10; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 fn coded() -> bool { static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *P.get_or_init(|| std::env::var_os("DUNGEON_ROOMS").is_some()) }
@@ -172,7 +172,7 @@ impl Game {
                 self.players[i].lvl = l; self.save_dirty = true; self.dirty = true; let (n, pid) = (self.players[i].name.clone(), self.players[i].pid); self.say(&format!("{n} made it to Level {}", ["","I","II","III","IV"][l as usize])); self.all(json!({"t":"lvl","pid":pid,"lvl":l}));
                 if l == 2 && !self.players[i].guns[0] { self.give(i, 'w', 0, false); } let q = &mut self.players[i]; q.hp = q.maxhp; self.pass_turn(pid); } }
             let c = [p[0], p[1]+0.6, p[2]];
-            for (j, l) in self.lvl["loot"].as_array().unwrap().clone().iter().enumerate() { if l["vein"] == 1 || self.taken.contains(&j) { continue } let q = v3(&l["p"]); if (q[1]-p[1]).abs() < 1.8 && len(sub([q[0], c[1], q[2]], c)) < 1.3 { let k = l["k"].as_str().unwrap().chars().next().unwrap(); if self.give(i, k, l["n"].as_i64().unwrap(), false) { self.taken.insert(j); self.dirty = true; } } }
+            for (j, l) in self.lvl["loot"].as_array().unwrap().clone().iter().enumerate() { if self.taken.contains(&j) { continue } let q = v3(&l["p"]); let pile = l["vein"] == 1; if (q[1]-p[1]).abs() < 1.8 && len(sub([q[0], c[1], q[2]], c)) < if pile { 1.6 } else { 1.3 } { if pile { self.vein(j, 100); continue } let k = l["k"].as_str().unwrap().chars().next().unwrap(); if self.give(i, k, l["n"].as_i64().unwrap(), false) { self.taken.insert(j); self.dirty = true; } } }
             let mut j = 0; while j < self.drops.len() { let d = &self.drops[j]; if (d.p[1]-p[1]).abs() < 1.8 && len(sub([d.p[0], c[1], d.p[2]], c)) < 1.7 { let (k, n) = (d.k, d.n); if self.give(i, k, n, true) { self.drops.swap_remove(j); continue } } j += 1; }
         }
         let live: Vec<(usize, V3, u32)> = self.players.iter().enumerate().filter(|(_, p)| p.on && p.dead <= 0.0 && p.safe <= 0.0 && (!self.turns || p.pid == self.turn)).map(|(i, p)| (i, p.p, p.pid)).collect();

@@ -132,7 +132,7 @@ impl Gen {
         match r.th {
             _ if tiny => { if self.r.p(0.3) { self.gold(cx, y, cz, 6, false) } else if self.r.p(0.3) { self.sx_chair(cx, y, cz) } }
             _ if ours => { let (v, at) = self.programme(&r, r.th); wet = v; isl = at }
-            "pool" | "dark" if !calm && !slim && !vast && r.land.is_empty() && self.r.p(if r.th == "pool" { 0.4 } else { 0.25 }) => { let t = if r.th == "pool" { ["pool-terraces", "pool-rings", "pool-hall", "pool-terraces", "bath-house", "inner-court"][self.r.n(6)] } else { self.pick(r.l.max(2)) }; let (v, at) = self.programme(&r, t); wet = v; isl = at }
+            "pool" | "dark" if !calm && !slim && !vast && r.land.is_empty() && self.r.p(0.85) => { let t = if r.th == "pool" { ["pool-terraces", "pool-rings", "pool-hall", "pool-terraces", "bath-house", "inner-court"][self.r.n(6)] } else { self.pick(r.l.max(2)) }; let (v, at) = self.programme(&r, t); wet = v; isl = at }
             _ if (vast || new) && !calm => { wet = self.place(&r, m, vast); if vast { for (a, b) in [(x.0+2.5, z.0+2.5), (x.1-2.5, z.1-2.5), (x.0+2.5, z.1-2.5), (x.1-2.5, z.0+2.5)] { isl.push((a, b)) } } }
             "pool" | "dark" | "ice" if !r.land.is_empty() => { wet = true; }
             "pool" | "dark" | "ice" | "lava" if !calm && (r.th != "lava" || slim) && self.r.p(if slim { 0.85 } else { 0.92 }) => { wet = if self.r.p(0.62) { self.odd(&r, m, slim, big) } else { self.strange(&r, m, slim, big) }; if r.th == "lava" { self.points.push(json!([cx,y+h*0.6,cz,w.max(d)*0.7,1.3,2])) } }

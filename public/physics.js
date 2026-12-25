@@ -102,7 +102,7 @@ export function step(b, inp, dt, w) {
       if (ok) continue;
       if (!b.duck && wantDown && !w.hit(q, DUCK)) { b.duck = true; b.h = DUCK; b.p = q; continue; }       // duck by itself in tight gaps
       // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
-      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
+      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { if (Math.abs(d[o]) > .002 && e*d[o] < 0) continue; /* never back against the way you are going */ const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
       if (!slip) { b.v[ax] = 0; d[ax] = 0; }
     }
     const q = [b.p[0], b.p[1]+d[1], b.p[2]];

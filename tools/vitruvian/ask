@@ -1,1 +1,2 @@
-kind=showroom@1,2
+deck 1 kind=showroom;moves=command_deck,crew_lounge,sleeping_capsules,garden_deck,reactor_hall,satellite_workshop,hall_of_machines
+room 1 kind=showroom;moves=sunken_lounge,leather_lounge,garage_loft,bar_and_billiards,playing_den,fireside

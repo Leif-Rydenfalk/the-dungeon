@@ -7,7 +7,7 @@ class H(http.server.SimpleHTTPRequestHandler):
     def log_message(s, *a): pass
 v = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); threading.Thread(target=v.serve_forever, daemon=True).start(); d = tempfile.mkdtemp()
 c = subprocess.Popen(['google-chrome', '--headless=new', '--no-sandbox', '--user-data-dir='+d, '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--window-size=1500,1500', f'http://127.0.0.1:{v.server_port}/{sys.argv[1]}'], stderr=subprocess.DEVNULL)
-ok = done.wait(150); c.terminate(); c.wait(); shutil.rmtree(d, ignore_errors=True)
+ok = done.wait(400); c.terminate(); c.wait(); shutil.rmtree(d, ignore_errors=True)
 if not ok: sys.exit('no picture came')
 if got['b'][:3] == b'ERR': sys.exit(got['b'].decode()[:3000])
 open(sys.argv[2], 'wb').write(got['b'])

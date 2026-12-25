@@ -221,3 +221,5 @@ Nobody tidies this file up. New words go at the end.
 > its a good strat but we need to upgrade the interiors in vitruvian look at the refernce images i sent you and implement all of thsoe features into vitruvian furniture and interior needs to be top nothc
 
 > it still looks like trash look at the details of the interior i showed in the reference images this is not even clsoe we need scii fi interior with that level of detail and thsoe huge undergorudn and proper slides and whole parks and dsldiesr going for kilomters with infinate branches of rooms. what is this bullshit youre not evne trying your best
+
+> not at all good enough fro the interiors. still square rooms and not fancy enough and no elevation differences. waaaay to simple and oyu msut be able tos ee that yourself...

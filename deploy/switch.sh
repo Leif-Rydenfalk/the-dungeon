@@ -28,7 +28,7 @@ back() {
 trap 'back "stopped half way"' EXIT; trap 'exit 1' HUP INT TERM
 put "$new" || back "could not copy the new one"
 systemctl --user restart dream-dungeon || back "it does not start"
-up || back "the new one does not answer"
+up || { why=$(journalctl --user -u dream-dungeon -n 3 --no-pager -o cat 2>/dev/null | cut -c1-200 | tr '\n' ' '); back "the new one does not answer ($why)"; }
 trap - EXIT
 echo "serving $(basename "$new"); the one before is in $old"
 # five of the old ones are enough

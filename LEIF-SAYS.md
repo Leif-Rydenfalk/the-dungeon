@@ -153,3 +153,65 @@ Nobody tidies this file up. New words go at the end.
 > theers still text and ui elemnts athat are 2d. all ui elemnts must be coherent and phuysically plausbile the ui should be in the bottom left and the 3d screen should show the analog map and have a console showing the stext like "opne" and close and you physcally press a button on your ui / your arm bracelet with this ui to perform that interact iwht a bit of delay and the button beign phyiscally pressed down and animated and with sounds.
 
 > everything sohuld be procedural. the slide depth and  incie nad path and shape of rooms everything feels way too square we need to use vitruvian and its systems and genration systems as the main backend for procedural genration coempletly. open it so i can play it and critique it latest version in chrome.
+
+> open the latest version of hte game in chrome right now i will play it later
+
+> i will play it right now while yoy finish iut
+
+> continue iterating on it. the doors still look every bad. i gave you so much feedback
+
+> Should be able to easily squase throgh there. the hand ui and ed ui looks liek shit use the 3d ui from spacegame for the ui
+
+> Sthis looks so bad what is this transition and why is it so jagged?
+
+> Still no prper entrance and pipes and vents. where does the water come from?
+
+> Still ugly lava and it neds to be realsitic and the surroudning material or it would melt and it needs to give of steam and more glow and look realsitic look at real lava online and heat waves
+
+> Like this looks trash
+
+> Everythign needs colloision
+
+> Sound when entering sldies soudns nbad
+
+> What is this??
+
+> What is this? no proper transition or exit
+
+> The map just looks bad remove it it just removes the feeloing
+
+> WHat is this and why cnat i pick it up and thats thjat pickup sound eveything must be able to be picked up
+
+> What is this pile??
+
+> How is the water up above the floor and not spilling through the other room...
+
+> iulgy door
+
+> What is this piec of art?
+
+> Wtf is this shit use actual 3d models you find online and make good procedural genratiin like...
+
+> Stairs needs to to look a lot more better and realistic with more material under them
+
+> There should be stuff here under and a new way to go to another place. reward exploration. and it still looks mostly the asme this dungeon it needs to be procerurally genrator and not look the same. test this
+
+> In my bug repots save exact data and metadata. postion. seed. time. progress.l evel. everything. so yo ucan recreate exact shots and fix it to look better generatlly and test it and other cases
+
+> Wtf is this why does it jhust give me a gem and then its nothing else? all paths needs to continue. NO dead ends! there are no dead endis in dreams unless youre chased and meant to die. awlays hjave paths down everywhre and always have a droor or soem path and sldie and way to go
+
+> Why is there floating shit and what is this?? wtf is this we need realsitic chambers like were on a huge spacestation these are just buillshit.w ened bathrooms and living rooms and pools and huge playgrounds and realism
+
+> I like parkour thats cool. i dont like that i have hte option to jsut go down a staircase
+
+> Why cant i pick this up and what is this palce and where are my weapons. realistic weaponmeshes
+
+> It gets too dark without a flashlight i need a flashlight and for light to be able to be turned on again. and the maze needs to look different and regenrate every run but with state preserved like buttons and switcehs and loot. the family and team follows me every single round. tehre needs to be many elevators and ways to rpogress not just one since there are hundreds and thousands of different wauys and difficutl to progress. wwhat st hepoint of gold? ammo and weapons and guns and axes and stuffi sa lot better
+
+> Ugly low fps monster needs so much more animations an d procedrual animations and soudn horryfing but monsters must be so much more rare and deadly and i need a weaponbefore they sapwn
+
+> So goofy boss anmations and sounds. and i still dotn have any weapons and we ned a boss heath bar and it need sto be possible to beat and i ned to have piked uo abiltiie sand movements. i dont like gold ai. like abiltieis to climb on walls an d soublejumps and punch and throw spells and be able to beat the boss. have fun abilites. like jetpack and guns. and the boss chamber is way too small
+
+> that flashliguht looks bad and even you should see it. its horrible wtf
+
+> you ned to raise your standard and bar 10 fold wtf is htis shit. this is not procedural genration and computer gnerated worlds. this is slop. shit

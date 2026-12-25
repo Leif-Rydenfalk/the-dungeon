@@ -51,7 +51,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 12; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 13; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 /* nobody is hurt: for looking at rooms and taking pictures of them */

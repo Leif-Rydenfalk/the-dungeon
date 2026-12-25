@@ -10,8 +10,13 @@ function lay(name, p, o, n, uv) { const [w, h] = span(name), wood = GRAIN.has(na
   if (Math.abs(ny) > .93) { U = [1,0,0]; V = [0,0,-1]; } else { const k = Math.hypot(nx, nz); U = [nz/k, 0, -nx/k]; V = [-ny*nx/k, k, -ny*nz/k]; }
   if (wood) { const g = [p[a]-p[a+6], p[a+1]-p[a+7], p[a+2]-p[a+8]], s = [e, f, g].map(d => [Math.hypot(...d), d]).sort((x, y) => y[0]-x[0]), [L, d] = s[1]; if (L > 1e-6 && !(s[2][0] > .55 && name !== 'oak' && name !== 'door')) { U = d.map(x => x/L); V = [ny*U[2]-nz*U[1], nz*U[0]-nx*U[2], nx*U[1]-ny*U[0]]; } }
   for (let k = t; k < t+3; k++) { const x = p[k*3], y = p[k*3+1], z = p[k*3+2]; uv[k*2] = (x*U[0]+y*U[1]+z*U[2])/w; uv[k*2+1] = (x*V[0]+y*V[1]+z*V[2])/h; } } }
+const POLISHED = new Set(['slate', 'limestone', 'oak', 'walnut', 'dark timber', 'black marble', 'marble', 'dark metal', 'concrete', 'stone', 'terrazzo', 'mosaic']);
+// what a floor mirrors was seen from the middle of the room; a ray is followed to the room's bounds, so that lamps and windows lie where they are
+const BOXED = T.ShaderChunk.envmap_physical_pars_fragment.replace(/reflectVec = transformDirectionByInverseViewMatrix\( reflectVec, viewMatrix \);/, `$&
+      if (uProbe > .5) { vec3 a = (uBoxB-vWp)/reflectVec, b = (uBoxA-vWp)/reflectVec, c = max(a, b); float t = min(min(c.x, c.y), c.z); if (t > 0.) reflectVec = normalize(vWp+reflectVec*t-uAt); }`);
+if (!BOXED.includes('uProbe')) console.error('the reflection code of three.js has changed');
 export class Building {
-  constructor(d) { this.d = d; const { h, pos, nrm } = d; this.group = new T.Group(); this.u = { uA: { value: null }, uB: { value: null }, uLo: { value: new T.Vector3(...h.air.lo) }, uN: { value: new T.Vector3(...h.air.n) }, uStep: { value: h.air.step }, uLamp: { value: 1 }, uSky: { value: SKY.clone().multiplyScalar(.6) }, uT: { value: 0 } };
+  constructor(d) { this.d = d; const { h, pos, nrm } = d; this.group = new T.Group(); this.u = { uA: { value: null }, uB: { value: null }, uLo: { value: new T.Vector3(...h.air.lo) }, uN: { value: new T.Vector3(...h.air.n) }, uStep: { value: h.air.step }, uLamp: { value: 1 }, uSky: { value: SKY.clone().multiplyScalar(.6) }, uEye: { value: 1 }, uProbe: { value: 0 }, uAt: { value: new T.Vector3() }, uBoxA: { value: new T.Vector3() }, uBoxB: { value: new T.Vector3() }, uT: { value: 0 } };
     for (const [k, v] of [['uA', d.lamps], ['uB', d.sky]]) { const t = new T.Data3DTexture(v, ...h.air.n); t.format = T.RGBAFormat; t.type = T.HalfFloatType; t.minFilter = t.magFilter = T.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true; this.u[k].value = t; }
     const M = makeMaterials(h.mats.map(m => [m.m, m.c])); this.mats = M.live; this.mats.forEach(m => this.light(m)); this.dressed = M.dress(h.mats.map((m, i) => i), () => {});
     // the same triangles again, sorted by where they are: what is out of sight is then not drawn
@@ -23,20 +28,26 @@ export class Building {
   /** takes a material out of the lamps of three.js and puts it into the light of the building */
   light(m) { const was = m.onBeforeCompile, glows = m.emissiveIntensity > 1 && m.emissive?.getHex(); m.onBeforeCompile = (s, r) => { was?.call(m, s, r); Object.assign(s.uniforms, this.u); if (m.name === 'dusk light') s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
       float h21(vec2 p) { p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); } float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); } float fb(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 6; i++) { s += a*vn(p); p = p*2.03+17.1; a *= .5; } return s; }`)
-      .replace('#include <emissivemap_fragment>', `{ float t = clamp((vColor.r-.86)/.14*.5+.5, 0., 1.), x = vWp.x*.9+vWp.z*.35; vec3 c = mix(vec3(1.25, .50, .17), vec3(.62, .25, .22), smoothstep(0., .13, t)); c = mix(c, vec3(.16, .15, .27), smoothstep(.08, .30, t)); c = mix(c, vec3(.028, .05, .12), smoothstep(.25, .62, t)); c = mix(c, vec3(.008, .014, .04), smoothstep(.6, 1., t));
-        float n = fb(vec2(x*.16+3., t*11.+x*.05)), k = smoothstep(.46, .74, n)*smoothstep(.02, .10, t)*(1.-smoothstep(.45, .8, t)); float under = smoothstep(.5, .8, fb(vec2(x*.16+3., t*11.+x*.05-.35))); vec3 lit = mix(vec3(1.05, .42, .20), vec3(.13, .13, .20), smoothstep(.05, .42, t)); c = mix(c, mix(lit, vec3(.045, .045, .08), under*.8), k*.85);
-        vec2 g = vec2(x, t*26.)*3.2; float s = h21(floor(g)); c += vec3(.8, .88, 1.)*step(.985, s)*smoothstep(.16, 0., length(fract(g)-.5))*smoothstep(.35, .7, t)*(1.-k); totalEmissiveRadiance = c*1.15; diffuseColor.rgb = vec3(0.); }`);
+      .replace('#include <emissivemap_fragment>', `{ float t = clamp(((vColor.r-.86)/.14*.5+.5)*1.9, 0., 1.), x = vWp.x*.9+vWp.z*.35; vec3 c = mix(vec3(1.0, .47, .20), vec3(.42, .24, .24), smoothstep(0., .13, t)); c = mix(c, vec3(.10, .13, .23), smoothstep(.08, .30, t)); c = mix(c, vec3(.028, .05, .12), smoothstep(.25, .62, t)); c = mix(c, vec3(.008, .014, .04), smoothstep(.6, 1., t));
+        float n = fb(vec2(x*.16+3., vWp.y*1.1+x*.05)), k = smoothstep(.46, .74, n)*smoothstep(.02, .10, t)*(1.-smoothstep(.45, .8, t)); float under = smoothstep(.5, .8, fb(vec2(x*.16+3., vWp.y*1.1+x*.05-.35))); vec3 lit = mix(vec3(1.05, .42, .20), vec3(.13, .13, .20), smoothstep(.05, .42, t)); c = mix(c, mix(lit, vec3(.045, .045, .08), under*.8), k*.85);
+        vec2 g = vec2(x, vWp.y*2.)*3.2; float s = h21(floor(g)); c += vec3(.8, .88, 1.)*step(.985, s)*smoothstep(.16, 0., length(fract(g)-.5))*smoothstep(.35, .7, t)*(1.-k); totalEmissiveRadiance = c*1.05/uEye; diffuseColor.rgb = vec3(0.); }`);
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp; attribute float dim; varying float vDim;').replace('#include <project_vertex>', '#include <project_vertex>\nvWp = (modelMatrix*vec4(transformed, 1.)).xyz; vDim = dim;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nprecision highp sampler3D; varying vec3 vWp; varying float vDim; uniform sampler3D uA, uB; uniform vec3 uLo, uN, uSky; uniform float uStep, uLamp;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nprecision highp sampler3D; varying vec3 vWp; varying float vDim; uniform sampler3D uA, uB; uniform vec3 uLo, uN, uSky; uniform float uStep, uLamp, uEye, uProbe; uniform vec3 uAt, uBoxA, uBoxB;')
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n'+(POLISHED.has(m.name) ? 'roughnessFactor *= mix(1., .4, smoothstep(.9, .99, inverseTransformDirection(normalize(vNormal), viewMatrix).y));' : ''))
+        .replace('#include <envmap_physical_pars_fragment>', BOXED)
         .replace('#include <lights_fragment_maps>', `vec3 before = irradiance;
         #include <lights_fragment_maps>
-        { vec3 nw = inverseTransformDirection(normal, viewMatrix), gw = inverseTransformDirection(nonPerturbedNormal, viewMatrix), at = ((vWp+gw*.45*uStep-uLo)/uStep+.5)/uN; vec4 a = texture(uA, at), b = texture(uB, at); float m = min(1., length(b.yzw)); vec3 d = b.yzw/max(m, 1e-4); float k = (1.-m)*.25+m*max(0., (dot(nw, d)+.12)/1.12); float shut = vDim*vDim; vec3 F = (a.rgb*uLamp+uSky*b.x)*mix(shut, 1., .06);
-          irradiance = before+F*k; vec3 around = F*.25/PI; radiance *= around*1.15;
+        { vec3 nw = inverseTransformDirection(normal, viewMatrix), gw = inverseTransformDirection(nonPerturbedNormal, viewMatrix), at = ((vWp+gw*.45*uStep-uLo)/uStep+.5)/uN; vec4 a = texture(uA, at), b = texture(uB, at); float m = min(1., length(b.yzw)); vec3 d = b.yzw/max(m, 1e-4); float k = (1.-m)*.25+m*max(0., (dot(nw, d)+.12)/1.12); float shut = vDim*vDim; vec3 F = a.rgb*uLamp+uSky*b.x;
+          // an eye takes in dark corners and bright ones together: what is far under the level it is set for is lifted, what is far over held back
+          float L = 2.9/pow(uEye, 1.47), Y = dot(F, vec3(.3, .6, .1)); F = (F+vec3(.55, .72, 1.)*L*.035*min(1., uLamp+.04))*clamp(pow(L*.8/(Y+L*.04), .3), .7, 2.1); F *= mix(shut, 1., .10);
+          irradiance = before+F*k; vec3 around = F*.25/PI; vec3 seen = uProbe > .5 ? vec3(mix(.3, 1., shut)*mix(.05, 1., uLamp)) : around*1.15; radiance *= seen;
           #ifdef USE_CLEARCOAT
-            clearcoatRadiance *= around*1.15;
+            clearcoatRadiance *= seen;
           #endif
         }`);
       if (glows) s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(.012, 1., uLamp);'); }; m.customProgramCacheKey = () => 'vit'+m.name; }
+  /** takes in the room round a place once, for whatever is polished to mirror */
+  mirror(ren, scene, at, lo, hi) { const g = new T.PMREMGenerator(ren), was = scene.fog, e = this.u.uEye.value; scene.fog = null; this.u.uEye.value = 1; const t = g.fromScene(scene, 0, .1, 120, { size: 256, position: at }); scene.fog = was; this.u.uEye.value = e; scene.environment = t.texture; this.u.uAt.value.copy(at); this.u.uBoxA.value.copy(lo); this.u.uBoxB.value.copy(hi); this.u.uProbe.value = 1; g.dispose(); }
   /** how much light is in the air at a place, lamps and sky, as an eye would take it in */
   bright(x, y, z) { const { lo, n, step } = this.d.h.air, i = [x, y, z].map((v, k) => Math.max(0, Math.min(n[k]-1, Math.round((v-lo[k])/step)))), j = (i[0]+i[1]*n[0]+i[2]*n[0]*n[1])*4, f = T.DataUtils.fromHalfFloat, L = this.d.lamps, s = this.u.uSky.value; return (f(L[j])*.3+f(L[j+1])*.6+f(L[j+2])*.1)*this.u.uLamp.value+f(this.d.sky[j])*s.g; }
   /** the view points Vitruvian marked: [name, eye, yaw] */

@@ -6,8 +6,8 @@ new=$(cd current && pwd -P); app=$HOME/apps/dream-dungeon-public; old=$HOME/apps
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ "${1:-}" = stop ] && { systemctl --user stop dream-dungeon; exit 0; }
 test -x "$new/dream-dungeon" && test -s "$new/public/index.html" && test -d "$app"
-# a dungeon being lit needs room: three whole ones, and some to spare
-free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 20 ] || { echo "only $free GB free, 20 needed"; exit 1; }
+# the lit rooms of three dungeons are about 1 GB, less than the game before kept; 8 leaves the machine room for everybody else
+free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 8 ] || { echo "only $free GB free, 8 needed"; exit 1; }
 mkdir -p "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
 # the saved games, without the lit rooms: those are worked out again
 (cd "$app" && for f in save*.json games/*.json; do [ -f "$f" ] && cp -a "$f" "$old/games/"; done) || true

@@ -147,3 +147,9 @@ Nobody tidies this file up. New words go at the end.
 > waht are these random ores...
 
 > such a cool start but so fucked
+
+> lampts on the walls and sci fi lights and different light layours and square lights and all the things from sci fi movies lookup 100 exampel images of differnt professiona and cool hosue light setups and sciifi light setups and use thsoe as refrence and write rules to match and make billions of variatations and add all of this to vitruvian engine. the slide still has a wierd hole at the end adn no proper exit like in water slides in parks with teh ladder and the pool at the exit. movement speed and running all needs to feel realsitic based on size. real speeds and slide speeds. based on physics.lower gravity then on earth.  save all images to cloudflare and our logs as refrence. we need to keep daily diary. open latest version right now in chrome. start using latest version of vitruvian. use proper color correction and optimization and make it look amazing. save all pcitrues to the diary and logs and cloudflare for later refrence and for me to make ocntent out of later.
+
+> theers still text and ui elemnts athat are 2d. all ui elemnts must be coherent and phuysically plausbile the ui should be in the bottom left and the 3d screen should show the analog map and have a console showing the stext like "opne" and close and you physcally press a button on your ui / your arm bracelet with this ui to perform that interact iwht a bit of delay and the button beign phyiscally pressed down and animated and with sounds.
+
+> everything sohuld be procedural. the slide depth and  incie nad path and shape of rooms everything feels way too square we need to use vitruvian and its systems and genration systems as the main backend for procedural genration coempletly. open it so i can play it and critique it latest version in chrome.

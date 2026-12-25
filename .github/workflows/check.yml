@@ -84,8 +84,8 @@ jobs:
         with: { name: server-linux, path: bin }
       # every room that is drawn as one place, lit and dark, large enough to judge
       - run: |
-          chmod +x bin/dream-dungeon; mkdir -p scenes save; (bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
-          CHROME=$(which google-chrome) SIZE=1280,720 OUT=scenes timeout 1200 node tools/look.mjs 8666 tools/scenes.mjs || true
+          chmod +x bin/dream-dungeon; mkdir -p scenes save; (DUNGEON_PEACE=1 bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
+          CHROME=$(which google-chrome) SIZE=1280,720 OUT=scenes timeout 1500 node tools/look.mjs 8666 tools/scenes.mjs || true
           tail -3 server.log; ls scenes
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

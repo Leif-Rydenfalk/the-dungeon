@@ -40,7 +40,8 @@ impl Gen {
     fn steps(&mut self, ax: char, a: f32, b: f32, c: (f32, f32), y0: f32, y1: f32, m: i32) { let n = ((y1-y0)/0.5).round() as i32; let st = (b-a)/n as f32; for i in 0..n { let p = a+st*i as f32; let q = (p.min(b), p.max(b)); let y = (y0, y0+0.5*(i+1) as f32); if ax == 'x' { self.bx(q, y, c, m) } else { self.bx(c, y, q, m) } } }
     /// the further down, the more it is worth
     fn worth(y: f32, n: i64, per: f32) -> i64 { (n as f32*(1.0+(-y/per).max(0.0))).round() as i64 }
-    fn gold(&mut self, x: f32, y: f32, z: f32, n: i64, vein: bool) { let n = Self::worth(y, n, 80.0); let mut v = json!({"k":"g","p":[x,y,z],"n":n}); if vein { v["vein"] = json!(1) } self.loot.push(v) }
+    /* what lies about is mostly something to use: every second heap of coins is shells and powder instead */
+    fn gold(&mut self, x: f32, y: f32, z: f32, n: i64, vein: bool) { if !vein && n < 40 && ((x*7.3+z*3.1+y).abs() as i64)%2 == 0 { return self.item("a", x, y, z, 1, false) } let n = Self::worth(y, n, 80.0); let mut v = json!({"k":"g","p":[x,y,z],"n":n}); if vein { v["vein"] = json!(1) } self.loot.push(v) }
     fn item(&mut self, k: &str, x: f32, y: f32, z: f32, n: i64, vein: bool) { let n = if k == "e" { Self::worth(y, n, 160.0) } else { n }; let mut v = json!({"k":k,"p":[x,y,z],"n":n}); if vein { v["vein"] = json!(1) } self.loot.push(v) }
     fn slide(&mut self, id: &str, kind: &str, pts: Vec<[f32; 3]>, open: Vec<[f32; 6]>, danger: f32) {
         let len: f32 = pts.windows(2).map(|w| ((w[1][0]-w[0][0]).powi(2)+(w[1][1]-w[0][1]).powi(2)+(w[1][2]-w[0][2]).powi(2)).sqrt()).sum(); let mut obs = vec![]; let mut s = 16.0+self.r.r(0.0, 5.0); let mut last = 0.0f32;

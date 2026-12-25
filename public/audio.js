@@ -2,6 +2,7 @@
 // space-driven 3-IR room reverb, ducking buses, and a transparent master limiter + safety ceiling here.
 import { makeAmbience, maker } from './ambience.js';
 import { makeTones } from './tones.js';
+import { Room } from './room-sound/index.js';
 
 const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
 
@@ -40,7 +41,9 @@ export function makeSpace(ctx, make) {
   const build = make || maker(ctx);
   const input = ctx.createGain();
   const output = ctx.createGain();
-  input.connect(output); // dry path
+  // the room as the rays measured it: the sound itself, the first echoes from the walls, and a tail that fits
+  let real = null; try { real = new Room(ctx); input.connect(real.input); real.output.connect(output); } catch { real = null; }
+  if (!real) input.connect(output); // dry path
 
   // Shared wet conditioning: 55 Hz anti-mud highpass + soft/distance high-frequency absorption lowpass
   const wetSum = ctx.createGain();
@@ -116,7 +119,10 @@ export function makeSpace(ctx, make) {
   };
 
   set(10, 0, true);
-  return { input, output, set };
+  // as measured. The three kept rooms are for where nothing can be measured: the menu and the hall
+  const hear = (p, right) => { if (!real) return false; const now = ctx.currentTime; for (const q of taps) q.g.gain.setTargetAtTime(0, now, 0.45); curSize = NaN; real.set(p, { right }); return true; };
+  const guess = (...a) => { if (real) real.wet.gain.setTargetAtTime(0, ctx.currentTime, 0.45); set(...a); };
+  return { input, output, set: guess, hear };
 }
 
 // Public room reverb control: size in metres (3..90), soft (0..1) for carpet, hay, grass.
@@ -320,7 +326,9 @@ export function ambience(s) {
               ? 1 - clamp(typeof s.pipe === 'boolean' ? (s.pipe ? 1 : 0) : Number(s.pipe))
               : clamp(s.wind);
 
-      if (s.size !== undefined) {
+      if (s.probe && roomSpace.hear(s.probe, s.right)) {
+        // measured
+      } else if (s.size !== undefined) {
         roomSpace.set(s.size, s.soft ?? 0);
       } else if (slideSpeed > 0.02 && isOpen < 0.5) {
         roomSpace.set(4, 0);

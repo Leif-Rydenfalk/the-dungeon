@@ -18,6 +18,7 @@ export default async ({ ev, wait, shot }) => { for (let i = 0; i < 240 && !await
   // the bracelet: at rest, with something to press, the finger on the key, raised as a menu, and as a shop
   const all = [...(more || []), ...(list || [])], at = k => all.find(q => q[0].startsWith(k))?.slice(1), door = at('z door'), room = at('1 hall') || at('1 pool') || door;
   if (room) await snap('0 bracelet rest', room); console.log('bracelet', await ev(`const l=window.__dd.locals[0], w=l.wr; return JSON.stringify({ on: w.on, up: w.up, seen: w.g.visible, at: w.box.map(Math.round), size: w.k, menu: document.querySelector('#menu').hidden })`));
-  if (door) { await snap('0 bracelet open', door); await ev(`window.__job={ key:'use', then(){}, t:.12, hit:true, off:false }`); await snap('0 bracelet press', door); await ev(`window.__job=null; window.__dd.locals[0].wr.job=null`); }
+  // a door answers within 2.4 m: a step closer than the picture of the door itself
+  if (door) { door[0] += Math.sin(door[3])*1.1; door[2] += Math.cos(door[3])*1.1; await snap('0 bracelet open', door); await ev(`window.__job={ key:'use', then(){}, t:.12, hit:true, off:false }`); await snap('0 bracelet press', door); await ev(`window.__job=null; window.__dd.locals[0].wr.job=null`); }
   if (room) { await ev(`document.querySelector('#menu').hidden=false`); await drawn(12); await snap('0 bracelet menu', room); await ev(`document.querySelector('#menu').hidden=true; window.__dd.locals[0].shop=0`); await drawn(8); await snap('0 bracelet shop', room); await ev(`window.__dd.locals[0].shop=-1`); await drawn(8); }
   for (const [name, ...p] of all) await snap(name, p); };

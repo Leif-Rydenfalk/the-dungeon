@@ -37,6 +37,30 @@ impl Scene {
         hit
     }
 }
+impl Scene {
+    /// how open the air is over a point of a surface, for as far as a big chair is wide. The side with more air is meant when the surface was turned inside out
+    pub fn open(&self, p: V, n: V) -> f32 {
+        let a = self.side(p, n); if a > 0.3 { return a } let b = self.side(p, n.map(|v| -v)); if b > a*1.6+0.1 { b } else { a }
+    }
+    fn side(&self, p: V, n: V) -> f32 {
+        const N: usize = 20; const FAR: f32 = 1.3; let t = if n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }; let u = cross(t, n); let l = dot(u, u).sqrt().max(1e-6); let u = u.map(|v| v/l); let v = cross(n, u); let o = go(p, n, 0.006); let mut all = 0.0;
+        for i in 0..N { let r = ((i as f32+0.5)/N as f32).sqrt(); let a = i as f32*2.399_963; let (x, y, z) = (r*a.cos(), r*a.sin(), (1.0-r*r).max(0.0).sqrt()); let d = [0, 1, 2].map(|k| u[k]*x+v[k]*y+n[k]*z); all += match self.ray(o, d, FAR, false) { Some((t, k)) if self.tris[t as usize].glow == [0.0; 3] => (k/FAR).powf(0.7), _ => 1.0 } }
+        all/N as f32
+    }
+}
+type C = (V, [i8; 4], f32); // a corner: place, direction with tint, openness
+/// cuts a triangle where the shade changes across it, so that a sofa has its shadow on a floor of one piece
+pub fn shade(s: &Scene, t: [(V, [i8; 4]); 3], out: &mut Vec<C>) {
+    let see = |c: (V, [i8; 4])| -> C { let n = [c.1[0] as f32, c.1[1] as f32, c.1[2] as f32]; let l = dot(n, n).sqrt().max(1e-6); (c.0, c.1, s.open(c.0, n.map(|v| v/l))) };
+    let mid = |a: &C, b: &C| see(([0, 1, 2].map(|k| (a.0[k]+b.0[k])/2.0), a.1)); let mut todo = vec![(t.map(see), 0)];
+    while let Some((q, deep)) = todo.pop() {
+        let len = |a: &C, b: &C| { let d = sub(a.0, b.0); dot(d, d).sqrt() }; let l = [len(&q[0], &q[1]), len(&q[1], &q[2]), len(&q[2], &q[0])]; let k = (0..3).max_by(|&a, &b| l[a].total_cmp(&l[b])).unwrap();
+        if l[k] < 0.16 || deep > 13 { out.extend(q); continue }
+        let (a, b, c) = (q[k], q[(k+1)%3], q[(k+2)%3]); let m = mid(&a, &b); let flat = (m.2-(a.2+b.2)/2.0).abs() < 0.05 && (a.2-b.2).abs() < 0.12 && (c.2-m.2).abs() < 0.12;
+        if flat && l[k] < 1.1 { out.extend(q); continue }
+        todo.push(([a, m, c], deep+1)); todo.push(([m, b, c], deep+1));
+    }
+}
 pub struct Grid { pub lo: V, pub n: [usize; 3], pub step: f32, pub lamps: Vec<[f32; 4]>, pub sky: Vec<[f32; 4]> }
 /// lamps: red, green, blue and 1 where the air is open; sky: how much, then the side it all comes from, longer when it is more from one side
 pub fn bake(s: &Scene, lo: V, hi: V, step: f32, threads: usize) -> Grid {

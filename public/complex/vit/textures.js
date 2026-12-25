@@ -251,6 +251,17 @@ const RECIPES = {
     return [0.006 * Math.sin(u * Math.PI), blend(tone(hue, (0.5 + 0.5 * Math.sqrt(Math.sin(u * Math.PI))) * (0.8 + 0.3 * two)), [205, 176, 110], 0.6 * Math.min(1, band)), 0.7]
   }],
   ceramic: [1, 1, 64, (x, y, c) => [0, c, 0.12]],
+  // Furniture: pile that lies this way and that, loops, hides, end grain.
+  'charcoal velvet': [0.6, 0.6, 512, (x, y, c) => { const n = fbm(x, y, 5, 5, 3, 4), g = noise(x, y, 190, 190, 5); return [0.0006 * g, tone(c, 0.6 + 0.75 * n + 0.12 * g), 0.95] }],
+  'olive cloth': [0.24, 0.24, 512, weave(52, 52, 0.0004)],
+  'cream boucle': [0.3, 0.3, 512, (x, y, c) => { const [a, b, id] = cells(x, y, 42, 42, 3, 1); return [0.0035 * (1 - a) , tone(c, 0.72 + 0.26 * (1 - a) + 0.1 * id), 1] }],
+  'black leather': [0.4, 0.4, 512, (x, y, c) => { const [a, b] = cells(x, y, 64, 64, 4), n = fbm(x, y, 4, 4, 7); return [0.0004 * step(0, 0.3, b - a), tone(c, 0.7 + 0.6 * n), 0.34 + 0.14 * n] }],
+  'red clay': [1.6, 1.6, 1024, (x, y, c) => { const n = fbm(x, y, 4, 4, 2, 6), k = fbm(x, y, 18, 18, 9, 3); return [0.0016 * k, tone(c, 0.6 + 0.62 * n + 0.14 * k), 0.42 + 0.35 * n] }],
+  baize: [0.3, 0.3, 256, plain(0.94, 0.0003, 0.05)],
+  jute: [0.12, 0.12, 256, weave(9, 9, 0.002)],
+  carpet: [0.6, 0.6, 512, (x, y, c) => { const [a, , id] = cells(x, y, 90, 90, 6, 1), n = fbm(x, y, 4, 4, 8); return [0.003 * (1 - a), tone(c, 0.62 + 0.24 * (1 - a) + 0.12 * id + 0.18 * n), 1] }],
+  'rough stone': [0.9, 0.9, 1024, (x, y, c) => { const n = fbm(x, y, 5, 5, 4, 6), k = fbm(x, y, 22, 22, 6, 4); return [0.016 * n + 0.004 * k, blend(tone(c, 0.5 + 0.85 * n), [134, 112, 84], 0.45 * step(0.5, 0.75, k)), 0.92] }],
+  'plant leaf': [0.12, 0.12, 256, (x, y, c) => { const v = Math.abs(wrap(y * 9 + Math.abs(x - 0.5) * 5, 1) - 0.5); return [0.0004 * v, tone(c, 0.78 + 0.3 * fbm(x, y, 5, 5, 1) + 0.12 * step(0.44, 0.5, v)), 0.42] }],
   // A crust of cooled plates, drawn out along the flow, with the fire still
   // showing in the cracks between them and at the thinnest places.
   lava: [3.2, 3.2, 1024, (x, y, c) => {
@@ -291,7 +302,7 @@ const RECIPES = {
     return [-0.0012 * (1 - lead), blend([24, 22, 26], hue, lead * (1 - bar * 0.85)), 0.12]
   }],
 }
-for (const [a, b] of [['bronze', 'steel'], ['red paint', 'plaster']]) RECIPES[a] = RECIPES[b]
+for (const [a, b] of [['bronze', 'steel'], ['red paint', 'plaster'], ['red wool', 'rug'], ['navy wool', 'rug'], ['cream wool', 'rug'], ['walnut', 'oak'], ['black marble', 'marble']]) RECIPES[a] = RECIPES[b]
 RECIPES['red paint'] = [2.4, 0.6, 512, (x, y, c) => {
   const board = Math.floor(y * 4), v = y * 4 - board, e = step(0, 0.03, v) * step(1, 0.97, v), g = grain(x, y, 1)
   return [e * 0.004 + 0.0005 * g, tone(c, (0.8 + 0.25 * g) * mix(0.4, 1, e)), 0.75]

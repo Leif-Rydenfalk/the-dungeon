@@ -1,3 +1,6 @@
-r1 rooms1 shots=sunken,leather,garage,billiards&k=.8
-r2 rooms1 shots=playing,fireside,office,wave&k=.8
-r3 rooms1 shots=terraces,mall,filling,flooded,patchwork&k=.8
+r1 rooms1 shots=In the sunken,Back in the sunken,In the leather,Back in the leather&k=.7&nod=-.22
+r2 rooms1 shots=In the garage,Back in the garage,In the bar,Back in the bar&k=.7&nod=-.22
+r3 rooms1 shots=In the playing,Back in the playing,In the fireside,Back in the fireside&k=.7&nod=-.22
+r4 rooms1 shots=In the office,In the wave,Back in the wave,In the carpet&k=.7&nod=-.18
+r5 rooms1 shots=In the mall,Back in the mall,In the filling,Back in the filling&k=.7&nod=-.15
+r6 rooms1 shots=In the flooded,Back in the flooded,In the patchwork,Back in the patchwork&k=.7&nod=-.15

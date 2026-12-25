@@ -1,6 +1,8 @@
 #!/bin/sh
 # Run by deploy.ship in a fresh copy of the commit: puts the server and page that passed every check for this very commit in place of a build.
 set -eu
+# it clears the folder it stands in, so never in a working copy
+[ ! -e .git ] || { echo "this is a working copy, not an export"; exit 1; }
 c=$(basename "$PWD"); c=${c##*-}
 u=https://github.com/Leif-Rydenfalk/the-dungeon/releases/download/build-$c
 curl -fsSL --retry 3 -o bundle.tgz "$u/bundle.tgz"

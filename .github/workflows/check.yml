@@ -1,7 +1,7 @@
 name: Check
 on:
   push:
-    branches: ['feature/**']
+    branches: ['feature/**', main]
   pull_request:
 permissions:
   contents: read
@@ -62,6 +62,11 @@ jobs:
           chmod +x bin/dream-dungeon; mkdir -p shots-out save; (bin/dream-dungeon public 8666 save/save.json 5 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
           CHROME=$(which google-chrome) SIZE=960,540 OUT=shots-out timeout 900 node tools/look.mjs 8666 tools/tour.mjs || true
           tail -5 server.log
+      # a restart goes on with the rooms that were lit, also after a crash in the middle of writing one
+      - run: |
+          pkill -9 dream-dungeon; sleep 1; f=$(ls save/rooms-*.v*); a=$(stat -c %s "$f"); head -c 9000 /dev/urandom >> "$f"
+          (bin/dream-dungeon public 8666 save/save.json > again.log 2>&1 &); for i in $(seq 60); do curl -sf localhost:8666/map.bin > /dev/null && break; sleep 1; done
+          curl -sf localhost:8666/map.bin | wc -c; sleep 3; b=$(stat -c %s "$f"); cat again.log; echo "$a -> $b"; [ "$b" -ge "$a" ] && [ "$a" -gt 100000000 ]; grep -q "continuing the saved dungeon" again.log; ps -o rss= -C dream-dungeon
       # what the first start would spend a minute on, for trying this build on a slow machine
       - if: ${{ !cancelled() }}
         run: ls -la save; mkdir -p dug; cp save/world-* save/rooms-* dug/ || true
@@ -90,3 +95,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: scenes, path: scenes }
+  # what goes live is what was tested: the same files, under the name of the commit
+  bundle:
+    name: Bundle
+    if: github.ref == 'refs/heads/main'
+    needs: [build, walk, look, scenes]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v5
+        with: { submodules: true }
+      - uses: actions/download-artifact@v4
+        with: { name: server-linux, path: bin }
+      - run: |
+          mkdir out && cp bin/dream-dungeon out/ && chmod 755 out/dream-dungeon && cp -r public out/public && rm -rf out/public/*/.git
+          tar -czf bundle.tgz -C out . && sha256sum bundle.tgz > bundle.sha256 && ls -la bundle.tgz
+          c=${GITHUB_SHA:0:12}; gh release create build-$c bundle.tgz bundle.sha256 --target $GITHUB_SHA --prerelease --title "Build $c" --notes "What passed every check for $GITHUB_SHA."
+        env: { GH_TOKEN: '${{ github.token }}' }

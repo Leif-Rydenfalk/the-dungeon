@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run by deploy.ship in a fresh copy of the commit: puts the server and page that passed every check for this very commit in place of a build.
+set -eu
+c=$(basename "$PWD"); c=${c##*-}
+u=https://github.com/Leif-Rydenfalk/the-dungeon/releases/download/build-$c
+curl -fsSL --retry 3 -o bundle.tgz "$u/bundle.tgz"
+curl -fsSL --retry 3 -o bundle.sha256 "$u/bundle.sha256"
+sha256sum -c bundle.sha256
+rm -rf public dream-dungeon
+tar -xzf bundle.tgz
+test -x dream-dungeon && test -s public/index.html && test -s public/room-sound/README.md -o -d public/room-sound
+rm bundle.tgz bundle.sha256
+# only what runs is sent on
+rm -rf server tools docs .github

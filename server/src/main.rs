@@ -51,7 +51,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 13; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 14; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 /* nobody is hurt: for looking at rooms and taking pictures of them */
@@ -117,7 +117,7 @@ impl Game {
     fn pass_turn(&mut self, from: u32) { if !self.turns { return } let on: Vec<u32> = self.players.iter().filter(|p| p.on).map(|p| p.pid).collect(); if on.is_empty() { self.turn = 0; return } let i = on.iter().position(|p| *p == from).map(|i| (i+1)%on.len()).unwrap_or(0); self.turn = on[i]; self.dirty = true; if let Some(i) = self.pi(self.turn) { let n = self.players[i].name.clone(); self.say(&format!("{n}'s turn")); } }
 
     fn hurt(&mut self, i: usize, mut n: f32, by: &str) {
-        if peace() { return }
+        if peace() && n < 5000.0 { return }
         let (pid, name, dead) = { let p = &mut self.players[i]; if p.dead > 0.0 || !p.on || p.safe > 0.0 { return } let a = (n*0.6).min(p.armor); p.armor -= a; n -= a; if n < 500.0 { n *= [0.4, 0.4, 0.55, 0.8, 0.8][p.lvl.clamp(0, 4) as usize] } p.hp -= n; if p.hp <= 0.0 { p.hp = 0.0; p.dead = 1.0; p.deaths += 1; } (p.pid, p.name.clone(), p.dead > 0.0) };
         self.all(json!({"t":"hurt","pid":pid,"n":n}));
         if dead { self.save_dirty = true; self.say(&format!("{name} {by}")); self.all(json!({"t":"die","pid":pid})); self.pass_turn(pid); }

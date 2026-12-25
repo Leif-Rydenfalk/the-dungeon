@@ -59,7 +59,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: server-linux, path: bin }
       - run: |
-          chmod +x bin/dream-dungeon; mkdir -p shots-out save; (bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
+          chmod +x bin/dream-dungeon; mkdir -p shots-out save; (bin/dream-dungeon public 8666 save/save.json 5 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
           CHROME=$(which google-chrome) SIZE=960,540 OUT=shots-out timeout 900 node tools/look.mjs 8666 tools/tour.mjs || true
           tail -5 server.log
       # what the first start would spend a minute on, for trying this build on a slow machine

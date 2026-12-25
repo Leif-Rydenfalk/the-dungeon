@@ -66,8 +66,8 @@ impl Gen {
     /// what changes the way you can move and fight lies where gold already lay, so it can always be walked to. The axe and a pistol come before anything that bites; every other find is there several times, deeper and deeper
     fn finds(&mut self) {
         let Some(from) = self.spawns.first().map(|s| [0, 1, 2].map(|j| s["p"][j].as_f64().unwrap_or(0.0) as f32)) else { return }; let at = |l: &Value| [0, 1, 2].map(|j| l["p"][j].as_f64().unwrap_or(0.0) as f32);
-        let mut free: Vec<(usize, [f32; 3])> = self.loot.iter().enumerate().filter(|(_, l)| l["k"] == "g" && l["vein"] != 1).map(|(i, l)| (i, at(l))).collect(); let far = |p: [f32; 3]| ((p[0]-from[0]).powi(2)+(p[1]-from[1]).powi(2)*4.0+(p[2]-from[2]).powi(2)).sqrt();
-        free.sort_by(|a, b| far(a.1).total_cmp(&far(b.1))); let total = free.len(); if total < 60 { return } let mut used: Vec<[f32; 3]> = vec![];
+        let mut free: Vec<(usize, [f32; 3])> = self.loot.iter().enumerate().filter(|(_, l)| (l["k"] == "g" || l["k"] == "a") && l["vein"] != 1).map(|(i, l)| (i, at(l))).collect(); let far = |p: [f32; 3]| ((p[0]-from[0]).powi(2)+(p[1]-from[1]).powi(2)*4.0+(p[2]-from[2]).powi(2)).sqrt();
+        free.sort_by(|a, b| far(a.1).total_cmp(&far(b.1))); let total = free.len(); if total == 0 { return } let mut used: Vec<[f32; 3]> = vec![];
         // what, how much, and how far along: a share of all there is, nearest first
         let list: [(&str, i64, f32); 17] = [("j", 4, 0.0), ("w", 0, 0.012), ("j", 0, 0.05), ("j", 0, 0.12), ("w", 1, 0.14), ("j", 1, 0.17), ("j", 4, 0.20), ("j", 2, 0.24), ("j", 1, 0.30), ("j", 0, 0.34), ("j", 2, 0.40), ("j", 3, 0.44), ("w", 2, 0.48), ("j", 1, 0.52), ("j", 3, 0.60), ("j", 2, 0.68), ("j", 3, 0.80)];
         for (k, n, share) in list { let start = (total as f32*share) as usize; if let Some(q) = (start..free.len()).find(|q| used.iter().all(|u| { let p = free[*q].1; (p[0]-u[0]).abs()+(p[1]-u[1]).abs()+(p[2]-u[2]).abs() > 5.0 })) { let (i, p) = free[q]; used.push(p); self.loot[i]["k"] = json!(k); self.loot[i]["n"] = json!(n); } }

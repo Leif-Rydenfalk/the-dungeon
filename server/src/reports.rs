@@ -21,6 +21,8 @@ pub fn store(dir: &std::path::Path, body: &[u8], g: &App) -> Result<String, u16>
       if n == 0 { let mut days: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect(); days.sort(); while days.len() > 30 { let _ = std::fs::remove_dir_all(days.remove(0)); } } }
     let (seed, dark, state) = { let g = hold(g); (g.seed, g.dark, g.save()) }; let mut o = tidy(&meta, 3); o["at"] = json!(now); o["seed"] = json!(seed.to_string()); o["gen"] = json!(GEN); o["night"] = json!(dark); o["build"] = json!(option_env!("GITHUB_SHA").unwrap_or("")); o["time"] = state["time"].clone();
     // the whole game as it was, in the form of a saved game: tools/again.mjs puts you back in the same spot of the same dungeon
+    /* what a player is known by is nobody else's business: the save is kept without it */
+    let mut state = state.clone(); for p in state["players"].as_array_mut().into_iter().flatten() { p["key"] = json!("") }
     std::fs::write(day.join(format!("{id}.save")), state.to_string()).map_err(|_| 500u16)?; if !ext.is_empty() { o["picture"] = json!(format!("{id}.{ext}")); std::fs::write(day.join(format!("{id}.{ext}")), pic).map_err(|_| 500u16)?; }
     std::fs::write(&file, o.to_string()).map_err(|_| 500u16)?; let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("index.jsonl")).map_err(|_| 500u16)?; writeln!(f, "{}", json!({"id":id,"day":format!("{y}-{m:02}-{d:02}"),"kind":o["kind"],"text":o["text"],"name":o["name"],"p":o["p"],"seed":o["seed"]})).map_err(|_| 500u16)?; println!("a player sent a report: {id}"); Ok(id)
 }

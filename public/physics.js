@@ -3,7 +3,7 @@ import { R, obsAngle } from './slide.js';
 const CELL = .5; export let slides = []; export const setSlides = s => slides = s;
 // A grown person of 1.7 m, and a weaker pull than at home: 6.2 m/s² (the earth has 9.8). A trot of 3.4 m/s, a run of 6.4, and a jump
 // that leaves the ground at 4.45 m/s, as an athlete's does, which here is 1.6 m high and a second and a half long
-export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.32, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
+export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
 export class World {
   constructor(layout) { this.l = layout; this.dyn = []; }
   cell(x, y, z) { return this.l.cell(x, y, z); }
@@ -102,7 +102,7 @@ export function step(b, inp, dt, w) {
       if (ok) continue;
       if (!b.duck && wantDown && !w.hit(q, DUCK)) { b.duck = true; b.h = DUCK; b.p = q; continue; }       // duck by itself in tight gaps
       // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
-      const o = ax === 0 ? 2 : 0; let slip = false; for (const e of [0.12, -0.12, 0.3, -0.3]) { const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { b.p[o] += Math.sign(e)*Math.min(Math.abs(e), 0.06); slip = true; break; } }
+      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
       if (!slip) { b.v[ax] = 0; d[ax] = 0; }
     }
     const q = [b.p[0], b.p[1]+d[1], b.p[2]];

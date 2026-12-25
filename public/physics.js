@@ -87,6 +87,9 @@ export function step(b, inp, dt, w) {
   b.v[0] += (tx - b.v[0])*f; b.v[2] += (tz - b.v[2])*f;
   if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) { b.v[1] = JUMP; b.ground = false; b.hop = true; }
   b.v[1] = Math.max(-28, b.v[1] - G*dt);
+  // a ladder: walk at it and you go up, back off and you come down, stand still and you hang on
+  const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-HW && b.p[0] < c[1]+HW && b.p[1] > c[2]-.1 && b.p[1] < c[3] && b.p[2] > c[4]-HW && b.p[2] < c[5]+HW); b.climb = !!rung;
+  if (rung) { const at = (rung[6] === 0 ? tx : tz)*rung[7]/sp; if (at > .25) { b.v[1] = 3.2; b.ground = false; } else if (!b.ground || at < -.25) b.v[1] = at < -.25 ? -3.2 : 0; }
   const n = Math.max(1, Math.ceil(Math.hypot(...b.v)*dt/0.25)), d = b.v.map(v => v*dt/n);
   for (let i = 0; i < n; i++) {
     for (const ax of [0, 2]) {

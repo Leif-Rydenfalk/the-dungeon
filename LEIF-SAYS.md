@@ -79,3 +79,71 @@ Nobody tidies this file up. New words go at the end.
 **2026-12-25 00:34**
 
 > put it in the public repos
+
+**2026-12-25 00:37**
+
+> look in our inspiration folders for inspiration of graphics and cool dreamy arhcietcture we ned to replicate through rules and put in it as chambers and structrues to explore and go through. the slides are too fast in the game we need to make the physics realistic. and a lot more sound polish using agy and codex
+
+**2026-12-25 00:37**
+
+> open latest version in chrome
+
+**2026-12-25 00:38**
+
+> and also ui inspiration as well. lots of inspiration and the graphics and styles i like and the quality i expect
+
+**2026-12-25 00:47**
+
+> sort all of the things too appropriately that ive recently downloaded. not specific to a specific experience but what it truly is like liminal spaces etc
+
+**2026-12-25 01:06**
+
+> use vitruvian and the latest version of it we are steadily improving it as youre working on this so update the dependency to latest version and cotninue workign on interior variety and features our compelx and structures needs interior as well and windows to chambers and pools and luxury condos and variety and stairs and ladders and ramps. everythign should be added in vitruvian and then vitruvian is just as imple depdendency. vitruvian and its systems are the core of this games procedural generation. rules based architecture
+
+**2026-12-25 01:06**
+
+> open latest version in my chrome
+
+**2026-12-25 01:08**
+
+> open ltest game in chrome
+
+**2026-12-25 01:09**
+
+> health and stamina shouldtn be shown on screen in ui should be shwon through sounds and throguh obvious hints
+
+**2026-12-25 01:19**
+
+> are you getting the repors.
+
+**2026-12-25 01:22**
+
+> 3d room shapes and how it goes up and open layouts with different roof and floor shapes and dynamic. vitruvian must supporta ll of it
+
+**2026-12-25, sent from inside the game with Ctrl+B**
+
+> collisions with pilalrs doesnt do anything
+
+> comtpelyl dark and its so ugly and randomy. fix the procedrual interior engine use vitruvian. realsitic. plausible. and fix rendering and genration and what are tehse random ores and blips its so ugly
+
+> thats better and cool. still so random and things floating in the air. none of that. hate this floor and textrues needs mroe deptha nd detail
+
+> No random flaotign shit. and this shoudl go outward or curve somewhere or twist or not show where it leads for hte mystery. entirely procedural using vitruvian rules
+
+> Why cant i open this door
+
+> ui is very ugly and fucked we need actual 3d ui actualyl rendered using actual shadows and geometry as if it were an actaul physical button
+
+> what are these random flaoting blobs... have actual lights be genrated by vitruvian expand vitruvian
+
+> so random doesnt look ike real archtiecture rules or any design i know with these rings. its a cool start but we need to use actual ruels and every room needs to lead somewhere with branches and into eachtoehr and twist and curl and corridors and pipes and slides. actual design and not just these simpel square rooms cool room layouts and creative and different shapes and dynamic using again vitruvian house design ruels of villas and pools and schools etc wahtver is fitting and all mixed and random
+
+> More variation to the slides and the graphics is a bit fucked with no proper entrance or exit to the sldies and the water just clips and nothing around it and it leaks light from the void...
+
+> Stairs could be cooler. its good. i like that it looks broken. sound design needs huge improvements by agy. actaul simulated reverb adn take the audio engine from emberwild and extract it into reusable systems and new gitrepos we use as depdenceis everywhere the aduio in emberwild sounds great and we need to reuse it.
+
+> wtf
+
+> waht are these random ores...
+
+> such a cool start but so fucked

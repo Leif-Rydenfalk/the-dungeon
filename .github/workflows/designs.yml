@@ -15,5 +15,12 @@ jobs:
           git clone -q --depth 1 -b $(cat tools/vitruvian/branch) https://github.com/Leif-Rydenfalk/vitruvian v; git -C v log -1 --format=%H; mkdir v/core/examples/pack && cp tools/vitruvian/pack.rs v/core/examples/pack/main.rs && cp tools/vitruvian/light.rs v/core/examples/pack/
           cd v/core && set -o pipefail; cargo build --release --example pack 2>&1 | grep -E '^(error|warning: unused)' -A 14 | head -400; B=$(find .. -path '*release/examples/pack' | head -1); for a in $(cat $GITHUB_WORKSPACE/tools/vitruvian/ask); do $B $GITHUB_WORKSPACE/out ${a#*@} ${a%@*} $(echo $a | grep -q showroom && echo rooms); done
           cd $GITHUB_WORKSPACE && ls -la out && zstd -q --rm out/*.vit
+      - name: Pictures
+        run: |
+          mkdir -p pictures public/complex/designs && cp out/*.zst public/complex/designs/ && zstd -q -d --rm public/complex/designs/*.zst
+          while read n d q; do [ -n "$n" ] && (python3 tools/picture.py "public/complex/index.html?d=designs/$d.vit&$q" "pictures/$n.jpg" || echo "FAILED $n"); done < tools/vitruvian/look
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: pictures, retention-days: 7 }
       - uses: actions/upload-artifact@v4
         with: { name: designs, path: out }

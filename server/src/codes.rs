@@ -37,6 +37,16 @@ impl Hall {
     fn sweep(&self) { let live: HashSet<String> = self.live.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect(); let mut k = self.known.lock().unwrap_or_else(|e| e.into_inner()); k.retain(|c| { if live.contains(c) { return true } let f = self.file(c); let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 2*86400); if !old { return true } let empty = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["players"].as_array().is_none_or(|p| p.is_empty())); if empty { let _ = std::fs::remove_file(&f); } !empty }) }
 }
 
+/// The page of the joined rooms, whole under its own name so that it needs no code. The rooms are large: each address gets so many in a while.
+fn rooms(h: Arc<Hall>, root: PathBuf) -> Router {
+    use tower_http::{compression::{predicate::{NotForContentType, Predicate}, CompressionLayer, DefaultPredicate}, services::{ServeDir, ServeFile}};
+    let big = ServeDir::new(root.clone());
+    Router::new().route("/complex", get(|| async { Redirect::temporary("complex/") })).route_service("/complex/{*p}", ServeDir::new(root.clone())).route_service("/complex/", ServeFile::new(root.join("complex/index.html")))
+        .route("/complex/designs/{f}", get(move |rq: Request| async move { if !rq.uri().path().ends_with(".json") && !h.allow("rooms", &who(rq.headers()), 90, true) { return StatusCode::TOO_MANY_REQUESTS.into_response() } big.oneshot(rq).await.into_response() }))
+        .route_service("/three.module.js", ServeFile::new(root.join("three.module.js"))).route_service("/three.core.js", ServeFile::new(root.join("three.core.js")))
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::new("application/gzip"))))
+}
+
 pub fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf) -> Router {
     std::fs::create_dir_all(&dir).expect("a folder for the games"); let known: HashSet<String> = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| { let n = e.file_name().to_string_lossy().to_string(); n.strip_suffix(".json").filter(|c| six(c)).map(String::from) }).collect(); println!("{} games with a code", known.len());
     let sh = shops.clone(); std::thread::spawn(move || for s in sh.kept() { sh.light(s); }); // light the rooms before anybody comes
@@ -48,9 +58,7 @@ pub fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf) -> Rou
         .route("/find/{code}", get(move |hd: HeaderMap, P(code): P<String>| async move { let ip = who(&hd); if !b.allow("find", &ip, 15, false) { return (StatusCode::TOO_MANY_REQUESTS, no()) } if six(&code) && b.known.lock().unwrap_or_else(|e| e.into_inner()).contains(&code) { return (StatusCode::OK, no()) } b.allow("find", &ip, 15, true); (StatusCode::NOT_FOUND, no()) }))
         .route_service("/", tower_http::services::ServeFile::new(root.join("join.html")))
         .route_service("/join.jpg", tower_http::services::ServeFile::new(root.join("join.jpg")))
-        // the rooms joined by slides: everybody walks there alone, so they need no code
-        .nest_service("/complex", tower_http::services::ServeDir::new(root.join("complex")))
-        .route_service("/three.module.js", tower_http::services::ServeFile::new(root.join("three.module.js"))).route_service("/three.core.js", tower_http::services::ServeFile::new(root.join("three.core.js")))
+        .merge(rooms(h.clone(), root))
         .fallback(move |rq: Request| async move { inside(c, rq).await })
         .layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
 }

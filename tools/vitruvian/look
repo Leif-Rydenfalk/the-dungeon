@@ -13,3 +13,4 @@ garden3 garden2 shots=Way-in,Way-down&k=.9&nod=-.1&cols=1
 star3 star2 shots=Way-in,Way-down&k=.9&nod=-.1&cols=1
 tubes0 cave2 shots=@0:40,@1:70,@2:90&k=.7&cols=3
 tubes1 cave2 shots=@3:60,@4:110,@0:150&k=.7&cols=3
+trip cave2 trip=2&rooms=cave2,garden2,star2

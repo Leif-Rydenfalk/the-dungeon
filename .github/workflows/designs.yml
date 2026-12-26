@@ -4,7 +4,7 @@ on:
   push:
     branches: [complex]
     paths: ['tools/vitruvian/**', '.github/workflows/designs.yml']
-permissions: { contents: read }
+permissions: { contents: write }
 concurrency: { group: designs, cancel-in-progress: true }
 jobs:
   pack:
@@ -23,6 +23,14 @@ jobs:
         run: |
           mkdir -p t/node_modules/three && cp public/three.module.js public/three.core.js t/node_modules/three/ && echo '{"name":"three","type":"module","main":"three.module.js"}' > t/node_modules/three/package.json && cp public/complex/ride.js t/ride.mjs && cp public/complex/walk.js t/walk.mjs && cp tools/vitruvian/trip.mjs t/
           (timeout 600 node --max-old-space-size=9000 t/trip.mjs $PWD/t $(ls public/complex/designs/*.vit) || echo "TRIP FAILED") 2>&1 | tee pictures/trip.txt
+      # a commit that says [rooms] puts them where the game's bundle can fetch them
+      - name: Rooms for the game
+        if: contains(github.event.head_commit.message, '[rooms]')
+        run: |
+          ! grep -q 'TRIP FAILED\|NaN' pictures/trip.txt
+          mkdir r && for n in cave2 garden2 star2 cave1 brass1; do gzip -9 -c public/complex/designs/$n.vit > r/$n.vit.gz; done; echo '["cave2","garden2","star2","cave1","brass1"]' > r/list.json; (cd r && sha256sum *) > rooms.sha256; ls -la r; cat rooms.sha256
+          gh release create rooms-${GITHUB_SHA:0:12} r/* rooms.sha256 --target $GITHUB_SHA --prerelease --title "Rooms ${GITHUB_SHA:0:12}" --notes "Rooms built by Vitruvian $(cat tools/vitruvian/at), after a trip through all of them."
+        env: { GH_TOKEN: '${{ github.token }}' }
       - uses: actions/upload-artifact@v4
         with: { name: rooms, path: out, retention-days: 3, compression-level: 0 }
       - uses: actions/upload-artifact@v4

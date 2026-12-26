@@ -12,7 +12,7 @@ const LOOK = {
   'aqua fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 }, 'lagoon fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 },
   'citrus fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 }, 'coral fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 },
   'violet fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 }, 'lime fibreglass': { roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 },
-  'white fibreglass': { roughness: 0.24, metalness: 0.02 }, 'pool tile': { roughness: 0.18, metalness: 0.02 }, 'wet deck': { roughness: 1 },
+  'wet fibreglass': { roughness: 0.12, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04 }, 'white fibreglass': { roughness: 0.24, metalness: 0.02 }, 'pool tile': { roughness: 0.18, metalness: 0.02 }, 'wet deck': { roughness: 1 },
   'fair skin': { roughness: 0.55 }, 'tan skin': { roughness: 0.52 }, 'dark skin': { roughness: 0.48 },
   // Furniture. A window of a car is darker than the room behind it.
   baize: { roughness: 1 }, 'green bottle': { roughness: 0.08, clearcoat: 1 }, 'amber glass': { roughness: 0.06, clearcoat: 1 }, 'tinted window': { roughness: 0.04, clearcoat: 1 },

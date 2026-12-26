@@ -40,7 +40,7 @@ export class Building {
         { vec3 nw = inverseTransformDirection(normal, viewMatrix), gw = inverseTransformDirection(nonPerturbedNormal, viewMatrix), at = ((vWp+gw*.45*uStep-uLo)/uStep+.5)/uN; vec4 a = texture(uA, at), b = texture(uB, at); float m = min(1., length(b.yzw)); vec3 d = b.yzw/max(m, 1e-4); float k = (1.-m)*.25+m*max(0., (dot(nw, d)+.12)/1.12); float shut = vDim*vDim; vec3 F = a.rgb*uLamp+uSky*b.x;
           // an eye takes in dark corners and bright ones together: what is far under the level it is set for is lifted, what is far over held back
           float L = 2.9/pow(uEye, 1.47), Y = dot(F, vec3(.3, .6, .1)); F = (F+vec3(.55, .72, 1.)*L*.035*min(1., uLamp+.04))*clamp(pow(L*.8/(Y+L*.04), .3), .7, 2.1); F *= mix(shut, 1., .10);
-          irradiance = before+F*k; vec3 around = F*.25/PI; vec3 seen = uProbe > .5 ? vec3(mix(.3, 1., shut)*mix(.05, 1., uLamp)) : around*1.15; seen *= mix(1., .3, smoothstep(.5, .95, material.roughness)); radiance *= seen; if (!(dot(radiance, vec3(1.)) < 60.)) radiance = vec3(20.)*seen;
+          irradiance = before+F*k; vec3 around = F*.25/PI; vec3 seen = uProbe > .5 ? vec3(mix(.3, 1., shut)*mix(.05, 1., uLamp)) : around*1.15; seen *= mix(1., .3, smoothstep(.5, .95, material.roughness)); radiance *= seen; if (!(dot(radiance, vec3(1.)) < 60.)) radiance = vec3(20.)*seen; float shine = dot(radiance, vec3(.3, .6, .1)); radiance /= 1.+max(0., shine-1.1*L)/(1.3*L); // no wall outshines the lamp it mirrors
           #ifdef USE_CLEARCOAT
             clearcoatRadiance *= seen; if (!(dot(clearcoatRadiance, vec3(1.)) < 60.)) clearcoatRadiance = vec3(20.)*seen;
           #endif

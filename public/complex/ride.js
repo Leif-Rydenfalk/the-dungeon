@@ -48,15 +48,20 @@ function skin() { return one ||= new T.ShaderMaterial({ side: T.DoubleSide, unif
   float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h2(i), h2(i+vec2(1, 0)), f.x), mix(h2(i+vec2(0, 1)), h2(i+vec2(1, 1)), f.x), f.y); }
   float ring(float s, float gap, float w) { float d = abs(fract(s/gap)-.5)*gap; return smoothstep(w, w*.4, gap*.5-d); }
   float near(float s, float gap, float r) { float d = gap*.5-abs(fract(s/gap)-.5)*gap; return exp(-d*d/(r*r)); }
-  void main() { float s = vU.x, a = vU.y, low = min(a, 1.-a)*2., far = distance(vP, cameraPosition); vec3 c; float w = low*3.;
-    if (uLook < .5) { vec3 k = mix(vec3(1., .34, .08), vec3(.95, .1, .35), .5+.5*sin(s*.03)); c = k*(.035+.5*near(s, 7., 1.3))+vec3(1., .82, .6)*ring(s, 7., .06)*5.; }
-    else if (uLook < 1.5) { float q = fract(s*.11+a*2.); vec3 k = mix(vec3(.9, .93, .95), vec3(.05, .28, .75), smoothstep(.48, .5, q)*smoothstep(1., .98, q)); c = k*(.07+.55*near(s, 9., 1.7))+vec3(.75, .9, 1.)*ring(s, 9., .05)*5.; }
-    else if (uLook < 2.5) { vec2 g = vec2(s*5., a*26.), i = floor(g); float r = h2(i); vec2 o = fract(g)-.5; float st = smoothstep(.16, .03, length(o-(vec2(h2(i+3.), h2(i+7.))-.5)*.5))*step(.86, r)*(.5+.5*sin(uT*2.+r*90.)); c = vec3(.012, .015, .05)+mix(vec3(.5, .7, 1.), vec3(1., .75, .5), h2(i+11.))*st*3.*step(.12, low)+vec3(.35, .12, .9)*near(s, 23., 2.6)*.25; }
-    else if (uLook < 3.5) { float t = .5+.5*sin(s*.05); vec3 k = mix(vec3(.02, .55, .5), vec3(.12, .75, .22), t); float day = smoothstep(.45, 1., low)*(.6+.4*n2(vec2(s*.6, a*9.))); c = k*(.09+.75*day)*(1.-.75*ring(s, 4.2, .12)); }
-    else { float e = smoothstep(.012, .004, abs(low-.62)); vec3 k = mix(vec3(.45, .12, 1.), vec3(1., .12, .5), .5+.5*sin(s*.021)); c = vec3(.028, .024, .035)*(1.+2.*n2(vec2(s*2., a*18.)))+k*e*6.+k*.3*exp(-abs(low-.62)*7.); c *= 1.-.6*ring(s, 3., .05); }
+  void main() { float s = vU.x, a = vU.y, low = min(a, 1.-a)*2., b = a < .5 ? a : a-1., far = distance(vP, cameraPosition); vec3 c, lit; float w = low*3.;
+    // each look gives the colour of the shell and the light that falls along it
+    if (uLook < .5) { vec3 k = mix(vec3(1., .22, .03), vec3(.9, .03, .16), .5+.5*sin(s*.03)); lit = k*near(s, 7., 1.1)*.42; c = k*.006+lit+vec3(1., .7, .42)*ring(s, 7., .05)*3.4; }
+    else if (uLook < 1.5) { float q = fract(s*.11+a*2.); vec3 k = mix(vec3(.62, .66, .7), vec3(.01, .1, .42), smoothstep(.48, .5, q)*smoothstep(1., .98, q)); lit = vec3(.8, .92, 1.)*near(s, 9., 1.5)*.4; c = k*(.018+lit)+vec3(.75, .9, 1.)*ring(s, 9., .05)*3.4; }
+    else if (uLook < 2.5) { c = vec3(0.); for (int l = 0; l < 2; l++) { vec2 z = l < 1 ? vec2(9., 44.) : vec2(3.1, 17.), g = vec2(s*z.x, a*z.y), i = floor(g); float r = h2(i+float(l)*31.); vec2 o = (fract(g)-.5-(vec2(h2(i+3.), h2(i+7.))-.5)*.6)*vec2(44./9.*.29, 1.); float st = smoothstep(l < 1 ? .1 : .06, .0, length(o))*step(.8, r)*(.45+.55*sin(uT*2.+r*90.)); c += mix(vec3(.35, .55, 1.), vec3(1., .6, .35), h2(i+11.))*st*2.6; } lit = vec3(.16, .03, .5)*(near(s, 23., 3.2)*.35+.1*n2(vec2(s*.35, b*5.+9.))); c += vec3(.001, .0015, .007)+lit*.55; }
+    else if (uLook < 3.5) { float t = .5+.5*sin(s*.05); vec3 k = mix(vec3(0., .34, .3), vec3(.05, .42, .06), t); float day = smoothstep(.4, 1., low)*(.35+.65*n2(vec2(s*.5, b*7.+3.))*n2(vec2(s*.21, b*3.))*1.8); lit = k*day*.62; c = k*.012+lit; }
+    else { float e = smoothstep(.010, .004, abs(low-.62)); vec3 k = mix(vec3(.3, .04, 1.), vec3(1., .04, .32), .5+.5*sin(s*.021)); lit = k*exp(-abs(low-.62)*11.)*.2; c = vec3(.006, .005, .009)+lit+k*e*4.; }
+    // moulded pieces, bolted together; a film of dirt where they meet
+    float j = near(s, 4.2, .16), seam = ring(s, 4.2, .022), bolt = smoothstep(.02, .012, length(vec2(abs(fract(s/4.2+.5)-.5)*4.2-.11, (fract(a*12.)-.5)*.32))); c *= (1.-.5*j)*(1.-.85*seam)*(.86+.28*n2(vec2(s*1.7, b*21.+5.))); c = mix(c, vec3(.02)+lit*1.6, bolt*.8);
+    // gel coat: what lies ahead shines along the walls
+    vec3 n = normalize(cross(dFdx(vP), dFdy(vP))); float gr = pow(1.-abs(dot(n, normalize(vP-cameraPosition))), 4.); c += lit*gr*1.2;
     // water runs down the bottom, and shines in what light there is
-    float wet = smoothstep(.34, .1, low), rip = n2(vec2(s*3.-uT*9., a*60.))*n2(vec2(s*.9-uT*5., a*24.+4.)); c = mix(c, c*vec3(.75, .92, 1.)+vec3(.5, .7, .8)*rip*rip*(.08+dot(c, vec3(.33))*2.2), wet);
-    c += vec3(.02, .024, .03); c *= exp(-far*.018); gl_FragColor = vec4(c, 1.); #include <tonemapping_fragment>
+    float wet = smoothstep(.36, .06, low), rip = n2(vec2(s*2.6-uT*9., b*46.+30.))*n2(vec2(s*.8-uT*5., b*19.+44.)); rip = smoothstep(.22, .7, rip); c = mix(c, c*vec3(.6, .85, .95)+(vec3(.03, .045, .055)+lit*1.5+c*.6)*rip, wet);
+    c *= exp(-far*.014); gl_FragColor = vec4(c, 1.); #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }`.replace('; #include <tone', ';\n#include <tone') }); }
 /** the turn and shift that lays the end of one line on the beginning of another; both go down as steeply */

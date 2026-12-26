@@ -1,4 +1,4 @@
-cave 1 kind=showroom;moves=cave_home;width=1250
-star 1 kind=showroom;moves=star_house;width=1250
-garden 1 kind=showroom;moves=garden_hall;width=1250
+cave 1,2 kind=showroom;moves=cave_home;width=1250
+star 2 kind=showroom;moves=star_house;width=1250
+garden 2 kind=showroom;moves=garden_hall;width=1250
 brass 1 kind=showroom;moves=brass_house;width=1250

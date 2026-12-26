@@ -1,8 +1,10 @@
 cave0 cave1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
 cave1 cave1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
-star0 star1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
-star1 star1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
-garden0 garden1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
-garden1 garden1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+dave0 cave2 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+dave1 cave2 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+star0 star2 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+star1 star2 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
+garden0 garden2 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
+garden1 garden2 shots=Terrace,Corner&k=.9&nod=-.02&cols=1
 brass0 brass1 shots=Gallery,Pit&k=.9&nod=-.12&cols=1
 brass1 brass1 shots=Terrace,Corner&k=.9&nod=-.02&cols=1

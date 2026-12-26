@@ -40,9 +40,10 @@ impl Hall {
 /// The page of the joined rooms, whole under its own name so that it needs no code. The rooms are large: each address gets so many in a while.
 fn rooms(h: Arc<Hall>, root: PathBuf) -> Router {
     use tower_http::{compression::{predicate::{NotForContentType, Predicate}, CompressionLayer, DefaultPredicate}, services::{ServeDir, ServeFile}};
-    let big = ServeDir::new(root.clone());
-    Router::new().route("/complex", get(|| async { Redirect::temporary("complex/") })).route_service("/complex/{*p}", ServeDir::new(root.clone())).route_service("/complex/", ServeFile::new(root.join("complex/index.html")))
-        .route("/complex/designs/{f}", get(move |rq: Request| async move { if !rq.uri().path().ends_with(".json") && !h.allow("rooms", &who(rq.headers()), 90, true) { return StatusCode::TOO_MANY_REQUESTS.into_response() } big.oneshot(rq).await.into_response() }))
+    let all = ServeDir::new(root.clone());
+    Router::new().route("/complex", get(|| async { Redirect::temporary("complex/") })).route_service("/complex/", ServeFile::new(root.join("complex/index.html")))
+        // whatever way the path is written, a room is a file that ends in .gz
+        .route("/complex/{*p}", get(move |P(p): P<String>, rq: Request| async move { if p.to_lowercase().ends_with(".gz") && !h.allow("rooms", &who(rq.headers()), 90, true) { return StatusCode::TOO_MANY_REQUESTS.into_response() } all.oneshot(rq).await.into_response() }))
         .route_service("/three.module.js", ServeFile::new(root.join("three.module.js"))).route_service("/three.core.js", ServeFile::new(root.join("three.core.js")))
         .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::new("application/gzip"))))
 }

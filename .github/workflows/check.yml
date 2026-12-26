@@ -28,7 +28,7 @@ jobs:
       - run: |
           cp server/target/x86_64-unknown-linux-gnu/release/dream-dungeon . && objdump -T dream-dungeon | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
           docker run -d --name old --network host -v "$PWD:/g" -w /tmp -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ debian:11 /g/dream-dungeon /g/public 8667 save.json
-          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; docker rm -f old; rm dream-dungeon
+          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'; curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'; test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/; curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1; curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'; curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js; curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js; curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js; docker rm -f old; rm dream-dungeon
       - uses: actions/upload-artifact@v4
         with: { name: server-linux, path: server/target/x86_64-unknown-linux-gnu/release/dream-dungeon }
       - uses: actions/upload-artifact@v4
@@ -133,6 +133,8 @@ jobs:
         with: { name: server-arm, path: arm }
       - run: |
           mkdir out && cp bin/dream-dungeon out/ && cp arm/dream-dungeon out/dream-dungeon.aarch64 && chmod 755 out/dream-dungeon* && cp -r public out/public && rm -rf out/public/*/.git
+          # the rooms joined by slides, built and lit by Vitruvian beforehand (branch complex, designs.yml)
+          t=$(cat tools/rooms) && mkdir r && gh release download "$t" -R "$GITHUB_REPOSITORY" -D r && (cd r && sha256sum -c rooms.sha256 && test "$(ls | wc -l)" = "$(($(wc -l < rooms.sha256)+1))" && test "$(sha256sum < rooms.sha256 | cut -c1-64)" = "$(cat ../tools/rooms.sha256)" && rm rooms.sha256) && mkdir -p out/public/complex/designs && mv r/* out/public/complex/designs/ && ls -la out/public/complex/designs
           tar -czf bundle.tgz -C out . && sha256sum bundle.tgz > bundle.sha256 && ls -la bundle.tgz
           c=${GITHUB_SHA:0:12}; gh release create build-$c bundle.tgz bundle.sha256 --target $GITHUB_SHA --prerelease --title "Build $c" --notes "What passed every check for $GITHUB_SHA."
         env: { GH_TOKEN: '${{ github.token }}' }

@@ -1,0 +1,21 @@
+# The joined rooms in a real browser, as the server gives them out: down a slide and out in the next room, and the same with the connection cut.
+name: Trip
+on: { push: { branches: ["feature/**", main], paths: ["public/complex/**", "tools/rooms*", "tools/picture.py", ".github/workflows/trip.yml"] } }
+permissions: { contents: read }
+concurrency: { group: "trip-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  trip:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { include: [ { name: rides, ask: "trip=3" }, { name: cut, ask: "trip=3&lose=2" } ] } }
+    steps:
+      - uses: actions/checkout@v5
+      - name: The rooms, by name and checksum
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p public/complex/designs pictures && gh release download "$(cat tools/rooms)" -D public/complex/designs && cd public/complex/designs
+          test "$(sha256sum < rooms.sha256 | cut -c1-64)" = "$(cat ../../../tools/rooms.sha256)" && sha256sum -c rooms.sha256
+      - name: Trips
+        run: cd public && WAIT=2400 python3 ../tools/picture.py "complex/index.html?${{ matrix.ask }}" ../pictures/${{ matrix.name }}.jpg
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "trip-${{ matrix.name }}", path: pictures }

@@ -20,6 +20,8 @@ jobs:
           mkdir -p pictures public/complex/designs && cp out/*.zst public/complex/designs/ && zstd -q -d --rm public/complex/designs/*.zst
           xargs -P 3 -L 1 sh -c 'python3 tools/picture.py "public/complex/index.html?d=designs/$1.vit&$2" "pictures/$0.jpg" || echo "FAILED $0"' < tools/vitruvian/look
       - uses: actions/upload-artifact@v4
+        with: { name: rooms, path: out, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
         if: always()
         with: { name: pictures, path: pictures, retention-days: 7 }
       - uses: actions/upload-artifact@v4

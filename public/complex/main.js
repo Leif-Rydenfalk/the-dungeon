@@ -9,7 +9,7 @@ const B = new Building(await fetchDesign(q.get('d') || 'designs/1.vit')); scene.
 const look = () => { cam.position.set(b.p[0], b.p[1]+b.eye+b.lift, b.p[2]); cam.rotation.set(pitch, yaw+Math.PI, 0, 'YXZ'); };
 export const place = (p, y, x = 0) => { b.p = [p[0], p[1]-1.62, p[2]]; b.v = [0,0,0]; b.eye = 1.62; b.lift = 0; yaw = y; pitch = x; look(); };
 addEventListener('keydown', e => { key[e.code] = true; if (e.code === 'KeyT') lit = lit ? 0 : 1; if (e.code === 'KeyL') power = power ? 0 : 1; }); addEventListener('keyup', e => { key[e.code] = false; }); canvas.onclick = () => canvas.requestPointerLock?.(); addEventListener('mousemove', e => { if (document.pointerLockElement) { yaw -= e.movementX*.0021; pitch = Math.max(-1.5, Math.min(1.5, pitch-e.movementY*.0021)); } });
-let last = performance.now(), jump = false; addEventListener('keydown', e => { if (e.code === 'Space') jump = true; });
+let last = performance.now(), jump = false; addEventListener('keydown', e => { if (e.code === 'Space') jump = true; const n = /^Digit(\d)$/.exec(e.code), v = n && views[n[1]-1]; if (v) place(v[1], v[2]); });
 // eyes open in a dim room and close in a bright one, but never see in the dark
 const eyes = () => { const v = []; for (const d of [1.5, 3.5]) for (let i = 0; i < 8; i++) { const a = yaw+i*Math.PI/4, k = Math.cos(i*Math.PI/4)*.35+.65; v.push(B.bright(cam.position.x+Math.sin(a)*d*k, cam.position.y-.5, cam.position.z+Math.cos(a)*d*k)); } v.sort((a, b) => a-b); let s = 0; for (const q of v.slice(6, 14)) s += Math.log(q+.03)/8; return Math.max(.6, Math.min(3.6, Math.pow(2.9/Math.exp(s), .68))); }; window.__eyes = eyes;
 export const set = (p, t) => { B.u.uLamp.value = p; torch.intensity = t*60; };

@@ -48,6 +48,9 @@ pub fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf) -> Rou
         .route("/find/{code}", get(move |hd: HeaderMap, P(code): P<String>| async move { let ip = who(&hd); if !b.allow("find", &ip, 15, false) { return (StatusCode::TOO_MANY_REQUESTS, no()) } if six(&code) && b.known.lock().unwrap_or_else(|e| e.into_inner()).contains(&code) { return (StatusCode::OK, no()) } b.allow("find", &ip, 15, true); (StatusCode::NOT_FOUND, no()) }))
         .route_service("/", tower_http::services::ServeFile::new(root.join("join.html")))
         .route_service("/join.jpg", tower_http::services::ServeFile::new(root.join("join.jpg")))
+        // the rooms joined by slides: everybody walks there alone, so they need no code
+        .nest_service("/complex", tower_http::services::ServeDir::new(root.join("complex")))
+        .route_service("/three.module.js", tower_http::services::ServeFile::new(root.join("three.module.js"))).route_service("/three.core.js", tower_http::services::ServeFile::new(root.join("three.core.js")))
         .fallback(move |rq: Request| async move { inside(c, rq).await })
         .layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
 }

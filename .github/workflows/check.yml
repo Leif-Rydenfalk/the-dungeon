@@ -22,7 +22,7 @@ jobs:
             server/target
           key: linux-${{ hashFiles('server/Cargo.toml') }}
       - run: node tools/loot.mjs
-      - run: cd server && cargo test --release --locked
+      - run: cd server && cargo test --release --locked && cargo check --locked --release --example pack
       # for the system libraries of 2020 and later: the machine that serves the game is older than the one that builds it
       - run: pip install -q ziglang cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin && cd server && cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 && cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31
       # and started there the way the public one is, on an older system, before anything else is tried
@@ -134,7 +134,7 @@ jobs:
         with: { name: server-arm, path: arm }
       - run: |
           mkdir out && cp bin/dream-dungeon out/ && cp arm/dream-dungeon out/dream-dungeon.aarch64 && chmod 755 out/dream-dungeon* && cp -r public out/public && rm -rf out/public/*/.git
-          # the rooms joined by slides, built and lit by Vitruvian beforehand (branch complex, designs.yml)
+          # the rooms joined by slides, built and lit by Vitruvian beforehand (designs.yml on main)
           t=$(cat tools/rooms) && mkdir r && gh release download "$t" -R "$GITHUB_REPOSITORY" -D r && (cd r && sha256sum -c rooms.sha256 && test "$(ls | wc -l)" = "$(($(wc -l < rooms.sha256)+1))" && test "$(sha256sum < rooms.sha256 | cut -c1-64)" = "$(cat ../tools/rooms.sha256)" && rm rooms.sha256) && mkdir -p out/public/complex/designs && mv r/* out/public/complex/designs/ && ls -la out/public/complex/designs
           tar -czf bundle.tgz -C out . && sha256sum bundle.tgz > bundle.sha256 && ls -la bundle.tgz
           c=${GITHUB_SHA:0:12}; gh release create build-$c bundle.tgz bundle.sha256 --target $GITHUB_SHA --prerelease --title "Build $c" --notes "What passed every check for $GITHUB_SHA."

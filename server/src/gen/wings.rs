@@ -2,7 +2,7 @@
 //! tree of internal gates is needed. A blocked arm can stop without stranding
 //! its children or changing the route between levels.
 use super::*;
-use vitruvian_plan::{math, parti};
+use vitruvian::{math, parti};
 
 const STORIES: [[&[&str]; 3]; 3] = [
     [

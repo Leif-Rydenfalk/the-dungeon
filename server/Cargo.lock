@@ -187,8 +187,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
- "vitruvian 0.1.0 (git+https://github.com/Leif-Rydenfalk/vitruvian?rev=4c7f73afc6fb9a96e7b1b828baab446fa1379ba5)",
- "vitruvian 0.1.0 (git+https://github.com/Leif-Rydenfalk/vitruvian?rev=8424e6bbd6c921faa7b98224ab934fa7e290011d)",
+ "vitruvian",
 ]
 
 [[package]]
@@ -853,11 +852,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vitruvian"
 version = "0.1.0"
 source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=4c7f73afc6fb9a96e7b1b828baab446fa1379ba5#4c7f73afc6fb9a96e7b1b828baab446fa1379ba5"
-
-[[package]]
-name = "vitruvian"
-version = "0.1.0"
-source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=8424e6bbd6c921faa7b98224ab934fa7e290011d#8424e6bbd6c921faa7b98224ab934fa7e290011d"
 
 [[package]]
 name = "wasi"

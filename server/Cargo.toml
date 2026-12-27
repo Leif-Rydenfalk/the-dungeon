@@ -11,10 +11,8 @@ serde_json = "1"
 futures-util = "0.3"
 flate2 = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-# the architecture engine: its rule table, stair rule and design grammar
+# One upstream engine for floor plans, venues, stairs and interiors.
 vitruvian = { git = "https://github.com/Leif-Rydenfalk/vitruvian", rev = "4c7f73afc6fb9a96e7b1b828baab446fa1379ba5" }
-# Main has the new floor planner. The separate interiors branch supplies venues and slides.
-vitruvian_plan = { package = "vitruvian", git = "https://github.com/Leif-Rydenfalk/vitruvian", rev = "8424e6bbd6c921faa7b98224ab934fa7e290011d" }
 [profile.dev]
 opt-level = 1
 debug = false

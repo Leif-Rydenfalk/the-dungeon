@@ -24,12 +24,12 @@ jobs:
       - run: node tools/loot.mjs
       - run: cd server && cargo test --release --locked && cargo check --locked --release --example pack
       # for the system libraries of 2020 and later: the machine that serves the game is older than the one that builds it
-      - run: pip install -q ziglang cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin && cd server && cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 && cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31
+      - run: pip install -q ziglang cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin && cd server && cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.31 && cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.31
       # and started there the way the public one is, on an older system, before anything else is tried
       - run: |
           cp server/target/x86_64-unknown-linux-gnu/release/dream-dungeon . && objdump -T dream-dungeon | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
           docker run -d --name old --network host -v "$PWD:/g" -w /tmp -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ debian:11 /g/dream-dungeon /g/public 8667 save.json
-          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'; curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'; test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/; curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1; curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'; curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js; curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js; curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js; docker rm -f old; rm dream-dungeon
+          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'; curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'; test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/; curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1; curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'; curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js; curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js; curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js; test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$GITHUB_SHA"; docker rm -f old; rm dream-dungeon
       - uses: actions/upload-artifact@v4
         with: { name: server-linux, path: server/target/x86_64-unknown-linux-gnu/release/dream-dungeon }
       - uses: actions/upload-artifact@v4
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: server-arm, path: server/target/aarch64-unknown-linux-gnu/release/dream-dungeon }
       # the same for a Mac, built from here
-      - run: cd server && cargo zigbuild --release --target aarch64-apple-darwin
+      - run: cd server && cargo zigbuild --release --locked --target aarch64-apple-darwin
       - uses: actions/upload-artifact@v4
         with: { name: server-mac, path: server/target/aarch64-apple-darwin/release/dream-dungeon }
   # the machine that serves the public game has an ARM processor: the file for it is started on one, on an older system
@@ -52,7 +52,7 @@ jobs:
         with: { name: server-arm, path: bin }
       - run: |
           uname -m; chmod +x bin/dream-dungeon; docker run -d --name old --network host -v "$PWD:/g" -w /tmp -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ debian:11 /g/bin/dream-dungeon /g/public 8667 save.json
-          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; docker rm -f old
+          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$GITHUB_SHA"; docker rm -f old
   walk:
     name: Walk dungeon ${{ matrix.seed }}
     needs: build
@@ -121,7 +121,7 @@ jobs:
   # what goes live is what was tested: the same files, under the name of the commit
   bundle:
     name: Bundle
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[rooms]')
     needs: [build, arm, walk, look, scenes]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -133,9 +133,40 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: server-arm, path: arm }
       - run: |
-          mkdir out && cp bin/dream-dungeon out/ && cp arm/dream-dungeon out/dream-dungeon.aarch64 && chmod 755 out/dream-dungeon* && cp -r public out/public && rm -rf out/public/*/.git
-          # the rooms joined by slides, built and lit by Vitruvian beforehand (designs.yml on main)
-          t=$(cat tools/rooms) && mkdir r && gh release download "$t" -R "$GITHUB_REPOSITORY" -D r && (cd r && sha256sum -c rooms.sha256 && test "$(ls | wc -l)" = "$(($(wc -l < rooms.sha256)+1))" && test "$(sha256sum < rooms.sha256 | cut -c1-64)" = "$(cat ../tools/rooms.sha256)" && rm rooms.sha256) && mkdir -p out/public/complex/designs && mv r/* out/public/complex/designs/ && ls -la out/public/complex/designs
-          tar -czf bundle.tgz -C out . && sha256sum bundle.tgz > bundle.sha256 && ls -la bundle.tgz
+          set -euo pipefail
+          mkdir out
+          install -m755 bin/dream-dungeon out/dream-dungeon
+          install -m755 arm/dream-dungeon out/dream-dungeon.aarch64
+          test -s out/dream-dungeon
+          test -s out/dream-dungeon.aarch64
+          cp -r public out/public
+          rm -rf out/public/*/.git
+          test -s out/public/index.html
+          test -s out/public/room-sound/index.js
+          # Each check must terminate the job independently. A failed command in an
+          # && chain can otherwise leave a partial bundle eligible for publication.
+          t=$(cat tools/rooms)
+          mkdir r
+          gh release download "$t" -R "$GITHUB_REPOSITORY" -D r
+          rev=$(python3 -c 'import tomllib; print(tomllib.load(open("server/Cargo.toml", "rb"))["dependencies"]["vitruvian"]["rev"])')
+          (
+            cd r
+            pin=$(cat ../tools/rooms.sha256)
+            printf '%s  rooms.sha256\n' "$pin" | sha256sum --check --strict -
+            sha256sum --check --strict rooms.sha256
+            test "$(cat vitruvian.rev)" = "$rev"
+            test "$(cat list.json)" = '["cave2","garden2","star2","cave1","brass1"]'
+            for f in list.json vitruvian.rev {cave2,garden2,star2,cave1,brass1}.vit.gz; do
+              test -s "$f"
+              grep -Fq "  $f" rooms.sha256
+            done
+            test "$(wc -l < rooms.sha256)" -eq 7
+          )
+          mkdir -p out/public/complex/designs
+          cp r/list.json r/{cave2,garden2,star2,cave1,brass1}.vit.gz out/public/complex/designs/
+          printf '%s\n' "$GITHUB_SHA" > out/public/release.txt
+          tar -czf bundle.tgz -C out .
+          sha256sum bundle.tgz > bundle.sha256
+          sha256sum -c bundle.sha256
           c=${GITHUB_SHA:0:12}; gh release create build-$c bundle.tgz bundle.sha256 --target $GITHUB_SHA --prerelease --title "Build $c" --notes "What passed every check for $GITHUB_SHA."
         env: { GH_TOKEN: '${{ github.token }}' }

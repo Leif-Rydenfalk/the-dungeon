@@ -43,7 +43,16 @@ jobs:
         if: contains(github.event.head_commit.message, '[rooms]')
         run: |
           rev=$(python3 -c 'import tomllib; print(tomllib.load(open("server/Cargo.toml", "rb"))["dependencies"]["vitruvian"]["rev"])')
-          mkdir r && for n in cave2 garden2 star2 cave1 brass1; do gzip -9 -c public/complex/designs/$n.vit > r/$n.vit.gz; done; echo '["cave2","garden2","star2","cave1","brass1"]' > r/list.json; (cd r && sha256sum *) > rooms.sha256; ls -la r; cat rooms.sha256
+          set -euo pipefail
+          mkdir r
+          printf '%s\n' "$rev" > r/vitruvian.rev
+          for n in cave2 garden2 star2 cave1 brass1; do
+            gzip -n -9 -c "public/complex/designs/$n.vit" > "r/$n.vit.gz"
+            gzip -t "r/$n.vit.gz"
+          done
+          echo '["cave2","garden2","star2","cave1","brass1"]' > r/list.json
+          (cd r && sha256sum *) > rooms.sha256
+          cat rooms.sha256
           gh release create rooms-${GITHUB_SHA:0:12} r/* rooms.sha256 --target $GITHUB_SHA --prerelease --title "Rooms ${GITHUB_SHA:0:12}" --notes "Rooms built by Vitruvian $rev, after a trip through all of them."
         env: { GH_TOKEN: '${{ github.token }}' }
       - uses: actions/upload-artifact@v4

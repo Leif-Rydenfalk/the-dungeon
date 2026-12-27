@@ -58,6 +58,8 @@ pub fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf) -> Rou
         .route("/new", get(move |hd: HeaderMap| async move { if !a.allow("new", &who(&hd), 8, true) { return (StatusCode::TOO_MANY_REQUESTS, no(), String::new()) } match a.make() { Some(c) => (StatusCode::OK, no(), c), None => (StatusCode::SERVICE_UNAVAILABLE, no(), String::new()) } }))
         .route("/find/{code}", get(move |hd: HeaderMap, P(code): P<String>| async move { let ip = who(&hd); if !b.allow("find", &ip, 15, false) { return (StatusCode::TOO_MANY_REQUESTS, no()) } if six(&code) && b.known.lock().unwrap_or_else(|e| e.into_inner()).contains(&code) { return (StatusCode::OK, no()) } b.allow("find", &ip, 15, true); (StatusCode::NOT_FOUND, no()) }))
         .route_service("/", tower_http::services::ServeFile::new(root.join("join.html")))
+        // Identify the running executable even when the static files have already changed.
+        .route("/release.txt", get(|| async { option_env!("GITHUB_SHA").unwrap_or("development") }))
         .route("/version.txt", get(|| async { env!("CARGO_PKG_VERSION") }))
         .route_service("/join.jpg", tower_http::services::ServeFile::new(root.join("join.jpg")))
         .merge(rooms(h.clone(), root))

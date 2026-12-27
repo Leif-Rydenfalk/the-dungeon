@@ -13,14 +13,14 @@ test -d "$app"
 # the lit rooms of three dungeons are about 1 GB, less than the game before kept; 8 leaves the machine room for everybody else
 free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 8 ] || { echo "only $free GB free, 8 needed"; exit 1; }
 umask 077
-mkdir -p "$(dirname "$old")"; mkdir "$old"; mkdir "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
+mkdir -p "$(dirname "$old")"; mkdir "$old"; mkdir "$old/saves" "$old/saves/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
 # Stop the writer for the final save snapshot. If it fails, restart the untouched game.
 trap 'trap - EXIT HUP INT TERM; systemctl --user start dream-dungeon; exit 1' EXIT
 trap 'exit 1' HUP INT TERM
 systemctl --user stop dream-dungeon
 (cd "$app" && for f in save*.json games/*.json; do
   [ -f "$f" ] || continue
-  cp -a "$f" "$old/games/" && cmp "$f" "$old/games/${f##*/}" || exit 1
+  cp -a "$f" "$old/saves/$f" && cmp "$f" "$old/saves/$f" || exit 1
 done)
 # the page and the server change together or not at all
 put() {
@@ -32,10 +32,9 @@ back() {
   echo "$1: the old one goes back"; trap - EXIT HUP INT TERM; set -e
   systemctl --user stop dream-dungeon
   # first the saved games, while nobody can write over them
-  for f in "$old"/games/*.json; do
+  for f in "$old"/saves/save*.json "$old"/saves/games/*.json; do
     [ -f "$f" ] || continue
-    b=$(basename "$f")
-    case "$b" in save*) dest=$app/$b;; *) dest=$app/games/$b;; esac
+    dest=$app/${f#"$old/saves/"}
     cp -a "$f" "$dest.restore"
     cmp "$f" "$dest.restore"
     mv "$dest.restore" "$dest"
@@ -50,6 +49,11 @@ trap 'back "stopped half way"' EXIT; trap 'exit 1' HUP INT TERM
 put "$new" || back "could not copy the new one"
 systemctl --user restart dream-dungeon || back "it does not start"
 up || { why=$(journalctl --user -u dream-dungeon -n 3 --no-pager -o cat 2>/dev/null | cut -c1-200 | tr '\n' ' '); back "the new one does not answer on $(uname -m) ($why)"; }
+if [ -f "$new/public/release.txt" ]; then
+  url=${DUNGEON_AT:-http://127.0.0.1:8667/dungeon/}
+  served=$(curl -fsS -m 5 "${url%/}/release.txt") || back "release check failed"
+  [ "$served" = "$(cat "$new/public/release.txt")" ] || back "wrong release served"
+fi
 trap - EXIT
 echo "serving $(basename "$new"); the one before is in $old"
 # Retain rollback snapshots until the owner verifies a separate backup.

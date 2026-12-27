@@ -19,3 +19,12 @@ pickup(a, { k:'r', w:-1, m:'+25 armor' }, 9000, snd);
 assert.equal(a.told, '+25 armor');
 assert.equal(a.toast, 3);
 console.log('Loot receipts passed');
+const cues = [];
+for (const k of ['a','r','h','k','u','w','j','e']) {
+  const local = {};
+  for (let t=0; t<100; t+=10) pickup(local, { k, w:-1, m:'item', gold:0 }, t, {sfx:n=>cues.push(n)});
+}
+assert.deepEqual(cues, ['ammo','armor','heal','heal','upgrade','upgrade','relic','emerald']);
+pickup({}, {k:'j', w:-1, m:'+30', gold:30}, 0, {sfx:n=>cues.push(n)});
+assert.equal(cues.at(-1),'gold');
+console.log('Pickup material cues and cooldowns passed');

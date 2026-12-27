@@ -86,9 +86,9 @@ export function makeTones(ctx, out, direct = null) {
 
   const dryBus = conditionedBus(dest, 24, 7600, 0.46);
   const closeBus = direct ? conditionedBus(direct, 54, 6800, 0.49) : dryBus;
-  // The room includes a unity dry path. Split the shot *after* distance
+  // The room includes a unity dry path. Split close sounds after distance
   // filtering and panning so the two shares sum to one direct sound.
-  function routeShot(node, send, nodes) {
+  function routeClose(node, send, nodes) {
     if (!direct) { node.connect(dryBus); return; }
     const local = ctx.createGain(), room = ctx.createGain();
     local.gain.value = 1 - send;
@@ -157,7 +157,7 @@ export function makeTones(ctx, out, direct = null) {
   }
 
   let at = null; // where a sound comes from: [pan, lowpassCutoff]
-  function makeBus(t, vol, _wet, nodes, shotSend = null) {
+  function makeBus(t, vol, _wet, nodes, roomSend = null) {
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(clamp(vol, 0, 1), t);
     let tail = bus;
@@ -176,8 +176,8 @@ export function makeTones(ctx, out, direct = null) {
         nodes.push(p);
       }
     }
-    if (shotSend == null) tail.connect(dryBus);
-    else routeShot(tail, shotSend, nodes);
+    if (roomSend == null) tail.connect(dryBus);
+    else routeClose(tail, roomSend, nodes);
     nodes.push(bus);
     return bus;
   }
@@ -556,7 +556,7 @@ export function makeTones(ctx, out, direct = null) {
     gold(t, vol) {
       // Heavy dense gold coins clinking together into hand/pouch
       const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.28, nodes);
+      const bus = makeBus(t, vol, 0.28, nodes, 0.12);
       playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(620, 0.1), q: 1.3, atk: 0.004, dec: 0.075, gain: 0.16 }, bus, nodes, sources);
       const hits = [0, r(0.04, 0.06), r(0.092, 0.125)];
       const base = r(1080, 1280);
@@ -576,7 +576,7 @@ export function makeTones(ctx, out, direct = null) {
     emerald(t, vol) {
       // Cut crystal / beryl facets clinking: glassy tap + clean singing stone ring
       const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.35, nodes);
+      const bus = makeBus(t, vol, 0.35, nodes, 0.12);
       playNoise(whiteBuf, t, { filter: 'bandpass', freq: jit(2650, 0.08), q: 2.6, atk: 0.002, dec: 0.012, gain: 0.20 }, bus, nodes, sources);
       const hits = [0, r(0.036, 0.056)];
       const root = r(1480, 1780);
@@ -592,10 +592,77 @@ export function makeTones(ctx, out, direct = null) {
       autoCleanup(sources, nodes);
     },
 
+    ammo(t, vol) {
+      // Loose cartridges rattle, then the magazine catches.
+      const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes, 0.09);
+      const seat = r(0.06, 0.085);
+      playNoise(whiteBuf, t, {
+        freq: jit(2680), freqEnd: 1520, freqDur: seat, q: 2.2,
+        pts: [[0.002, 0.51], [0.012, 0.03], [0.019, 0.34],
+              [seat * 0.8, 0.04], [seat, 0.63], [seat + 0.012, 0]]
+      }, bus, nodes, sources);
+      playFM(t, { freq: jit(1230), ratio: 2.71, index: 940, indexDur: 0.012, dec: 0.051, gain: 0.15 }, bus, nodes, sources);
+      playTone(t + seat, { freq: jit(295), freqEnd: 119, freqDur: 0.02, dec: 0.059, gain: 0.32 }, bus, nodes, sources);
+      autoCleanup(sources, nodes);
+    },
+
+    armor(t, vol) {
+      // Two heavy plates meet through a layer of leather.
+      const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes, 0.15);
+      const lock = t + r(0.048, 0.068);
+      playNoise(pinkBuf, t, { freq: jit(490), q: 0.8, atk: 0.007, dec: 0.15, gain: 0.44 }, bus, nodes, sources);
+      playTone(t, { freq: jit(134), freqEnd: 71, freqDur: 0.05, dec: 0.102, gain: 0.38 }, bus, nodes, sources);
+      playFM(lock, { freq: jit(347), ratio: 2.83, index: 590, indexDur: 0.033, dec: 0.154, gain: 0.26 }, bus, nodes, sources);
+      playNoise(whiteBuf, lock, { freq: jit(1450), q: 1.3, atk: 0.002, dec: 0.036, gain: 0.36 }, bus, nodes, sources);
+      autoCleanup(sources, nodes);
+    },
+
+    heal(t, vol) {
+      // A soft seal breaking and liquid moving in a small bottle.
+      const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes, 0.11);
+      playNoise(pinkBuf, t, { freq: jit(1420), freqEnd: 410, freqDur: 0.14, q: 0.95,
+        pts: [[0.004, 0.47], [0.026, 0.08], [0.066, 0.26], [0.17, 0]]
+      }, bus, nodes, sources);
+      playTone(t, { freq: jit(285), freqEnd: 170, freqDur: 0.018, dec: 0.056, gain: 0.24 }, bus, nodes, sources);
+      const bubble = jit(429, 0.18);
+      playTone(t + r(0.05, 0.077), { freq: bubble, freqEnd: bubble * 1.6, freqDur: 0.045, dec: 0.084, gain: 0.16 }, bus, nodes, sources);
+      autoCleanup(sources, nodes);
+    },
+
+    relic(t, vol) {
+      // Stone lifting free, with the irregular resonances of a hollow casting.
+      const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes, 0.24);
+      const f = jit(234, 0.055);
+      playNoise(crackleBuf, t, { freq: jit(720), freqEnd: 1910, freqDur: 0.16, q: 1.2,
+        pts: [[0.018, 0.41], [0.07, 0.28], [0.14, 0]]
+      }, bus, nodes, sources);
+      playModal(t + 0.034, [
+        { f, atk: 0.006, dec: 0.32, g: 0.27 },
+        { f: f * 2.67, dec: 0.46, g: 0.15 },
+        { f: f * 4.18, dec: 0.23, g: 0.08 }
+      ], bus, nodes, sources);
+      autoCleanup(sources, nodes);
+    },
+
+    upgrade(t, vol) {
+      // A ratchet advances along the receiver and locks against its stop.
+      const nodes = [], sources = [], bus = makeBus(t, vol, 0, nodes, 0.13);
+      const end = r(0.103, 0.132);
+      playNoise(whiteBuf, t, {
+        freq: jit(1100), freqEnd: 2350, freqDur: end, q: 2.1,
+        pts: [[0.003, 0.36], [0.026, 0.02], [0.036, 0.41], [0.052, 0.04],
+              [0.068, 0.43], [end - 0.01, 0.07], [end, 0.62], [end + 0.019, 0]]
+      }, bus, nodes, sources);
+      playFM(t, { freq: jit(510), ratio: 2.45, index: 440, indexDur: 0.014, dec: 0.057, gain: 0.15 }, bus, nodes, sources);
+      playTone(t + end, { freq: jit(208), freqEnd: 92, freqDur: 0.032, dec: 0.086, gain: 0.34 }, bus, nodes, sources);
+      playFM(t + end, { freq: jit(790), ratio: 2.86, index: 520, indexDur: 0.024, dec: 0.14, gain: 0.18 }, bus, nodes, sources);
+      autoCleanup(sources, nodes);
+    },
+
     item(t, vol) {
       // Hefting solid gear: cloth/leather grab, weighted body thump, metallic seat click-clack
       const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.22, nodes);
+      const bus = makeBus(t, vol, 0.22, nodes, 0.12);
       playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(520, 0.1), freqEnd: jit(860, 0.1), freqDur: 0.085, q: 1.3, atk: 0.005, dec: 0.095, gain: 0.26 }, bus, nodes, sources);
       playTone(t + 0.008, { type: 'sine', freq: jit(148, 0.08), freqEnd: 62, freqDur: 0.05, atk: 0.002, dec: 0.06, gain: 0.34 }, bus, nodes, sources);
       playFM(t + r(0.014, 0.022), { freq: jit(410, 0.08), ratio: 2.58, index: 420, indexDur: 0.016, atk: 0.002, dec: 0.036, gain: 0.17 }, bus, nodes, sources);

@@ -119,6 +119,7 @@ addEventListener('blur', () => { for (const k in keys) keys[k] = false; lostAim(
 document.addEventListener('visibilitychange', () => { if (document.hidden) lostAim(); });
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement !== canvas) lostAim();
+  else mouse.recover = false; // Continue and report dismissal can restore lock themselves.
 });
 const grab = () => {
   canvas.focus({ preventScroll: true });

@@ -851,7 +851,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vitruvian"
 version = "0.1.0"
-source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=9a6ecf057ee3447e0416e11d0f28f9bfb18ec357#9a6ecf057ee3447e0416e11d0f28f9bfb18ec357"
+source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=2507d7d8c75ab7543b14b1eea03648cc414658e2#2507d7d8c75ab7543b14b1eea03648cc414658e2"
 
 [[package]]
 name = "wasi"

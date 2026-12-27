@@ -6,7 +6,7 @@ const open = async code => { const ws = new WebSocket(new URL(code+'/ws', base).
 const join = async (c, name, dev) => { c.joined = 0; c.send({ t: 'join', slot: 0, key: 'n:'+name.toLowerCase(), name, color: '#777777', dev }); await until(() => c.joined); return c.joined; };
 const people = c => c.s?.pl.length ?? -1;
 
-const first = await get(''); ok('the first page asks for the code', /Type the game code/.test(await first.text()), first.status);
+const first = await get(''), lobby = await first.text(); ok('lobby offers solo, host, split screen and join by code', first.ok && ['new','host','split','in'].every(id => lobby.includes('id="'+id+'"')) && lobby.includes('v0.2.0'), first.status);
 const A = (await (await get('new?make=1')).text()).trim(), B = (await (await get('new?make=1')).text()).trim(); ok('a new game gets six digits', /^\d{6}$/.test(A) && /^\d{6}$/.test(B) && A !== B, A+' '+B);
 ok('its code is found', (await get('find/'+A)).status === 200); ok('a wrong code is not', (await get('find/000000')).status === 404); ok('nonsense is not', (await get('find/abcdef')).status === 404);
 await Promise.all(['', 'main.js', 'world.json', 'map.bin', 'creatures.bin', 'url', 'qr.svg'].map(async p => { const r = await get(A+'/'+p), t = await r.text(); ok('serves '+(p || 'the game page'), r.ok, r.status); if (p === 'url') ok('the join code points at this game', t.endsWith('/'+A+'/'), t); }));

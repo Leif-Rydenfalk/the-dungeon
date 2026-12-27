@@ -267,7 +267,7 @@ export function ready() {
   ambDuck.connect(master);
 
   try { amb = makeAmbience(A, ambDuck, roomSpace.input); } catch (e) { console.warn('ambience', e); }
-  try { tones = makeTones(A, roomSpace.input); } catch (e) { console.warn('tones', e); }
+  try { tones = makeTones(A, roomSpace.input, master); } catch (e) { console.warn('tones', e); }
 }
 
 // Music only where something happens: the arenas and the top of the tower. Everywhere else the building is the music.

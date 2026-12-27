@@ -1,4 +1,4 @@
-export function makeTones(ctx, out) {
+export function makeTones(ctx, out, direct = null) {
   const sr = ctx.sampleRate || 44100;
   const nyq = Math.min(20000, sr * 0.44);
   const dest = out || ctx.destination;
@@ -65,34 +65,38 @@ export function makeTones(ctx, out) {
     curve[i] = Math.tanh(x * satK) / satNorm;
   }
 
-  // Persistent master conditioner: remove sub-sonic DC, tame harsh highs, soft-clamp so nothing clips.
-  const dryBus = ctx.createGain();
-  dryBus.gain.value = 1.0;
+  // Keep the gun transients out of the shaper used for quiet environmental cues.
+  function conditionedBus(target, highpass, lowpass, gain) {
+    const input = ctx.createGain();
+    const dc = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();
+    dc.type = 'highpass';
+    dc.frequency.value = highpass;
+    dc.Q.value = 0.7;
+    lp.type = 'lowpass';
+    lp.frequency.value = Math.min(lowpass, nyq);
+    lp.Q.value = 0.65;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = curve;
+    shaper.oversample = 'none';
+    const level = ctx.createGain();
+    level.gain.value = gain;
+    input.connect(dc).connect(lp).connect(shaper).connect(level).connect(target);
+    return input;
+  }
 
-  const dcBlock = ctx.createBiquadFilter();
-  dcBlock.type = 'highpass';
-  dcBlock.frequency.value = 24;
-  dcBlock.Q.value = 0.7;
-
-  const hiTame = ctx.createBiquadFilter();
-  hiTame.type = 'lowpass';
-  hiTame.frequency.value = Math.min(7600, nyq);
-  hiTame.Q.value = 0.65;
-
-  const shaper = ctx.createWaveShaper();
-  shaper.curve = curve;
-  shaper.oversample = 'none';
-
-  const master = ctx.createGain();
-  master.gain.value = 0.46;
-
-  dryBus.connect(dcBlock);
-  dcBlock.connect(hiTame);
-  hiTame.connect(shaper);
-  shaper.connect(master);
-  master.connect(dest);
-
-  // the room adds the reverb (audio.js), once, for everything
+  const dryBus = conditionedBus(dest, 24, 7600, 0.46);
+  const closeBus = direct ? conditionedBus(direct, 54, 6800, 0.49) : dryBus;
+  // The room includes a unity dry path. Split the shot *after* distance
+  // filtering and panning so the two shares sum to one direct sound.
+  function routeShot(node, send, nodes) {
+    if (!direct) { node.connect(dryBus); return; }
+    const local = ctx.createGain(), room = ctx.createGain();
+    local.gain.value = 1 - send;
+    room.gain.value = send;
+    node.connect(local).connect(closeBus);
+    node.connect(room).connect(dryBus);
+    nodes.push(local, room);
+  }
 
   function envAR(g, t, atk, dec, peak, exp = true) {
     const a = Math.max(0.002, atk);
@@ -153,27 +157,27 @@ export function makeTones(ctx, out) {
   }
 
   let at = null; // where a sound comes from: [pan, lowpassCutoff]
-  function makeBus(t, vol, _wet, nodes) {
+  function makeBus(t, vol, _wet, nodes, shotSend = null) {
     const bus = ctx.createGain();
     bus.gain.setValueAtTime(clamp(vol, 0, 1), t);
+    let tail = bus;
     if (at) {
       const f = ctx.createBiquadFilter();
       f.type = 'lowpass';
       f.frequency.setValueAtTime(safeF(at[1] == null ? nyq : at[1]), t);
-      bus.connect(f);
+      tail.connect(f);
+      tail = f;
       nodes.push(f);
       if (ctx.createStereoPanner) {
         const p = ctx.createStereoPanner();
         p.pan.setValueAtTime(clamp(at[0] || 0, -1, 1), t);
-        f.connect(p);
-        p.connect(dryBus);
+        tail.connect(p);
+        tail = p;
         nodes.push(p);
-      } else {
-        f.connect(dryBus);
       }
-    } else {
-      bus.connect(dryBus);
     }
+    if (shotSend == null) tail.connect(dryBus);
+    else routeShot(tail, shotSend, nodes);
     nodes.push(bus);
     return bus;
   }
@@ -407,65 +411,103 @@ export function makeTones(ctx, out) {
     return end;
   }
 
-  const sounds = {
-    // --- weapons: dry, punchy, mechanically grounded ---
-    gun0(t, vol) {
-      // Sidearm: tight crack, punchy pressure pop, steel slide return
-      const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.55, nodes);
-      playTone(t, { type: 'triangle', freq: jit(192, 0.06), freqEnd: 46, freqDur: 0.048, atk: 0.002, dec: 0.072, gain: 0.62 }, bus, nodes, sources);
-      playNoise(whiteBuf, t, { filter: 'bandpass', freq: jit(1950, 0.09), freqEnd: 480, freqDur: 0.065, q: 0.85, atk: 0.002, dec: 0.068, gain: 0.68 }, bus, nodes, sources);
-      playNoise(pinkBuf, t + 0.002, { filter: 'lowpass', freq: jit(1550, 0.08), freqEnd: 240, freqDur: 0.125, atk: 0.002, dec: 0.135, gain: 0.58 }, bus, nodes, sources);
-      // Mechanical steel slide cycle snap right after discharge
-      playFM(t + r(0.032, 0.044), { freq: jit(660, 0.07), ratio: 2.72, index: 720, indexDur: 0.018, atk: 0.002, dec: 0.032, gain: 0.16 }, bus, nodes, sources);
-      autoCleanup(sources, nodes);
-    },
+  // Two contacts with the ground, heel then forefoot. A running foot rolls
+  // sooner, a crouching foot brushes longer. Reuse one filtered noise voice.
+  function sole(t, vol, buf, freq, q, gain, roll, bus, nodes, sources) {
+    const pace = clamp((vol - 0.15) / 0.31, 0, 1);
+    const toe = r(0.055, 0.079) * (1.22 - 0.55 * pace);
+    const peak = gain * r(0.85, 1.05);
+    const f = jit(freq, 0.13) * (0.78 + pace * 0.30);
+    playNoise(buf, t, {
+      filter: 'bandpass', freq: f, q,
+      freqPts: [[toe * 0.68, f * 0.58], [toe, f * r(0.86, 1.32)], [toe + roll, f * 0.42]],
+      pts: [[0.003, peak], [0.012, peak * 0.28], [toe * 0.8, peak * 0.05],
+            [toe, peak * r(0.28, 0.58)], [toe + roll * 0.38, peak * 0.12], [toe + roll, 0]]
+    }, bus, nodes, sources);
+  }
 
-    gun1(t, vol) {
-      // Heavy shotgun: visceral boom, wide blast wave, dry pump rack
-      const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.68, nodes);
-      playTone(t, { type: 'sine', freq: jit(134, 0.06), freqEnd: 31, freqDur: 0.125, atk: 0.002, dec: 0.185, gain: 0.78 }, bus, nodes, sources);
-      playNoise(pinkBuf, t, { filter: 'lowpass', freq: jit(2250, 0.08), freqEnd: 205, freqDur: 0.26, atk: 0.002, dec: 0.30, gain: 0.84 }, bus, nodes, sources);
-      playNoise(whiteBuf, t + 0.005, { filter: 'bandpass', freq: jit(1180, 0.09), freqEnd: 340, freqDur: 0.12, q: 0.78, atk: 0.002, dec: 0.135, gain: 0.48 }, bus, nodes, sources);
-      playFM(t + 0.003, { freq: jit(225, 0.07), ratio: 2.28, index: 260, indexDur: 0.045, atk: 0.002, dec: 0.095, gain: 0.19 }, bus, nodes, sources);
-      // Tactile pump action rack well inside the 0.85s cooldown
-      const p1 = t + r(0.27, 0.31);
-      const p2 = p1 + r(0.125, 0.155);
-      playNoise(crackleBuf, p1, { filter: 'bandpass', freq: jit(1280, 0.08), q: 2.1, atk: 0.003, dec: 0.042, gain: 0.18 }, bus, nodes, sources);
-      playFM(p2, { freq: jit(490, 0.07), ratio: 2.64, index: 520, indexDur: 0.02, atk: 0.002, dec: 0.038, gain: 0.17 }, bus, nodes, sources);
-      autoCleanup(sources, nodes);
-    },
+  // Each bounce loses velocity, so the flight time and impact level fall
+  // together. Keep the same resonances as the object spins on the floor.
+  function scatter(t, freq, gain, bus, nodes, sources) {
+    const pts = [];
+    let dt = 0, flight = r(0.068, 0.103), level = gain;
+    const rebound = r(0.54, 0.71);
+    for (let i = 0; i < 4; i++) {
+      const end = dt + Math.min(0.045, flight * 0.94);
+      pts.push([dt + 0.002, level], [dt + 0.008, level * 0.32], [end, 0]);
+      dt += flight;
+      flight *= rebound;
+      level *= rebound * r(0.8, 1.02);
+    }
+    playNoise(whiteBuf, t, { filter: 'bandpass', freq, q: 2.4, pts }, bus, nodes, sources);
+    playTone(t, { freq: freq * r(0.66, 0.81), pts: pts.map(([s, g]) => [s, g * 0.24]) }, bus, nodes, sources);
+  }
 
-    gun2(t, vol) {
-      // Rapid automatic rifle / SMG: ultra-lean, crisp bolt click + tight bark
-      const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.52, nodes);
-      playTone(t, { type: 'triangle', freq: jit(860, 0.09), freqEnd: 320, freqDur: 0.016, atk: 0.002, dec: 0.02, gain: 0.22 }, bus, nodes, sources);
-      playTone(t + 0.003, { type: 'triangle', freq: jit(186, 0.07), freqEnd: 54, freqDur: 0.04, atk: 0.002, dec: 0.056, gain: 0.58 }, bus, nodes, sources);
-      playNoise(whiteBuf, t + 0.003, { filter: 'bandpass', freq: jit(1620, 0.1), freqEnd: 410, freqDur: 0.068, q: 0.92, atk: 0.002, dec: 0.074, gain: 0.62 }, bus, nodes, sources);
-      playNoise(crackleBuf, t + 0.003, { filter: 'bandpass', freq: jit(2150, 0.1), q: 1.6, atk: 0.002, dec: 0.024, gain: 0.24 }, bus, nodes, sources);
-      autoCleanup(sources, nodes);
-    },
+  let nextBrass = 0;
+  function casing(t, vol, bus, nodes, sources) {
+    // Keep rapid fire and split-screen volleys from stacking long tails.
+    if (vol < 0.75 || t < nextBrass) return;
+    nextBrass = t + 0.24;
+    scatter(t + r(0.27, 0.40), jit(3550, 0.14), 0.095, bus, nodes, sources);
+  }
 
-    gun3(t, vol) {
-      // Heavy launcher / cannon: steel breech clank, sub-bass mortar thump, hollow tube whoosh
-      const nodes = [], sources = [];
-      const bus = makeBus(t, vol, 0.72, nodes);
-      playFM(t, { freq: jit(188, 0.06), ratio: 2.74, index: 340, indexDur: 0.035, atk: 0.002, dec: 0.07, gain: 0.28 }, bus, nodes, sources);
-      playTone(t + 0.004, { type: 'sine', freq: jit(98, 0.06), freqEnd: 26, freqDur: 0.24, atk: 0.003, dec: 0.30, gain: 0.80 }, bus, nodes, sources);
-      playNoise(brownBuf, t + 0.004, { filter: 'lowpass', freq: jit(1040, 0.08), freqEnd: 138, freqDur: 0.38, atk: 0.004, dec: 0.44, gain: 0.86 }, bus, nodes, sources);
-      playNoise(pinkBuf, t + 0.012, {
-        filter: 'bandpass', freq: jit(540, 0.08),
-        freqPts: [[0.06, jit(1120, 0.08)], [0.34, jit(250, 0.08)]],
-        q: 1.45, pts: [[0.018, 0.34], [0.09, 0.42], [0.36, 0]]
+  // Crack centre, pressure band, body length, cycle delay, room share.
+  // Leave the 85 ms automatic shot enough silence before the next cycle.
+  const shots = [
+    [2850, 580, 0.105, 0.043, 0.14],
+    [2250, 370, 0.175, 0.083, 0.18],
+    [3200, 760, 0.060, 0.032, 0.08],
+    [1250, 240, 0.206, 0.074, 0.16]
+  ];
+  let lastShot = -Infinity;
+  function discharge(t, vol, kind) {
+    const [crack, body, length, cycle, room] = shots[kind];
+    const rapid = t - lastShot < 0.135;
+    lastShot = t;
+    const nodes = [], sources = [];
+    const bus = makeBus(t, vol * (rapid ? 0.82 : 1), 0, nodes, room * (rapid ? 0.48 : 1));
+    const duration = jit(length, 0.06);
+    const heavy = kind === 1 || kind === 3;
+    // A brief, bright gas jet. The blast loses high frequencies much
+    // faster than it loses energy in the low-mid pressure band.
+    playNoise(whiteBuf, t, {
+      filter: 'bandpass', freq: jit(crack), q: 0.68,
+      freqPts: [[0.008, crack * 0.62], [duration * 0.6, body]],
+      pts: [[0.001, kind === 3 ? 0.62 : 1.16], [0.005, 0.64],
+            [0.014, 0.24], [duration * 0.6, 0]]
+    }, bus, nodes, sources);
+    playNoise(pinkBuf, t + 0.001, {
+      filter: 'bandpass', freq: jit(body * 1.55), freqEnd: body * 0.43,
+      freqDur: duration, q: 0.76,
+      pts: [[0.003, 1.18], [duration * 0.22, 0.73], [duration * 0.52, 0.24], [duration, 0]]
+    }, bus, nodes, sources);
+    // A few cycles only. A long downward pitch glide reads as a drum hit.
+    playTone(t + 0.001, {
+      freq: jit([152, 108, 183, 92][kind]), freqEnd: [115, 78, 140, 62][kind],
+      freqDur: heavy ? 0.036 : 0.018, atk: 0.002, dec: heavy ? 0.084 : 0.048,
+      gain: heavy ? 0.49 : 0.33
+    }, bus, nodes, sources);
+    // The bolt strikes twice at slightly different angles. Use a single
+    // noise source for both stops to avoid ringing after rapid fire.
+    playNoise(whiteBuf, t + jit(cycle), {
+      filter: 'bandpass', freq: jit(kind === 3 ? 690 : 1750), q: 2.8,
+      freqEnd: jit(840), freqDur: 0.024,
+      pts: [[0.001, 0.35], [0.007, 0.02], [0.013, 0.21], [0.027, 0]]
+    }, bus, nodes, sources);
+    if (kind === 3) {
+      playNoise(brownBuf, t + 0.008, {
+        filter: 'lowpass', freq: jit(640), freqEnd: 180, freqDur: 0.21,
+        pts: [[0.012, 0.76], [0.062, 0.35], [0.23, 0]]
       }, bus, nodes, sources);
-      playModal(t + 0.008, [
-        { f: jit(156, 0.06), dec: 0.20, g: 0.20 },
-        { f: jit(342, 0.07), dec: 0.12, g: 0.11 }
-      ], bus, nodes, sources);
-      autoCleanup(sources, nodes);
-    },
+    } else if (!rapid) casing(t, vol, bus, nodes, sources);
+    autoCleanup(sources, nodes);
+  }
+
+  const sounds = {
+    gun0(t, vol) { discharge(t, vol, 0); },
+    gun1(t, vol) { discharge(t, vol, 1); },
+    gun2(t, vol) { discharge(t, vol, 2); },
+    gun3(t, vol) { discharge(t, vol, 3); },
 
     boom(t, vol) {
       const nodes = [], sources = [];
@@ -474,6 +516,7 @@ export function makeTones(ctx, out) {
       playNoise(brownBuf, t, { filter: 'lowpass', freq: jit(1100), freqEnd: 135, freqDur: 0.65, atk: 0.004, dec: 0.78, gain: 0.9 }, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.012, { filter: 'bandpass', freq: jit(1350), freqEnd: 420, freqDur: 0.35, q: 0.9, atk: 0.005, dec: 0.42, gain: 0.52 }, bus, nodes, sources);
       playNoise(pinkBuf, t + 0.085, { filter: 'lowpass', freq: jit(640), freqEnd: 190, freqDur: 0.5, atk: 0.02, dec: 0.55, gain: 0.38 }, bus, nodes, sources);
+      if (vol > 0.32) scatter(t + r(0.21, 0.37), jit(1140, 0.25), 0.38, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -505,8 +548,7 @@ export function makeTones(ctx, out) {
         { f: Math.min(2050, base * 1.89), dec: 0.04, g: 0.11 }
       ], bus, nodes, sources);
       playNoise(crackleBuf, t, { filter: 'bandpass', freq: jit(1700), q: 1.2, atk: 0.002, dec: 0.065, gain: 0.34 }, bus, nodes, sources);
-      playTone(t + r(0.038, 0.055), { freq: jit(1320), dec: 0.035, gain: 0.11, atk: 0.002 }, bus, nodes, sources);
-      playTone(t + r(0.082, 0.11), { freq: jit(1580), dec: 0.03, gain: 0.08, atk: 0.002 }, bus, nodes, sources);
+      scatter(t + r(0.045, 0.095), jit(2100, 0.2), 0.32, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -900,7 +942,7 @@ export function makeTones(ctx, out) {
       playTone(t, { type: 'sine', freq: jit(142), freqEnd: 46, freqDur: 0.065, atk: 0.002, dec: 0.075, gain: 0.48 }, bus, nodes, sources);
       playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(840), freqEnd: 360, freqDur: 0.055, q: 1.2, atk: 0.002, dec: 0.062, gain: 0.38 }, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.005, { filter: 'bandpass', freq: jit(1480), q: 1.6, atk: 0.003, dec: 0.075, gain: 0.22 }, bus, nodes, sources);
-      playNoise(pinkBuf, t + 0.012, { filter: 'bandpass', freq: jit(440), q: 1.2, atk: 0.006, dec: 0.085, gain: 0.16 }, bus, nodes, sources);
+      sole(t + 0.012, vol, pinkBuf, 540, 1.2, 0.31, 0.095, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -910,7 +952,15 @@ export function makeTones(ctx, out) {
       playTone(t, { type: 'sine', freq: jit(155), freqEnd: 52, freqDur: 0.11, atk: 0.004, dec: 0.14, gain: 0.48 }, bus, nodes, sources);
       playTone(t + 0.025, { type: 'sine', freq: jit(215), freqEnd: jit(410), freqDur: 0.15, atk: 0.012, dec: 0.16, gain: 0.18 }, bus, nodes, sources);
       playNoise(whiteBuf, t, { filter: 'bandpass', freq: jit(1850), freqEnd: 430, freqDur: 0.44, q: 0.85, atk: 0.008, dec: 0.48, gain: 0.56 }, bus, nodes, sources);
-      playNoise(crackleBuf, t + 0.02, { filter: 'bandpass', freq: jit(1420), freqEnd: 620, freqDur: 0.48, q: 1.3, atk: 0.015, dec: 0.52, gain: 0.44 }, bus, nodes, sources);
+      // The spray falls back over a much longer interval than the initial slap.
+      const fall = r(0.16, 0.25);
+      playNoise(crackleBuf, t + 0.02, {
+        filter: 'bandpass', freq: jit(1420), q: 1.3,
+        freqPts: [[0.08, 620], [fall, jit(2500)], [fall + 0.35, 930]],
+        pts: [[0.015, 0.44], [0.11, 0.09], [fall, 0.49], [fall + 0.12, 0.24], [fall + 0.4, 0]]
+      }, bus, nodes, sources);
+      const bubble = r(340, 620);
+      playTone(t + fall, { freq: bubble, freqEnd: bubble * 1.6, freqDur: 0.034, atk: 0.003, dec: 0.061, gain: 0.075 }, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -1279,7 +1329,7 @@ export function makeTones(ctx, out) {
       const nodes = [], sources = [];
       const bus = makeBus(t, vol, 0.36, nodes);
       playTone(t, { type: 'sine', freq: jit(148, 0.1), freqEnd: 62, freqDur: 0.026, atk: 0.002, dec: 0.032, gain: 0.28 }, bus, nodes, sources);
-      playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(1380, 0.12), freqEnd: 760, freqDur: 0.025, q: 1.8, atk: 0.002, dec: 0.028, gain: 0.34 }, bus, nodes, sources);
+      sole(t, vol, pinkBuf, 1380, 1.8, 0.34, 0.038, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.002, { filter: 'bandpass', freq: jit(2350, 0.12), q: 2.2, atk: 0.002, dec: 0.018, gain: 0.22 }, bus, nodes, sources);
       playTone(t + r(0.022, 0.034), { type: 'sine', freq: jit(1080, 0.1), atk: 0.002, dec: 0.020, gain: 0.08 }, bus, nodes, sources);
       autoCleanup(sources, nodes);
@@ -1290,7 +1340,7 @@ export function makeTones(ctx, out) {
       const nodes = [], sources = [];
       const bus = makeBus(t, vol, 0.44, nodes);
       playTone(t, { type: 'sine', freq: jit(122, 0.1), freqEnd: 48, freqDur: 0.036, atk: 0.003, dec: 0.044, gain: 0.25 }, bus, nodes, sources);
-      playNoise(whiteBuf, t + 0.002, { filter: 'bandpass', freq: jit(1920, 0.12), freqEnd: 510, freqDur: 0.088, q: 1.1, atk: 0.004, dec: 0.095, gain: 0.38 }, bus, nodes, sources);
+      sole(t, vol, whiteBuf, 1920, 1.1, 0.38, 0.115, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.006, { filter: 'bandpass', freq: jit(1620, 0.12), freqEnd: 920, freqDur: 0.095, q: 1.4, atk: 0.006, dec: 0.105, gain: 0.28 }, bus, nodes, sources);
       playTone(t + r(0.012, 0.022), { type: 'sine', freq: jit(540, 0.14), freqEnd: jit(880, 0.14), freqDur: 0.032, atk: 0.003, dec: 0.034, gain: 0.08 }, bus, nodes, sources);
       autoCleanup(sources, nodes);
@@ -1306,7 +1356,7 @@ export function makeTones(ctx, out) {
         index: 360, indexEnd: 2, indexDur: 0.034,
         atk: 0.002, dec: r(0.088, 0.128), gain: 0.24
       }, bus, nodes, sources);
-      playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(1450, 0.12), freqEnd: 860, freqDur: 0.032, q: 1.6, atk: 0.002, dec: 0.036, gain: 0.26 }, bus, nodes, sources);
+      sole(t, vol, pinkBuf, 1450, 1.6, 0.26, 0.054, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -1316,7 +1366,7 @@ export function makeTones(ctx, out) {
       const bus = makeBus(t, vol, 0.12, nodes);
       playTone(t, { type: 'sine', freq: jit(86, 0.09), freqEnd: 38, freqDur: 0.046, atk: 0.006, dec: 0.056, gain: 0.28 }, bus, nodes, sources);
       playNoise(pinkBuf, t, { filter: 'lowpass', freq: jit(460, 0.12), freqEnd: 210, freqDur: 0.06, atk: 0.008, dec: 0.068, gain: 0.30 }, bus, nodes, sources);
-      playNoise(pinkBuf, t + 0.008, { filter: 'bandpass', freq: jit(760, 0.12), q: 1.1, atk: 0.010, dec: 0.052, gain: 0.12 }, bus, nodes, sources);
+      sole(t, vol, pinkBuf, 760, 1.1, 0.17, 0.09, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
 
@@ -1325,7 +1375,7 @@ export function makeTones(ctx, out) {
       const nodes = [], sources = [];
       const bus = makeBus(t, vol, 0.32, nodes);
       playTone(t, { type: 'sine', freq: jit(112, 0.1), freqEnd: 44, freqDur: 0.042, atk: 0.002, dec: 0.048, gain: 0.36 }, bus, nodes, sources);
-      playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(760, 0.12), freqEnd: 340, freqDur: 0.038, q: 1.1, atk: 0.002, dec: 0.042, gain: 0.34 }, bus, nodes, sources);
+      sole(t, vol, pinkBuf, 760, 1.1, 0.34, 0.067, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.004, { filter: 'bandpass', freq: jit(1720, 0.12), q: 1.5, atk: 0.004, dec: 0.050, gain: 0.24 }, bus, nodes, sources);
       autoCleanup(sources, nodes);
     },
@@ -1336,7 +1386,7 @@ export function makeTones(ctx, out) {
       const bus = makeBus(t, vol, 0.28, nodes);
       playTone(t, { type: 'sine', freq: jit(146, 0.09), freqEnd: 76, freqDur: 0.042, atk: 0.002, dec: 0.056, gain: 0.36 }, bus, nodes, sources);
       playTone(t + 0.002, { type: 'sine', freq: jit(295, 0.1), atk: 0.002, dec: 0.040, gain: 0.20 }, bus, nodes, sources);
-      playNoise(pinkBuf, t, { filter: 'bandpass', freq: jit(680, 0.12), freqEnd: 360, freqDur: 0.032, q: 1.4, atk: 0.002, dec: 0.036, gain: 0.26 }, bus, nodes, sources);
+      sole(t, vol, pinkBuf, 680, 1.4, 0.26, 0.06, bus, nodes, sources);
       if (Math.random() < 0.35) {
         playNoise(pinkBuf, t + r(0.018, 0.036), { filter: 'bandpass', freq: jit(520, 0.12), freqEnd: jit(680, 0.12), freqDur: 0.058, q: 5.0, atk: 0.008, dec: 0.058, gain: 0.09 }, bus, nodes, sources);
       }
@@ -1348,7 +1398,7 @@ export function makeTones(ctx, out) {
       const nodes = [], sources = [];
       const bus = makeBus(t, vol, 0.18, nodes);
       playTone(t, { type: 'sine', freq: jit(78, 0.1), freqEnd: 36, freqDur: 0.044, atk: 0.007, dec: 0.052, gain: 0.24 }, bus, nodes, sources);
-      playNoise(whiteBuf, t + 0.004, { filter: 'bandpass', freq: jit(1820, 0.12), freqEnd: 1080, freqDur: 0.082, q: 1.1, atk: 0.010, dec: 0.088, gain: 0.26 }, bus, nodes, sources);
+      sole(t, vol, whiteBuf, 1820, 1.1, 0.23, 0.11, bus, nodes, sources);
       playNoise(crackleBuf, t + 0.006, { filter: 'bandpass', freq: jit(2180, 0.12), q: 1.4, atk: 0.008, dec: 0.082, gain: 0.20 }, bus, nodes, sources);
       autoCleanup(sources, nodes);
     }

@@ -29,7 +29,7 @@ impl Hall {
         tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; n += 1;
             // a fault in one game ends that game's round, not the others'; it starts again from its file
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| beat(&g))).is_err() { eprintln!("a game stopped and starts again from its save"); dead.store(true, Ordering::Relaxed); hall.live.lock().unwrap_or_else(|e| e.into_inner()).remove(&code); return }
-            if n%60 == 0 { write(&g, &file); let mut l = hall.live.lock().unwrap_or_else(|e| e.into_inner()); let Some(r) = l.get_mut(&code) else { return }; if !hold(&g).conns.is_empty() { r.seen = Instant::now() } else if r.seen.elapsed().as_secs() > 90 { dead.store(true, Ordering::Relaxed); l.remove(&code); return } } } });
+            if n%60 == 0 { write(&g, &file); let mut l = hall.live.lock().unwrap_or_else(|e| e.into_inner()); let Some(r) = l.get_mut(&code) else { return }; if !hold(&g).conns.is_empty() { r.seen = Instant::now() } else if r.seen.elapsed().as_secs() > 90 && !hold(&g).save_dirty { dead.store(true, Ordering::Relaxed); l.remove(&code); return } } } });
         Some(here)
     }
     fn make(&self) -> Option<String> { let mut k = self.known.lock().unwrap_or_else(|e| e.into_inner()); if k.len() >= WORLDS { return None } loop { let c = (100_000+chance()%900_000).to_string(); if k.contains(&c) || c == "123456" || c.bytes().all(|b| b == c.as_bytes()[0]) { continue } if std::fs::write(self.file(&c), "{\"gen\":0}").is_err() { return None } k.insert(c.clone()); return Some(c) } }
@@ -58,6 +58,7 @@ pub fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf) -> Rou
         .route("/new", get(move |hd: HeaderMap| async move { if !a.allow("new", &who(&hd), 8, true) { return (StatusCode::TOO_MANY_REQUESTS, no(), String::new()) } match a.make() { Some(c) => (StatusCode::OK, no(), c), None => (StatusCode::SERVICE_UNAVAILABLE, no(), String::new()) } }))
         .route("/find/{code}", get(move |hd: HeaderMap, P(code): P<String>| async move { let ip = who(&hd); if !b.allow("find", &ip, 15, false) { return (StatusCode::TOO_MANY_REQUESTS, no()) } if six(&code) && b.known.lock().unwrap_or_else(|e| e.into_inner()).contains(&code) { return (StatusCode::OK, no()) } b.allow("find", &ip, 15, true); (StatusCode::NOT_FOUND, no()) }))
         .route_service("/", tower_http::services::ServeFile::new(root.join("join.html")))
+        .route("/version.txt", get(|| async { env!("CARGO_PKG_VERSION") }))
         .route_service("/join.jpg", tower_http::services::ServeFile::new(root.join("join.jpg")))
         .merge(rooms(h.clone(), root))
         .fallback(move |rq: Request| async move { inside(c, rq).await })

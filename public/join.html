@@ -1,29 +1,185 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>The Dungeon</title><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#050808">
-<!-- The first page: type the group's six digits, or start a new game and get some to share. -->
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><title>The Dungeon</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050808">
 <style>
-*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}[hidden]{display:none!important}
-html,body{height:100%;background:#050808;color:#dbe6e4;font:400 clamp(16px,2.4vh,26px)/1.4 Optima,Candara,"Segoe UI",sans-serif;overflow:hidden}
-.bg{position:fixed;inset:-6%;background:url(join.jpg) center/cover;filter:brightness(.9) blur(1.5px);animation:drift 40s ease-in-out infinite alternate}@keyframes drift{from{transform:scale(1.02)}to{transform:scale(1.14) translateY(-2%)}}
-.sh{position:fixed;inset:0;background:radial-gradient(#03050566,#030505c8 90%)}
-main{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:3.4vh;text-align:center;text-shadow:0 0 14px #000,0 0 4px #000;padding:20px}
-h1{font-weight:400;font-size:clamp(30px,6.4vh,76px);letter-spacing:.02em;line-height:1.1}
-.code{position:relative;display:flex;gap:clamp(8px,1.6vw,20px)}.code b{font-weight:400;width:.95em;font-size:clamp(38px,9.5vh,104px);line-height:1.25;border-bottom:2px solid #dbe6e455;min-height:1.25em}.code b:nth-child(4){margin-left:.35em}.code b.on{border-color:#dbe6e4}.code.bad b{border-color:#a34a42}
-.code input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:20px;border:0}
-p{min-height:1.4em;opacity:.8}button{background:none;border:0;color:inherit;font:inherit;text-shadow:inherit;opacity:.72;padding:10px 14px;cursor:pointer}button:hover,button:focus-visible{opacity:1;outline:0;text-decoration:underline;text-underline-offset:.35em;text-decoration-thickness:1px}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html{background:#050808;color:#eef6f1;font:400 clamp(16px,2.1vh,22px)/1.4 Optima,Candara,"Segoe UI",sans-serif}
+.bg,.sh{position:fixed;inset:0;pointer-events:none}
+.bg{background:url(join.jpg) center/cover;animation:drift 40s ease-in-out infinite alternate}
+@keyframes drift{from{transform:scale(1.02)}to{transform:scale(1.14) translateY(-2%)}}
+.sh{background:radial-gradient(ellipse at center,#040b0bd4,#03060696 72%),linear-gradient(transparent 65%,#030606be)}
+body{display:flex;min-height:100vh;min-height:100svh;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{position:relative;width:min(23em,100%);margin:auto;text-align:center;text-shadow:0 1px 5px #000}
+h1{font-weight:400;font-size:clamp(35px,min(7.7vh,12vw),78px);letter-spacing:.015em;line-height:1.1;margin-bottom:clamp(16px,4vh,44px)}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer;min-height:44px}
+button:focus-visible,.code:focus-within{outline:2px solid #ffc874;outline-offset:3px}
+#choices{display:grid;gap:8px}
+#choices button{display:flex;align-items:center;gap:.85em;border:1px solid #cae4dc4d;background:#0a1819db;border-radius:6px;text-align:left;padding:.63em .95em}
+#choices button::after{content:'';margin-left:auto;width:.4em;height:.4em;transform:rotate(45deg);border:solid currentColor;border-width:1px 1px 0 0}
+#choices svg{width:1.45em;height:1.45em;flex:none;stroke:currentColor;fill:none;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;color:#95c7b9}
+#choices strong{font-weight:550;font-size:1.06em}
+#choices small{display:block;color:#b9ccc6;font-size:.81em}
+#choices button:is(:hover,:focus-visible){background:#173830;border-color:#94cbb9}
+#choices #host{border-color:#e6b670aa}
+#host svg,#host strong{color:#ffcb80}
+#choices button:active{background:#255345}
+label{display:flex;align-items:center;gap:.8em;margin:1.25em 0 .58em;color:#d4e5e0;font-size:.92em}
+label::before,label::after{content:'';height:1px;background:#cae4dc4d;flex:1}
+.code{position:relative;display:flex;gap:.24em;justify-content:center;font:500 clamp(26px,min(4.4vh,8vw),42px)/1.4 ui-monospace,monospace;border-radius:4px}
+.code b{width:1.22em;min-height:max(44px,1.52em);background:#071112bf;border-bottom:2px solid #dbe6e46b;border-radius:3px;font-weight:400;display:grid;place-items:center}
+.code b:nth-child(4){margin-left:.22em}
+.code b.on{border-color:#ffc874;color:#ffcb80}
+.code.bad b{border-color:#ff8c76}
+.code input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:20px;border:0;cursor:text}
+#say{font-size:.84em;color:#c5d5d1;min-height:1.4em;margin:.75em 0}
+.code.bad+#say{color:#ffb8a8}
+#last{display:flex;justify-content:center;flex-wrap:wrap;gap:0 .8em}
+#last button{font-size:.85em;text-decoration:underline;text-underline-offset:.25em;text-decoration-color:#cfe6dd70}
+#last button:hover{color:#ffcb80}
+footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1.3em}
 @media(prefers-reduced-motion:reduce){.bg{animation:none}}
-</style></head><body><div class="bg"></div><div class="sh"></div>
-<main><h1>The Dungeon</h1><div class="code" id="code"><b></b><b></b><b></b><b></b><b></b><b></b><input id="in" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Game code, six digits" autofocus></div><p id="say" role="status">Type the game code</p><div><button id="new">Start a new game</button><div id="last"></div></div></main>
+@media(max-height:500px) and (min-width:680px){
+  main{width:min(50em,98%);display:grid;align-items:center;grid-template-columns:1fr 1fr;column-gap:2em}
+  h1,footer{grid-column:1/-1}
+  label{margin-top:0}
+}
+</style></head>
+<body><div class="bg"></div><div class="sh"></div>
+<main>
+<h1>The Dungeon</h1>
+<div id="choices" role="group" aria-label="Start a new game">
+  <button id="new">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3.5"/><path d="M5 21v-2a7 6 0 0 1 14 0v2"/></svg>
+    <span><strong>Play solo</strong><small>Start a new game on your own</small></span>
+  </button>
+  <button id="host">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="7" r="3.5"/><path d="M2 21v-2a6 6 0 0 1 12 0v2m1-17a3.5 3.5 0 0 1 0 7m2 2a6 6 0 0 1 5 6v2"/></svg>
+    <span><strong>Host multiplayer</strong><small>Share a code or QR with friends</small></span>
+  </button>
+  <button id="split">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 4v14M8 21h8"/></svg>
+    <span><strong>Split screen</strong><small>Up to four players with controllers</small></span>
+  </button>
+</div>
+<section aria-label="Join a game">
+  <label for="in">Join with a game code</label>
+  <div class="code" id="code">
+    <b aria-hidden="true"></b><b aria-hidden="true"></b><b aria-hidden="true"></b><b aria-hidden="true"></b><b aria-hidden="true"></b><b aria-hidden="true"></b>
+    <input id="in" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Game code, six digits" aria-describedby="say">
+  </div>
+  <p id="say" role="status">Enter all six digits to join automatically.</p>
+  <div id="last" aria-label="Recent games"></div>
+</section>
+<footer>Use the same code and name to keep your gear, gold and skills.<br>v0.2.0</footer>
+</main>
 <script>
-const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')], say = t => $('#say').textContent = t, here = location.pathname.replace(/\/?$/, '/'); let busy = false, pad = null, dial = Array(6).fill(0), at = 0;
-const mem = { get() { try { return JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(c => /^\d{6}$/.test(c)); } catch { return []; } }, add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} }, drop(c) { try { localStorage.setItem('dd.codes', JSON.stringify(mem.get().filter(x => x !== c))); } catch {} } };
-const show = c => c.slice(0, 3)+' '+c.slice(3);
-function draw() { const v = pad ? dial.join('') : inp.value; cells.forEach((e, i) => { e.textContent = v[i] || ''; e.className = i === (pad ? at : Math.min(v.length, 5)) ? 'on' : ''; }); }
-const enter = c => { mem.add(c); location.href = here+c+'/'; };
-async function go(c) { if (busy) return; busy = true; say('Looking for the game'); let s = 0; try { s = (await fetch(here+'find/'+c, { cache: 'no-store' })).status; } catch {} busy = false; if (s === 200) return enter(c); $('#code').classList.add('bad'); say(s === 404 ? 'No game has that code. Check the digits and try again.' : s === 429 ? 'Too many tries. Wait fifteen minutes, then try again.' : 'Could not reach the game. Check the connection and try again.'); if (s === 404) { mem.drop(c); last(); } inp.value = ''; draw(); }
-inp.oninput = () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 6); pad = null; $('#code').classList.remove('bad'); draw(); if (inp.value.length === 6) go(inp.value); };
-$('#new').onclick = async () => { if (busy) return; busy = true; say('Making a new game'); let r; try { r = await fetch(here+'new?make=1', { cache: 'no-store' }); } catch {} busy = false; if (r?.ok) return enter((await r.text()).trim()); say(r?.status === 429 ? 'You have made many games just now. Wait fifteen minutes, then try again.' : 'Could not make a new game. Try again in a minute.'); };
-function last() { $('#last').replaceChildren(...mem.get().slice(0, 2).map(c => { const b = document.createElement('button'); b.textContent = 'Back to '+show(c); b.onclick = () => go(c); return b; })); }
-// a controller on a TV or Switch: up and down turn a digit, left and right move, A / ✕ goes in
-let held = ''; setInterval(() => { const g = [...(navigator.getGamepads?.() || [])].find(Boolean); if (!g) return; const sw = /nintendo|pro controller|joy-con|057e/i.test(g.id || ''), b = i => g.buttons[i]?.pressed, k = (sw ? (b(1) || b(0)) : b(0)) ? 'x' : b(12) || g.axes[1] < -.6 ? 'u' : b(13) || g.axes[1] > .6 ? 'd' : b(14) || g.axes[0] < -.6 ? 'l' : b(15) || g.axes[0] > .6 ? 'r' : ''; if (k === held) return; held = k; if (!k) return; if (!pad) { pad = g; say(sw ? 'Up and down change a digit. A joins.' : 'Up and down change a digit. ✕ joins.'); draw(); return; } if (k === 'u') dial[at] = (dial[at]+1)%10; if (k === 'd') dial[at] = (dial[at]+9)%10; if (k === 'l') at = Math.max(0, at-1); if (k === 'r') at = Math.min(5, at+1); draw(); if (k === 'x') go(dial.join('')); }, 60);
-addEventListener('keydown', e => { if (e.target === document.body && /^\d$/.test(e.key)) inp.focus(); }); last(); draw(); addEventListener('pageshow', () => { busy = false; inp.value = ''; draw(); });
+const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')];
+const here = location.pathname.replace(/\/?$/, '/'), valid = c => typeof c === 'string' && /^\d{6}$/.test(c);
+const mem = {
+  get() { try { return JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(valid); } catch { return []; } },
+  add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} },
+  drop(c) { try { localStorage.setItem('dd.codes', JSON.stringify(mem.get().filter(x => x !== c))); } catch {} }
+};
+let busy = false, dial = null, at = 0, held = '';
+const hint = 'Enter all six digits to join automatically.';
+function say(t, error = false) {
+  $('#say').textContent = t;
+  $('#code').classList.toggle('bad', error);
+  inp.setAttribute('aria-invalid', String(error && !busy));
+}
+function draw() {
+  const v = dial ? dial.join('') : inp.value;
+  cells.forEach((e, i) => {
+    e.textContent = v[i] || '';
+    e.className = i === (dial ? at : Math.min(inp.selectionStart ?? v.length, 5)) ? 'on' : '';
+  });
+}
+function enter(c, mode) {
+  mem.add(c);
+  try {
+    sessionStorage.removeItem('dd.setup');
+    if (mode === 'host' || mode === 'split') sessionStorage.setItem('dd.setup', mode+':'+c);
+  } catch {}
+  location.href = here+c+'/';
+}
+async function openGame(c, mode) {
+  if (busy || (c != null && !valid(c))) return;
+  busy = inp.readOnly = true;
+  say(c ? 'Looking for the game…' : 'Making a new game…');
+  let status = 0;
+  try {
+    const r = await fetch(here+(c ? 'find/'+c : 'new?make=1'), { cache: 'no-store', redirect: 'error' });
+    status = r.status;
+    if (status === 200) {
+      const room = c || (await r.text()).trim();
+      if (valid(room)) return enter(room, mode);
+    }
+  } catch {}
+  busy = inp.readOnly = false;
+  if (c && status === 404) { mem.drop(c); last(); }
+  if (c) { inp.value = ''; draw(); }
+  say(status === 429 ? 'Too many tries. Wait fifteen minutes, then try again.'
+    : c && status === 404 ? 'No game has that code. Check the digits and try again.'
+    : 'Could not reach the game. Check your connection and try again.', true);
+}
+for (const b of $('#choices').children) b.onclick = () => openGame(null, b.id);
+function last() {
+  $('#last').replaceChildren(...mem.get().slice(0, 2).map(c => {
+    const b = document.createElement('button');
+    b.textContent = 'Continue '+c.slice(0,3)+' '+c.slice(3);
+    b.onclick = () => openGame(c);
+    return b;
+  }));
+}
+inp.oninput = () => {
+  dial = null;
+  inp.value = inp.value.replace(/\D/g, '').slice(0, 6);
+  say(hint); draw();
+  if (valid(inp.value)) openGame(inp.value);
+};
+inp.onpointerdown = () => { dial = null; say(hint); draw(); };
+inp.onkeyup = inp.onclick = draw;
+addEventListener('keydown', e => {
+  if (busy || e.target === inp || e.ctrlKey || e.metaKey || e.altKey || !/^\d$/.test(e.key)) return;
+  e.preventDefault(); inp.focus(); inp.value = e.key; inp.oninput();
+});
+// D-pad navigates every start option, recent room and code entry. A second
+// confirmation is needed to submit a dialled code, including leading zeroes.
+setInterval(() => {
+  const g = [...(navigator.getGamepads?.() || [])].find(Boolean);
+  if (!g) { held = ''; return; }
+  const sw = /nintendo|pro controller|joy-con|057e/i.test(g.id || ''), b = i => g.buttons[i]?.pressed;
+  const k = b(0) || sw && b(1) ? 'ok' : b(2) || b(8) || !sw && b(1) ? 'back'
+    : b(12) || g.axes[1] < -.6 ? 'up' : b(13) || g.axes[1] > .6 ? 'down'
+    : b(14) || g.axes[0] < -.6 ? 'left' : b(15) || g.axes[0] > .6 ? 'right' : '';
+  if (k === held) return;
+  held = k;
+  if (!k || busy) return;
+  const options = [...document.querySelectorAll('#choices button,#in,#last button')];
+  const i = options.indexOf(document.activeElement);
+  if (dial) {
+    if (k === 'ok') return openGame(dial.join(''));
+    if (k === 'back') { dial = null; inp.value = ''; say(hint); }
+    else if (k === 'left' || k === 'right') at = (at + (k === 'left' ? 5 : 1)) % 6;
+    else dial[at] = (dial[at] + (k === 'up' ? 1 : 9)) % 10;
+  } else if (i >= 0 && k === 'ok') {
+    if (options[i] !== inp) return options[i].click();
+    dial = Array.from(inp.value.padEnd(6, '0'), Number);
+    at = 0;
+    say('↑ ↓ change digit · ← → move · '+(sw ? 'A' : '✕')+' join · Select back');
+  } else {
+    const step = k === 'up' || k === 'left' ? -1 : 1;
+    options[i < 0 ? 0 : (i+step+options.length)%options.length].focus();
+    say('Choose an option with '+(sw ? 'A' : '✕')+'.');
+  }
+  draw();
+}, 60);
+addEventListener('pageshow', () => {
+  busy = inp.readOnly = false;
+  inp.value = ''; dial = null; say(hint); last(); draw();
+});
 </script></body></html>

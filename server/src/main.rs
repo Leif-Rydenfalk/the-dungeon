@@ -3,6 +3,7 @@
 mod bake;
 mod codes;
 mod gen;
+mod loot;
 mod reports;
 use axum::{extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Extension}, http::{header, HeaderValue, StatusCode}, response::{IntoResponse, Response}, routing::get, Router};
 use futures_util::{SinkExt, StreamExt};
@@ -27,7 +28,7 @@ struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
 struct Boss { id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
-struct Drop { id: u32, k: char, p: V3, from: V3, n: i64 }
+struct Drop { ready: f64, id: u32, k: char, p: V3, from: V3, n: i64 }
 struct Lift { id: String, x: [f32; 2], z: [f32; 2], y0: f32, y1: f32, y: f32, speed: f32, dir: f32, wait: f32 }
 
 /// what has changed behind people's backs. A place nobody is near turns into another one: six seconds after the last person has left.
@@ -43,6 +44,7 @@ impl Turns {
     fn back(v: &Value) -> HashMap<usize, u32> { v.as_array().into_iter().flatten().filter_map(|e| Some((e[0].as_u64()? as usize, e[1].as_u64()? as u32))).collect() }
 }
 struct Game {
+    loot: loot::Loot,
     lvl: Value, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
     players: Vec<Player>, mobs: Vec<Mob>, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
     taken: HashSet<usize>, veins: HashMap<usize, i64>, doors: HashSet<String>, lamps: [bool; 3], dark: [bool; 3], dark_cd: f32, hunt_cd: f32, zones: [f32; 2], voids: Vec<[f32; 5]>, leaf: HashMap<(i32, i32, i32), Vec<([f32; 6], String)>>, crumbs: HashMap<u32, std::collections::VecDeque<V3>>, crumb_t: f32, 
@@ -51,7 +53,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 14; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 15; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 /* nobody is hurt: for looking at rooms and taking pictures of them */
@@ -59,8 +61,12 @@ fn peace() -> bool { static P: std::sync::OnceLock<bool> = std::sync::OnceLock::
 fn coded() -> bool { static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *P.get_or_init(|| std::env::var_os("DUNGEON_ROOMS").is_some()) }
 impl Game {
     fn new(seed: u64) -> Self {
-        let t = std::time::Instant::now(); let lvl = Gen::build(seed); println!("dungeon {seed}: {} rooms per level, made in {:?}", lvl["counts"], t.elapsed()); let g = Grid::new(lvl.clone());
-        let turns_at = Turns::new(&lvl); let mut s = Game { lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, conns: HashMap::new(), lob: HashMap::new() };
+        let t = std::time::Instant::now(); let lvl = Gen::build(seed); println!("dungeon {seed}: {} rooms per level, made in {:?}", lvl["counts"], t.elapsed());
+        Self::from_level(seed, lvl)
+    }
+    fn from_level(seed: u64, lvl: Value) -> Self {
+        let g = Grid::new(lvl.clone());
+        let turns_at = Turns::new(&lvl); let mut s = Game { loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, conns: HashMap::new(), lob: HashMap::new() };
         s.populate(); s
     }
     fn populate(&mut self) {
@@ -102,7 +108,7 @@ impl Game {
         if self.won { self.lifts[0].y = self.lifts[0].y1; self.elev = -1.0; }
         self.mobs.clear(); for m in s["mobs"].as_array().into_iter().flatten() { let k = m[0].as_str().and_then(|x| x.chars().next()).unwrap_or('c'); self.mob(k, v3(&m[1]), false); }
         for (i, b) in self.bosses.iter_mut().enumerate() { b.dead = s["bosses"][i] == true; }
-        for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
+        for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { ready: 0.0, id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
         for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); q.fine[i] = p["fine"][i].as_i64().unwrap_or(0).clamp(0, 12); } q.abil = p["abil"].as_i64().unwrap_or(0) & 31; q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
     }
     /// the lights of a level go out, and they do not come back on
@@ -111,7 +117,16 @@ impl Game {
     fn open_chest(&mut self, i: usize, u: &Value) { let l = u["l"].as_i64().unwrap_or(1).clamp(1, 4); let p = v3(&u["p"]); let y = p[1]; let far = match l { 1 => (-y/(-self.zones[0]).max(1.0)).clamp(0.0, 1.0), 2 => ((self.zones[0]-y)/(self.zones[0]-self.zones[1]).max(1.0)).clamp(0.0, 1.0), _ => ((self.zones[1]-y)/150.0).clamp(0.0, 1.0) }; let from = [p[0]+u["n"][0].as_f64().unwrap_or(0.0) as f32*0.6, p[1]-0.4, p[2]+u["n"][1].as_f64().unwrap_or(0.0) as f32*0.6]; let night = self.dark[self.zone(y)]; let good = (l-1) as f32*3.2+far*3.0+if night { 1.5 } else { 0.0 };
         for _ in 0..4+2*l { let n = 3+(self.rng.f()*(2.0+good)) as i64; self.drop_at('g', from, n) } if self.rng.f() < 0.35+0.08*good { for _ in 0..1+l { self.drop_at('e', from, 1+(good*0.4) as i64) } }
         let what = self.rng.f(); if what < 0.42+0.03*good { let most = [1, 2, 3, 3][(l-1) as usize]; let g = match (self.rng.f()*(most as f32+0.999)) as i64 { 2 => 1, g => g }; let fine = ((good*0.75+self.rng.f()*2.4) as i64).clamp(0, 12); self.drop_at('u', from, g*100+fine) } else if what < 0.60 { self.drop_at('k', from, 5*l) } else if what < 0.8 { self.drop_at('a', from, 1); self.drop_at('h', from, 40) } else { self.drop_at('h', from, 60) }
-        let _ = i; self.save_dirty = true; }
+        // Supply caches deepen with the dungeon. Night chests also carry a
+        // guaranteed improvement to a weapon in hand, until it reaches +12.
+        self.drop_at('r', from, 10 + 5*l);
+        if night {
+            let player = &self.players[i];
+            let g = player.w.min(3);
+            let rank = (player.fine[g] + 1).max(good as i64).min(12);
+            self.drop_at('u', from, g as i64 * 100 + rank);
+        }
+        self.save_dirty = true; }
     fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], fine: [0; 4], lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
     fn spawn_at(&mut self, i: usize) { let s = &self.lvl["spawns"][(self.players[i].lvl-1) as usize]; let mut p = v3(&s["p"]); let yaw = s["yaw"].as_f64().unwrap() as f32; p[0] += self.rng.r(-1.5, 1.5); p[2] += self.rng.r(-1.0, 1.0); let q = &mut self.players[i]; q.p = p; q.v = [0.0; 3]; q.yaw = yaw; q.hp = q.maxhp; q.dead = 0.0; q.safe = 2.5; q.hold = self.t+1.0; let (c, m) = (q.conn, json!({"t":"tp","pid":q.pid,"p":jp(p),"yaw":yaw})); self.to(c, m); }
     fn pass_turn(&mut self, from: u32) { if !self.turns { return } let on: Vec<u32> = self.players.iter().filter(|p| p.on).map(|p| p.pid).collect(); if on.is_empty() { self.turn = 0; return } let i = on.iter().position(|p| *p == from).map(|i| (i+1)%on.len()).unwrap_or(0); self.turn = on[i]; self.dirty = true; if let Some(i) = self.pi(self.turn) { let n = self.players[i].name.clone(); self.say(&format!("{n}'s turn")); } }
@@ -122,7 +137,10 @@ impl Game {
         self.all(json!({"t":"hurt","pid":pid,"n":n}));
         if dead { self.save_dirty = true; self.say(&format!("{name} {by}")); self.all(json!({"t":"die","pid":pid})); self.pass_turn(pid); }
     }
-    fn drop_at(&mut self, k: char, from: V3, n: i64) { let id = self.id(); let a = self.rng.r(0.0, 6.28); let r = self.rng.r(0.4, 2.2); let mut p = [from[0]+a.cos()*r, from[1]+0.4, from[2]+a.sin()*r]; if self.at(p) || !self.los([from[0], from[1]+0.4, from[2]], p) { p = [from[0], from[1]+0.4, from[2]]; } let p = self.floor(p); self.drops.push(Drop { id, k, p, from, n }); if self.drops.len() > 500 { let old = self.drops.iter().position(|d| "gha".contains(d.k)).unwrap_or(0); self.drops.remove(old); } self.save_dirty = true; }
+    fn drop_at(&mut self, k: char, from: V3, n: i64) { let id = self.id(); let a = self.rng.r(0.0, 6.28); let r = self.rng.r(0.4, 2.2); let mut p = [from[0]+a.cos()*r, from[1]+0.4, from[2]+a.sin()*r]; if self.at(p) || !self.los([from[0], from[1]+0.4, from[2]], p) { p = [from[0], from[1]+0.4, from[2]]; } let mut p = self.floor(p);
+        // Keep a drop beside its source when the scatter landed over a shaft.
+        if from[1] - p[1] > 2.0 { p = self.floor([from[0], from[1]+0.4, from[2]]); }
+        self.drops.push(Drop { ready: self.t + 0.4, id, k, p, from, n }); if self.drops.len() > 500 { let old = self.drops.iter().position(|d| "gha".contains(d.k)).unwrap_or(0); self.drops.remove(old); } self.save_dirty = true; }
     fn hit_mob(&mut self, id: u32, n: f32, dir: V3, who: u32) {
         let Some(i) = self.mobs.iter().position(|m| m.id == id) else { return };
         let m = &mut self.mobs[i]; m.hp -= n; m.awake = true; m.push = add(m.push, dir, (n*0.12).min(5.0)/if m.k == 'b' { 4.0 } else { 1.0 });
@@ -140,28 +158,52 @@ impl Game {
         for (id, q, d) in ms { self.hit_mob(id, 110.0*(1.0-d/6.0), norm(sub(q, p)), owner) }
         let bs: Vec<i64> = self.bosses.iter().filter(|b| !b.dead && len(sub(add(b.p, [0.0,2.5,0.0], 1.0), p)) < 6.0).map(|b| b.id).collect(); for b in bs { self.hit_boss(b, 95.0) }
         for i in 0..self.players.len() { let q = &self.players[i]; let d = len(sub(add(q.p, [0.0,0.8,0.0], 1.0), p)); if d < 4.0 && (self.pvp || q.pid == owner) { let n = if q.pid == owner { 18.0 } else { 70.0*(1.0-d/5.0) }; self.hurt(i, n, "was blown up"); } }
-        for (i, l) in self.lvl["loot"].as_array().unwrap().clone().iter().enumerate() { if l["vein"] == 1 && len(sub(v3(&l["p"]), p)) < 4.0 { self.vein(i, 100) } }
+        self.blast_veins(p);
     }
     fn vein(&mut self, i: usize, dmg: i64) {
         if self.taken.contains(&i) { return } let l = self.lvl["loot"][i].clone(); if l["vein"] != 1 { return }
         let n = l["n"].as_i64().unwrap(); let hp = self.veins.entry(i).or_insert(60); let before = *hp; *hp -= dmg; let after = (*hp).max(0);
-        let pieces = 12i64; let give = (before*pieces+59)/60 - (after*pieces+59)/60; let mut p = v3(&l["p"]); p[1] += 0.7; let k = l["k"].as_str().unwrap().chars().next().unwrap();
-        for j in 0..give { let v = n*(j+1)/pieces.min(give.max(1)) - n*j/pieces.min(give.max(1)); let v = if give < pieces { ((n as f32/pieces as f32).ceil() as i64).max(1) } else { v }; if v > 0 { self.drop_at(k, p, v) } }
+        let mut p = v3(&l["p"]); p[1] += 0.7; let k = l["k"].as_str().unwrap().chars().next().unwrap();
+        for v in loot::fragments(n, before, after) { self.drop_at(k, p, v) }
         if after == 0 { self.taken.insert(i); self.dirty = true; } self.save_dirty = true; self.all(json!({"t":"chip","i":i,"hp":after,"p":jp(p)}));
     }
-    fn give(&mut self, i: usize, k: char, n: i64, silent: bool) -> bool {
+    fn give(&mut self, i: usize, k: char, n: i64) -> bool {
         let p = &mut self.players[i]; let what; let mut hand = -1;
+        let old_gold = p.gold;
         match k { 'g' => { p.gold += n; p.total += n; what = format!("+{n}"); } 'e' => { p.gold += n*10; p.total += n*10; what = format!("+{} emerald", n*10); }
-            'h' => { if p.hp >= p.maxhp { return false } p.hp = (p.hp+n as f32).min(p.maxhp); what = format!("+{n} health"); }
+            'h' | 'r' => {
+                let (stat, cap, label) = if k == 'r' { (&mut p.armor, 150.0, "armor") } else { (&mut p.hp, p.maxhp, "health") };
+                if *stat >= cap {
+                    let gold = (n / 4).max(1);
+                    p.gold += gold; p.total += gold;
+                    what = format!("{label} full, +{gold} gold");
+                } else {
+                    let before = *stat;
+                    *stat = (*stat + n as f32).min(cap);
+                    what = format!("+{} {label}", (*stat - before).ceil() as i64);
+                }
+            }
             'a' => { p.ammo[1] += 8; p.ammo[2] += 50; p.ammo[3] += 3; what = "+ammo".into(); }
-            'k' => { p.maxhp = (p.maxhp+n as f32).min(400.0); p.hp = (p.hp+n as f32*2.0).min(p.maxhp); what = format!("A STRONGER HEART +{n}"); }
+            'k' => {
+                let gain = (400.0 - p.maxhp).clamp(0.0, n as f32);
+                if gain > 0.0 {
+                    p.maxhp += gain;
+                    p.hp = (p.hp+n as f32*2.0).min(p.maxhp);
+                    what = format!("A STRONGER HEART +{gain}");
+                } else {
+                    p.hp = p.maxhp; p.gold += n; p.total += n;
+                    what = format!("heart full, +{n} gold");
+                }
+            }
             // a weapon better than the one you have, or it is melted down
             'u' => { let (g, f) = ((n/100).clamp(0, 3) as usize, n%100); if p.guns[g] && f <= p.fine[g] { let c = 15+f*12; p.gold += c; p.total += c; what = format!("+{c} (melted down)"); } else { if !p.guns[g] { p.w = g; hand = g as i64; p.ammo[g] += [0, 16, 100, 8][g]; } p.guns[g] = true; p.fine[g] = f; what = format!("{} {}{}", ["WORN", "SOUND", "FINE", "CURSED", "GILDED", "UNHOLY"][(f/2).clamp(0, 5) as usize], ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g], if f > 0 { format!(" +{f}") } else { String::new() }); } }
-            'w' => { let g = n as usize; if g > 3 { return false } p.guns[g] = true; p.w = g; p.ammo[g] += [0, 16, 100, 8][g]; what = ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g].into(); }
+            'w' => { let g = n as usize; if g > 3 { return false }
+                if p.guns[g] { return self.give(i, 'u', n*100); }
+                p.guns[g] = true; p.w = g; p.ammo[g] += [0, 16, 100, 8][g]; what = ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g].into(); }
             // what you can do from now on: 0 jump again in the air, 1 climb a bare wall, 2 throw fire, 3 fly on your back, 4 an axe
             'j' => { let b = n.clamp(0, 4); if p.abil >> b & 1 == 1 { p.gold += 30; p.total += 30; what = "+30".into(); } else { p.abil |= 1 << b; if b == 4 { hand = 4; } what = ["YOU CAN JUMP AGAIN IN THE AIR", "HOLD JUMP AGAINST A WALL TO CLIMB", "G THROWS FIRE", "HOLD JUMP IN THE AIR TO FLY", "A FIRE AXE"][b as usize].into(); } }
             _ => return false }
-        let _ = silent; let m = json!({"t":"got","pid":p.pid,"k":k.to_string(),"m":what,"w":if k == 'w' { n } else { hand }}); self.all(m); self.save_dirty = true; true
+        let conn = p.conn; let m = json!({"t":"got","gold":p.gold-old_gold,"pid":p.pid,"k":k.to_string(),"m":what,"w":if k == 'w' { n } else { hand }}); self.to(conn, m); self.save_dirty = true; true
     }
 
     fn tick(&mut self, dt: f32) {
@@ -175,10 +217,8 @@ impl Game {
             let p = self.players[i].p;
             for s in self.lvl["spawns"].as_array().unwrap().clone() { let l = s["lvl"].as_i64().unwrap(); if l == self.players[i].lvl+1 && range(&s["box"], p, 0.0) {
                 self.players[i].lvl = l; self.save_dirty = true; self.dirty = true; let (n, pid) = (self.players[i].name.clone(), self.players[i].pid); self.say(&format!("{n} made it to Level {}", ["","I","II","III","IV"][l as usize])); self.all(json!({"t":"lvl","pid":pid,"lvl":l}));
-                if l == 2 && !self.players[i].guns[0] { self.give(i, 'w', 0, false); } let q = &mut self.players[i]; q.hp = q.maxhp; self.pass_turn(pid); } }
-            let c = [p[0], p[1]+0.6, p[2]];
-            for (j, l) in self.lvl["loot"].as_array().unwrap().clone().iter().enumerate() { if self.taken.contains(&j) { continue } let q = v3(&l["p"]); let pile = l["vein"] == 1; if (q[1]-p[1]).abs() < 1.8 && len(sub([q[0], c[1], q[2]], c)) < if pile { 1.6 } else { 1.3 } { if pile { self.vein(j, 100); continue } let k = l["k"].as_str().unwrap().chars().next().unwrap(); if self.give(i, k, l["n"].as_i64().unwrap(), false) { self.taken.insert(j); self.dirty = true; } } }
-            let mut j = 0; while j < self.drops.len() { let d = &self.drops[j]; if (d.p[1]-p[1]).abs() < 1.8 && len(sub([d.p[0], c[1], d.p[2]], c)) < 1.7 { let (k, n) = (d.k, d.n); if self.give(i, k, n, true) { self.drops.swap_remove(j); continue } } j += 1; }
+                if l == 2 && !self.players[i].guns[0] { self.give(i, 'w', 0); } let q = &mut self.players[i]; q.hp = q.maxhp; self.pass_turn(pid); } }
+            self.collect(i);
         }
         let live: Vec<(usize, V3, u32)> = self.players.iter().enumerate().filter(|(_, p)| p.on && p.dead <= 0.0 && p.safe <= 0.0 && (!self.turns || p.pid == self.turn)).map(|(i, p)| (i, p.p, p.pid)).collect();
         self.tick_mobs(dt, &live); self.tick_bosses(dt, &live); self.tick_shots(dt, &live);
@@ -311,8 +351,8 @@ impl Game {
                     "m" => if self.mobs.iter().any(|q| q.id == id as u32 && len(sub(q.p, o)) < 4.2) { self.hit_mob(id as u32, n, d, pid); if let Some(q) = self.mobs.iter_mut().find(|q| q.id == id as u32) { q.push = add(q.push, d, 5.0); q.cd = q.cd.max(0.45); } },
                     "b" => if self.bosses.iter().any(|q| q.id == id as i64 && len(sub(q.p, o)) < 6.5) { self.hit_boss(id as i64, n) }, _ => {} } } }
             "cast" if !dead => { if self.players[i].abil >> 2 & 1 == 0 || self.t < self.players[i].cast { return } self.players[i].cast = self.t+2.2; self.players[i].safe = 0.0; let d = norm(v3(&m["d"])); let o = self.players[i].p; self.shoot('r', add([o[0], o[1]+1.45, o[2]], d, 0.6), d, 22.0, pid, 0.0); }
-            "buy" if !dead => { let near = self.lvl["uses"].as_array().unwrap().iter().any(|u| u["kind"] == "shop" && len(sub(v3(&u["p"]), self.players[i].p)) < 6.0); if !near { return } let it = m["item"].as_u64().unwrap_or(99) as usize; let Some(&cost) = [60i64, 160, 320, 25, 15, 40, 90].get(it) else { return }; let p = &mut self.players[i]; if p.gold < cost || (it == 0 && p.guns[1] || it == 1 && p.guns[3] || it == 2) || (it == 4 && p.hp >= p.maxhp || it == 6 && p.maxhp >= 400.0) { self.to(conn, json!({"t":"no","pid":pid})); return } p.gold -= cost;
-                match it { 0..=2 => { self.give(i, 'w', if it == 1 { 3 } else { it as i64+1 }, false); } 3 => { self.give(i, 'a', 1, false); } 4 => p.hp = p.maxhp, 5 => p.armor = (p.armor+50.0).min(150.0), _ => { p.maxhp = (p.maxhp+25.0).min(p.maxhp.max(400.0)); p.hp = p.maxhp } } self.save_dirty = true; self.to(conn, json!({"t":"bought","pid":pid})); }
+            "buy" if !dead => { let near = self.lvl["uses"].as_array().unwrap().iter().any(|u| u["kind"] == "shop" && len(sub(v3(&u["p"]), self.players[i].p)) < 6.0); if !near { return } let it = m["item"].as_u64().unwrap_or(99) as usize; let Some(&cost) = [60i64, 160, 320, 25, 15, 40, 90].get(it) else { return }; let p = &mut self.players[i]; if p.gold < cost || (it == 0 && p.guns[1] || it == 1 && p.guns[3] || it == 2) || (it == 4 && p.hp >= p.maxhp || it == 5 && p.armor >= 150.0 || it == 6 && p.maxhp >= 400.0) { self.to(conn, json!({"t":"no","pid":pid})); return } p.gold -= cost;
+                match it { 0..=2 => { self.give(i, 'w', if it == 1 { 3 } else { it as i64+1 }); } 3 => { self.give(i, 'a', 1); } 4 => p.hp = p.maxhp, 5 => p.armor = (p.armor+50.0).min(150.0), _ => { p.maxhp = (p.maxhp+25.0).min(p.maxhp.max(400.0)); p.hp = p.maxhp } } self.save_dirty = true; self.to(conn, json!({"t":"bought","pid":pid})); }
             "use" if !dead => { let id = s("id", 12); let Some(u) = self.lvl["uses"].as_array().unwrap().iter().find(|u| u["id"] == id.as_str()).cloned() else { return }; let me = self.players[i].p; let n = self.players[i].name.clone();
                 if u["kind"] != "lift" && len(sub(v3(&u["p"]), me)) > 5.0 { return }
                 match u["kind"].as_str().unwrap() {
@@ -321,7 +361,7 @@ impl Game {
                     "door" => { if self.doors.contains(&id) { let d = self.lvl["doors"].as_array().into_iter().flatten().find(|d| d["id"] == id.as_str()).cloned(); let inside = |p: V3| d.as_ref().is_some_and(|d| { let r = |k: &str, i: usize| d[k][i].as_f64().unwrap_or(0.0) as f32; p[0] > r("x", 0)-0.4 && p[0] < r("x", 1)+0.4 && p[2] > r("z", 0)-0.4 && p[2] < r("z", 1)+0.4 && p[1]+1.7 > r("y", 0) && p[1] < r("y", 1) }); if self.players.iter().any(|q| q.on && inside(q.p)) { return } self.doors.remove(&id); } else { self.doors.insert(id); } self.all(json!({"t":"creak","p":u["p"]})); self.dirty = true; self.save_dirty = true; }
                     "chest" => if self.doors.insert(id.clone()) { self.all(json!({"t":"chest","id":id,"p":u["p"]})); self.open_chest(i, &u); self.dirty = true; },
                     "idol" => if self.doors.insert(id) { let l = u["l"].as_u64().unwrap_or(1).clamp(1, 3) as usize; let p = v3(&u["p"]); for _ in 0..8 { self.drop_at('g', p, 10*l as i64) } for _ in 0..4 { self.drop_at('e', p, 2*l as i64) } self.dusk(l-1, p, &n, "took what was on the stand, and it had been holding something down"); },
-                    "heart" => if self.doors.insert(id) { let p = v3(&u["p"]); self.give(i, 'k', 50, false); for _ in 0..12 { self.drop_at('e', p, 6) } self.dusk(2, p, &n, "took the heart of the place"); for l in 0..2 { self.dusk(l, p, "Far above", "a door fell shut") } },
+                    "heart" => if self.doors.insert(id) { let p = v3(&u["p"]); self.give(i, 'k', 50); for _ in 0..12 { self.drop_at('e', p, 6) } self.dusk(2, p, &n, "took the heart of the place"); for l in 0..2 { self.dusk(l, p, "Far above", "a door fell shut") } },
                     "lift" => if let Some(l) = self.lifts.iter_mut().find(|l| l.id == id) { if l.dir == 0.0 { l.dir = if l.y == l.y0 { 1.0 } else { -1.0 }; let p = json!([(l.x[0]+l.x[1])/2.0, l.y, (l.z[0]+l.z[1])/2.0]); self.all(json!({"t":"clunk","p":p})); } },
                     "elev" => if self.elev == 0.0 && !self.won { self.elev = 15.0; self.dirty = true; self.say(&format!("{n} called the elevator. It leaves in 15 seconds, and it only goes once!")); },
                     _ => {} } }
@@ -354,13 +394,13 @@ fn beat(g: &App) { let mut g = hold(g); g.tick(0.05); if !g.conns.is_empty() { l
 
 type App = Arc<Mutex<Game>>;
 /// finished blocks of the current dungeon. Whatever a player is waiting for is built first, the rest in the background.
-struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, disk: Option<std::fs::File>, end: Mutex<u64>, stop: std::sync::atomic::AtomicBool }
+struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, list_set: HashSet<(i32, i32, i32)>, hot: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, disk: Option<std::fs::File>, end: Mutex<u64>, stop: std::sync::atomic::AtomicBool }
 impl Shop {
     fn open(w: &Value, dir: &std::path::Path) -> Arc<Shop> { let file = dir.join(format!("rooms-{}.v{GEN}", w["seed"].as_str().unwrap_or(""))); let t = std::time::Instant::now(); let world = bake::World::new(w); let list = bake::blocks(&world); let (kept, ks, end) = Shop::index(&file, list.len()).unwrap_or_default(); let full = kept.len() == list.len(); let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2); let step = list.len()/n+1; let sides = if !ks.is_empty() { ks } else { std::thread::scope(|s| { let hs: Vec<_> = list.chunks(step).map(|c| { let w = &world; s.spawn(move || { let mut e = bake::Eye::new(w); c.iter().map(|b| e.sides(b.0, b.1, b.2)).collect::<Vec<_>>() }) }).collect(); hs.into_iter().flat_map(|h| h.join().unwrap()).collect() }) }; println!("{} blocks mapped in {:?}", list.len(), t.elapsed()); 
         /* every room goes to disk as soon as it is lit, so a dungeon never has to fit in memory and a restart goes on where it was. Without a file it all stays in memory */
         let (disk, end) = if std::env::var_os("DUNGEON_NO_CACHE").is_some() { (None, 0) } else { match Shop::shelf(&file, &sides, end) { Ok((f, e)) => (Some(f), e), Err(e) => { eprintln!("the lit rooms stay in memory: {e}"); (None, 0) } } };
         if !coded() { if let Ok(d) = std::fs::read_dir(dir) { for e in d.flatten() { let n = e.file_name().to_string_lossy().to_string(); if n.starts_with("rooms-") && n.contains(".v") && e.path().file_name() != file.file_name() { let _ = std::fs::remove_file(e.path()); } } } }
-        let s = Arc::new(Shop { seed: w["seed"].as_str().unwrap_or("").into(), world, list, sides, at: Mutex::new(if disk.is_some() { kept } else { HashMap::new() }), done: Default::default(), busy: Default::default(), disk, end: Mutex::new(end), file, stop: Default::default() });
+        let s = Arc::new(Shop { seed: w["seed"].as_str().unwrap_or("").into(), world, list_set: list.iter().copied().collect(), list, hot: Default::default(), sides, at: Mutex::new(if disk.is_some() { kept } else { HashMap::new() }), done: Default::default(), busy: Default::default(), disk, end: Mutex::new(end), file, stop: Default::default() });
         if full { println!("every room was already lit"); return s }
         // near the start of each level first, one quiet thread less than the machine has
         let mut order: Vec<_> = s.list.clone(); let sp: Vec<V3> = w["spawns"].as_array().unwrap().iter().map(|p| v3(&p["p"])).collect(); order.sort_by_key(|b| sp.iter().enumerate().map(|(i, p)| (len(sub([b.0 as f32*12.0+6.0, b.1 as f32*12.0+4.0, b.2 as f32*12.0+6.0], *p)) as i32)+i as i32*25).min().unwrap()); let q = Arc::new(Mutex::new(order.into_iter())); let total = s.list.len(); for k in 0..(n/2).max(1) { let (s, q) = (s.clone(), q.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let mut e = bake::Eye::new(&s.world); loop { if s.stop.load(std::sync::atomic::Ordering::Relaxed) { return } let Some(b) = q.lock().unwrap_or_else(|e| e.into_inner()).next() else { println!("all rooms lit in {:?}", t.elapsed()); return }; let w = std::time::Instant::now(); s.make(&mut e, b); if k == 0 { let d = s.at.lock().unwrap_or_else(|e| e.into_inner()).len()+s.done.lock().unwrap_or_else(|e| e.into_inner()).len(); if d%200 < 2 { println!("{d} of {total} rooms lit") } } std::thread::sleep(w.elapsed()/4); } }); } s }
@@ -369,7 +409,21 @@ impl Shop {
     /// the file the rooms are written to, open at its end. What a crash left half written is cut off
     fn shelf(file: &std::path::Path, sides: &[u8], end: u64) -> std::io::Result<(std::fs::File, u64)> { use std::os::unix::fs::FileExt; let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)?; f.set_len(end)?; if end > 0 { return Ok((f, end)) } let mut h = (sides.len() as i32).to_le_bytes().to_vec(); h.extend(sides); f.write_all_at(&h, 0)?; Ok((f, h.len() as u64)) }
     fn store(&self, b: (i32, i32, i32), v: &Arc<Vec<u8>>) { use std::os::unix::fs::FileExt; let z = { let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(v.len()/2), flate2::Compression::fast()); match std::io::Write::write_all(&mut e, v).and_then(|_| e.finish()) { Ok(z) => z, Err(_) => vec![] } }; let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner()); if let (Some(f), false) = (&self.disk, z.is_empty()) { let mut o = Vec::with_capacity(16+z.len()); for i in [b.0, b.1, b.2, z.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(&z); if f.write_all_at(&o, *end).is_ok() { self.at.lock().unwrap_or_else(|e| e.into_inner()).insert(b, (*end+16, z.len())); *end += o.len() as u64; return } } drop(end); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); }
-    fn have(&self, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> { if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) } let (o, l) = *self.at.lock().unwrap_or_else(|e| e.into_inner()).get(b)?; use std::os::unix::fs::FileExt; let mut v = vec![0; l]; self.disk.as_ref()?.read_exact_at(&mut v, o).ok()?; /* a room that was only half written fails its checksum, and is lit again */ let mut r = vec![]; std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&v[..]), &mut r).ok()?; Some(Arc::new(r)) }
+    fn have(&self, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> {
+        if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) }
+        if let Some(v) = self.hot.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) }
+        let (o, l) = *self.at.lock().unwrap_or_else(|e| e.into_inner()).get(b)?;
+        use std::os::unix::fs::FileExt;
+        let mut v = vec![0; l]; self.disk.as_ref()?.read_exact_at(&mut v, o).ok()?;
+        /* a room that was only half written fails its checksum, and is lit again */
+        let mut r = vec![]; std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&v[..]), &mut r).ok()?;
+        let r = Arc::new(r);
+        // Only disk-backed copies are evictable; done also holds rooms whose disk write failed.
+        let mut hot = self.hot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = hot.get(b) { return Some(v.clone()) }
+        if hot.len() >= 192 { if let Some(old) = hot.keys().next().copied() { hot.remove(&old); } }
+        hot.insert(*b, r.clone()); Some(r)
+    }
     fn ready(&self) -> bool { self.at.lock().unwrap_or_else(|e| e.into_inner()).len()+self.done.lock().unwrap_or_else(|e| e.into_inner()).len() >= self.list.len() }
     fn make(&self, e: &mut bake::Eye, b: (i32, i32, i32)) -> Arc<Vec<u8>> {
         // whoever takes a room gives it back, also when the lighting of it fails, so that nobody waits for it for ever
@@ -391,16 +445,27 @@ impl Shops {
 /// the world a request is about, and the address its join code shows
 #[derive(Clone)] pub struct Here { g: App, shops: Arc<Shops>, link: String, dead: Arc<std::sync::atomic::AtomicBool> }
 async fn ws(up: WebSocketUpgrade, Extension(h): Extension<Here>) -> Response { up.max_message_size(16*1024).on_upgrade(move |s| conn(s, h)) }
-fn bytes(v: Vec<u8>) -> Response { ([(header::CONTENT_TYPE, "application/octet-stream")], v).into_response() }
+fn bytes(v: Vec<u8>) -> Response { ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "private, no-store")], v).into_response() }
+async fn static_cache(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = req.uri().path();
+    let library = !path.trim_start_matches('/').contains('/') && (path.starts_with("/three.") || path.starts_with("/creatures."));
+    let asset = (path.starts_with("/mat/") || path.starts_with("/arms/")) && !path.ends_with(".js");
+    let cache = (library || asset || path == "/join.jpg") && !path.ends_with(".html") && !path.ends_with(".json");
+    let mut res = next.run(req).await;
+    if cache && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED) {
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    }
+    res
+}
 /// everything one world serves; which world is in the request (Here)
 fn pages(root: PathBuf) -> Router {
     Router::new().route("/ws", get(ws)).route("/map.bin", get(|Extension(h): Extension<Here>| async move { let s = h.shops.get(&h.g); let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } bytes(o) }))
-        .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
-        .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
+        .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list_set.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
+        .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list_set.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
         .route("/world.json", get(|Extension(h): Extension<Here>| async move { let w = hold(&h.g).lvl.to_string(); ([(header::CONTENT_TYPE, "application/json")], w) })).route("/url", get(|Extension(h): Extension<Here>| async move { h.link }))
         .route("/qr.svg", get(|Extension(h): Extension<Here>| async move { let s = qrcode::QrCode::new(h.link.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s) }))
         .route("/report", axum::routing::post(|Extension(h): Extension<Here>, b: axum::body::Bytes| async move { let g = h.g.clone(); let dir = h.shops.dir.join("reports"); match tokio::task::spawn_blocking(move || reports::store(&dir, &b, &g)).await.unwrap_or(Err(500)) { Ok(id) => (StatusCode::OK, id), Err(c) => (StatusCode::from_u16(c).unwrap(), String::new()) } }).layer(axum::extract::DefaultBodyLimit::max(reports::MOST)))
-        .fallback_service(tower_http::services::ServeDir::new(root)).layer(tower_http::compression::CompressionLayer::new()).layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
+        .fallback_service(Router::new().fallback_service(tower_http::services::ServeDir::new(root)).layer(axum::middleware::from_fn(static_cache))).layer(tower_http::compression::CompressionLayer::new()).layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
 }
 async fn conn(s: WebSocket, h: Here) {
     let g = h.g.clone();

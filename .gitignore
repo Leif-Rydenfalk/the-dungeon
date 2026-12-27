@@ -9,3 +9,4 @@ rooms-*
 !public/rooms-worker.js
 sound/
 dist/
+public/complex/designs/

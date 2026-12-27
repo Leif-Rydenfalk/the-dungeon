@@ -180,13 +180,15 @@ name = "dream-dungeon"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
  "qrcode",
  "serde_json",
  "tokio",
  "tower",
  "tower-http",
- "vitruvian",
+ "vitruvian 0.1.0 (git+https://github.com/Leif-Rydenfalk/vitruvian?rev=4c7f73afc6fb9a96e7b1b828baab446fa1379ba5)",
+ "vitruvian 0.1.0 (git+https://github.com/Leif-Rydenfalk/vitruvian?rev=8424e6bbd6c921faa7b98224ab934fa7e290011d)",
 ]
 
 [[package]]
@@ -850,7 +852,12 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vitruvian"
 version = "0.1.0"
-source = "git+https://github.com/Leif-Rydenfalk/vitruvian?branch=insides#7baf3e8b15a16e1e54f175060049dffdda8eeb88"
+source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=4c7f73afc6fb9a96e7b1b828baab446fa1379ba5#4c7f73afc6fb9a96e7b1b828baab446fa1379ba5"
+
+[[package]]
+name = "vitruvian"
+version = "0.1.0"
+source = "git+https://github.com/Leif-Rydenfalk/vitruvian?rev=8424e6bbd6c921faa7b98224ab934fa7e290011d#8424e6bbd6c921faa7b98224ab934fa7e290011d"
 
 [[package]]
 name = "wasi"

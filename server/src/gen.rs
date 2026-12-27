@@ -2,7 +2,7 @@
 //! Every layout holds the two rooms from the dream: the great slide hall and the arena with the stairs.
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-mod places; mod deep; mod programme;
+mod places; mod deep; mod programme; mod wings;
 use places::{CLOUD, SKY, STONE, WORKS};
 
 pub struct Rng(pub u64);
@@ -279,11 +279,11 @@ impl Gen {
         let topy = 146.0; self.o_rooms.push(json!({"b":[cx-3.0,cx+3.0,y,topy+30.0,cz-3.0,cz+3.0],"rt":0.0,"m":[STEEL,WHITE,WHITE],"l":4,"th":"shaft"})); self.lifts.push(json!({"id":"elev","x":[cx-3.0,cx+3.0],"z":[cz-3.0,cz+3.0],"y0":y,"y1":topy,"speed":22})); self.uses.push(json!({"id":"elev","kind":"elev","p":[cx,y+1.2,cz+2.6]})); let mut yy = y+6.0; while yy < topy { self.points.push(json!([cx,yy,cz,13.0,0.9,1])); yy += 17.0; } self.points.push(json!([cx+7.0,y+6.0,cz+7.0,16.0,1.6,0])); self.points.push(json!([cx-7.0,y+6.0,cz-7.0,16.0,1.6,0])); self.spawn(4, q); let sp = self.spawns.len()-1; self.spawns[sp]["p"] = json!([x.0+4.0,y+0.02,z.1-4.0]);
         // the last way down, once the elevator has its place
         { let a = self.next_of(b3, 3, "dark")?; let (_, end) = self.descend(3, a, &[("dark", 3, 2), ("castle", 3, 0)]); let mut heart = None; for nf in [3, 2] { if heart.is_none() { heart = self.deep(end, 3, "dark", nf, true) } } let w = heart?; let n = self.wells.len()-1; self.wells[n].kind = 99; self.rooms[w].special = true; } if !self.ways(3, b3) { return None }
-        self.windows(); for i in 0..self.rooms.len() { self.furnish(i) } for i in 0..self.rooms.len() { self.hole(i) }
+        let wings = self.add_wings(); self.windows(); for i in 0..self.rooms.len() { self.furnish(i) } for i in 0..self.rooms.len() { self.hole(i) }
         let lamps = self.lifts.iter().find_map(|l| l.get("lamps").cloned())?; self.lifts.retain(|l| l.get("lamps").is_none());
         let counts: Vec<usize> = (1..5).map(|l| self.rooms.iter().filter(|r| r.l == l).count()).collect();
-        self.lights(); self.finds();
-        Some(json!({"rooms":self.o_rooms,"solids":self.solids,"decor":self.decor,"mass":self.mass,"cuts":self.cuts,"water":self.water,"slides":self.slides,"panels":self.panels,"points":self.points,"loot":self.loot,"monsters":self.mobs,"doors":self.doors,"uses":self.uses,"spawns":self.spawns,"bosses":self.bosses,"darkSpawns":self.dark,"lifts":self.lifts,"holes":self.holes,"props":self.props,"voids":self.voids,"soft":self.soft,"climb":self.climb,"panes":self.panes,"zones":[zone1,zone2],"lamps":{"start":[1,0,1],"lampA":[0,1],"lampB":[1,2],"lampC":[0,1,2],"at":lamps},"sea":140.0,"counts":counts}))
+        self.finds(); let first_cache = self.loot.len(); self.lights(&wings);
+        Some(json!({"wingRooms":wings.len(),"wingCaches":self.loot.len()-first_cache,"rooms":self.o_rooms,"solids":self.solids,"decor":self.decor,"mass":self.mass,"cuts":self.cuts,"water":self.water,"slides":self.slides,"panels":self.panels,"points":self.points,"loot":self.loot,"monsters":self.mobs,"doors":self.doors,"uses":self.uses,"spawns":self.spawns,"bosses":self.bosses,"darkSpawns":self.dark,"lifts":self.lifts,"holes":self.holes,"props":self.props,"voids":self.voids,"soft":self.soft,"climb":self.climb,"panes":self.panes,"zones":[zone1,zone2],"lamps":{"start":[1,0,1],"lampA":[0,1],"lampB":[1,2],"lampC":[0,1,2],"at":lamps},"sea":140.0,"counts":counts}))
     }
 }
 

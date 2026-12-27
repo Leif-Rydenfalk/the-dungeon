@@ -21,7 +21,8 @@ jobs:
             ~/.cargo/registry
             server/target
           key: linux-${{ hashFiles('server/Cargo.toml') }}
-      - run: cd server && cargo update -p vitruvian && cargo test --release
+      - run: node tools/loot.mjs
+      - run: cd server && cargo test --release --locked
       # for the system libraries of 2020 and later: the machine that serves the game is older than the one that builds it
       - run: pip install -q ziglang cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin && cd server && cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 && cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31
       # and started there the way the public one is, on an older system, before anything else is tried

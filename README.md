@@ -15,13 +15,19 @@ A game from a dream: one enormous building that only goes down. Every room could
 
 Open source under the [AGPL-3.0](LICENSE). Rust server, three.js page, no accounts, no trackers, no build step for the page.
 
+## Side wings and treasure
+
+Vitruvian draws side wings off the first three levels. A school corridor can lead to a laboratory, or a platform to a baggage hall. Explore the ends of the wings for armor, weapon upgrades and permanent health boosts. Walk close to collect loot. A closed door blocks collection. A pickup message appears for the player who collected it.
+
+This generator uses save format 15. When an older world opens, its layout and world progress reset. Players keep their inventory. Back up the saves before upgrading.
+
 ## Play with your family
 
 1. One person opens the address above and starts a game. The page shows six digits.
 2. Everybody else opens the same address on a phone, computer or TV and types the digits.
 3. Write a name, press start, choose a level, go in.
 
-Up to four controllers share one screen; PS5 controllers connect by cable or Bluetooth.
+Up to four controllers share one screen; PS5, Xbox, and Nintendo Switch controllers (Pro Controller, paired Joy-Cons, or single sideways Joy-Cons) connect by cable or Bluetooth. Controller support depends on what the browser exposes through its Gamepad API.
 
 | | Trackpad and keys | PS5 controller | Phone |
 |---|---|---|---|

@@ -10,9 +10,13 @@ bin() { [ -f "$1/dream-dungeon.$(uname -m)" ] && echo "$1/dream-dungeon.$(uname 
 test -x "$(bin "$new")" && test -s "$new/public/index.html" && test -d "$app"
 # the lit rooms of three dungeons are about 1 GB, less than the game before kept; 8 leaves the machine room for everybody else
 free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 8 ] || { echo "only $free GB free, 8 needed"; exit 1; }
-mkdir -p "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
+umask 077
+mkdir -p "$(dirname "$old")"; mkdir "$old"; mkdir "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
 # the saved games, without the lit rooms: those are worked out again
-(cd "$app" && for f in save*.json games/*.json; do [ -f "$f" ] && cp -a "$f" "$old/games/"; done) || true
+(cd "$app" && for f in save*.json games/*.json; do
+  [ -f "$f" ] || continue
+  cp -a "$f" "$old/games/" && cmp "$f" "$old/games/${f##*/}" || exit 1
+done)
 # the page and the server change together or not at all
 put() {
   rm -rf "$app/.public" "$app/.public.old" && cp -a "$1/public" "$app/.public" && cp "$(bin "$1")" "$app/.new" && chmod 755 "$app/.new" &&
@@ -33,5 +37,4 @@ systemctl --user restart dream-dungeon || back "it does not start"
 up || { why=$(journalctl --user -u dream-dungeon -n 3 --no-pager -o cat 2>/dev/null | cut -c1-200 | tr '\n' ' '); back "the new one does not answer on $(uname -m) ($why)"; }
 trap - EXIT
 echo "serving $(basename "$new"); the one before is in $old"
-# five of the old ones are enough
-ls -1dt "$HOME"/apps/dream-dungeon-backups/20* 2>/dev/null | tail -n +6 | while read -r d; do rm -rf "$d"; done
+# Retain rollback snapshots until the owner verifies a separate backup.

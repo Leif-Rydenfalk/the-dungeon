@@ -73,11 +73,15 @@ impl Gen {
             let metal = if programme_warm(ra.th) { Stuff::Wood } else { Stuff::Steel }; let l = form::window(w as f64*2.0, (top-sill) as f64, 0.24, metal, &mut math::Rng::new(self.r.0)); let _ = self.r.f(); for p in l { let q = |i: usize| p.b[i] as f32; let (x, z) = put((e-0.12+q(4), e-0.12+q(5)), (mid-w+q(0), mid-w+q(1))); self.dx(x, (y+sill+q(2), y+sill+q(3)), z, mat(p.stuff)) } } } }
 
     /// every light hangs from something, stands on something or is held by a wall. What nothing can hold shines without a lamp to see
-    pub(super) fn lights(&mut self) { let g = Grid::new(json!({"rooms":self.o_rooms,"cuts":self.cuts,"solids":self.solids,"slides":self.slides,"mass":self.mass})); let full = |p: [f32; 3]| g.solid((p[0]*2.0).floor() as i32, (p[1]*2.0).floor() as i32, (p[2]*2.0).floor() as i32); let mut out = vec![];
+    pub(super) fn lights(&mut self, wings: &[usize]) { let g = Grid::new(json!({"rooms":self.o_rooms,"cuts":self.cuts,"solids":self.solids,"slides":self.slides,"mass":self.mass})); let full = |p: [f32; 3]| g.solid((p[0]*2.0).floor() as i32, (p[1]*2.0).floor() as i32, (p[2]*2.0).floor() as i32); let mut out = vec![];
         for l in &self.points { if l.get(6).is_some() || l[5] == 2 { continue } let p = [l[0].as_f64().unwrap() as f32, l[1].as_f64().unwrap() as f32, l[2].as_f64().unwrap() as f32]; if full(p) { continue } let go = |d: [f32; 3], max: f32| { let mut t = 0.0; while t < max { if full([p[0]+d[0]*t, p[1]+d[1]*t, p[2]+d[2]*t]) { return Some(t as f64) } t += 0.1 } None };
             let side = [[1.0f32, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].into_iter().filter_map(|d| go([d[0], 0.0, d[1]], 1.6).map(|t| ([d[0] as f64, d[1] as f64], t))).min_by(|a, b| a.1.total_cmp(&b.1)); let metal = if l[5] == 0 { Stuff::Gold } else { Stuff::Steel };
             out.extend(form::fitting([p[0] as f64, p[1] as f64, p[2] as f64], go([0.0, 1.0, 0.0], 14.0), side, go([0.0, -1.0, 0.0], 6.0), metal)) }
-        for p in &out { self.part(p, (0.0, 0.0, 0.0), "warehouse") } }
+        for p in &out { self.part(p, (0.0, 0.0, 0.0), "warehouse") } drop(g);
+        if !wings.is_empty() {
+            let finished = Grid::new(json!({"rooms":self.o_rooms,"cuts":self.cuts,"solids":self.solids,"slides":self.slides,"mass":self.mass,"panes":self.panes}));
+            self.stock_wings(wings, &finished);
+        } }
 }
 /// rooms whose windows are made of wood
 fn programme_warm(th: &str) -> bool { matches!(th, "library" | "castle") || is(th) && matches!(insides::FAMILIES[insides::inside(th).family].0, "hotel" | "condo" | "stacks" | "garden") }

@@ -322,12 +322,12 @@ impl Game {
         let s = |k: &str, n: usize| m[k].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(n).collect::<String>();
         if m["t"] == "join" {
             let (key, name, color) = (s("key", 40), s("name", 12), s("color", 7)); if key.is_empty() { return } let color = if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) { color } else { "#66ccff".into() };
-            if self.players.iter().filter(|p| p.on).count() >= MAXP { self.to(conn, json!({"t":"say","m":"The dungeon is full"})); return }
+            if self.players.iter().filter(|p| p.on).count() >= MAXP { self.to(conn, json!({"t":"joinFull","slot":m["slot"],"reason":"online"})); return }
             let dev = s("dev", 40); let now = self.t;
             if let Some(p) = self.players.iter().find(|p| p.key == key) { if p.on && p.conn != conn && p.dev != dev { self.to(conn, json!({"t":"taken","slot":m["slot"],"name":name})); return } }
             let i = match self.players.iter().position(|p| p.key == key) { Some(i) => { let p = &mut self.players[i]; p.conn = conn; p.on = true; p.name = name; p.color = color; p.dead = 0.0; i } None => { // A full roster must never silently erase an offline player's progress.
                 if self.players.len() >= 151 {
-                    self.to(conn, json!({"t":"say","m":"This game has no free save slots. Use a saved name or start a new game."}));
+                    self.to(conn, json!({"t":"joinFull","slot":m["slot"],"reason":"roster"}));
                     return
                 }
                 let p = self.fresh(conn, &key, &name, &color); self.players.push(p); self.players.len()-1 } };

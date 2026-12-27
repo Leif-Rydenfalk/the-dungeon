@@ -39,6 +39,23 @@ const H1 = {
   s(m) { S.tb = performance.now(); { const raw = m.n-S.tb; S.off = S.off === undefined || Math.abs(raw-S.off) > 600 ? raw : S.off+(raw-S.off)*(raw > S.off ? .25 : .02); } S.buf.push(m); while (S.buf.length > 12) S.buf.shift(); S.b = m; S.el = m.el; S.turn = m.turn; m.li.forEach((l, i) => { const q = S.li[i]; if (q) { q.dir = l[1]; q.want = l[0]; } }); S.sh = m.sh.map(s => ({ k: s[1], p: s[2], v: s[3], t: S.tb })); const seen = new Set(); for (const d of m.dr) { seen.add(d[0]); if (!S.dr.has(d[0])) S.dr.set(d[0], { k: d[1], p: d[2], f: d[3], n: d[4], t: S.a ? 0 : 9 }); } for (const k of S.dr.keys()) if (!seen.has(k)) S.dr.delete(k);
     for (const l of locals) if (performance.now()-l.asked > 2500 && S.ws.readyState === 1 && (!l.pid || !m.pl.some(p => p[0] === l.pid))) { l.pid = 0; join(l); } },
   joined(m) { const l = locals.find(l => l.slot === m.slot); if (l) { l.pid = m.pid; l.pickLvl = 0; } },
+  joinFull(m) {
+    const index = locals.findIndex(l => l.slot === m.slot && !l.pid);
+    if (index < 0) return;
+    const [l] = locals.splice(index, 1);
+    l.el.remove();
+    for (const g of l.guns) gunScene.remove(g);
+    l.wr.drop(gunScene);
+    if (kb === l) { kb = null; document.exitPointerLock?.(); $('#t').hidden = true; }
+    if (locals.length) layout();
+    else { toHall(); mn.scr = 'title'; }
+    const note = document.createElement('div');
+    note.setAttribute('role', 'alert');
+    note.style.cssText = 'position:fixed;bottom:12vh;left:50%;transform:translateX(-50%);z-index:20;background:#101b1df2;color:white;padding:14px;max-width:90vw;width:max-content;pointer-events:none';
+    note.textContent = m.reason === 'roster' ? 'No free save slots. Use your saved name or choose another game.' : 'The dungeon is full. Try again when a player leaves.';
+    document.body.append(note);
+    setTimeout(() => note.remove(), 6500);
+  },
   taken(m) { const l = locals.find(l => l.slot === m.slot); if (l) { l.name = l.name.replace(/ ?\d+$/, '').slice(0, 9)+' '+(2+Math.random()*97|0); join(l); } },
   tp(m) { const l = mine(m.pid) || locals.find(l => !l.pid); if (!l) return; l.body = newBody(m.p); l.yaw = m.yaw; l.pitch = 0; l.dead = 0; l.fade = 1; l.fogL = null; },
   say() {}, lvl(m) { if (mine(m.pid)) snd.sfx('lvl'); }, hurt(m) { const l = mine(m.pid); if (l) { l.red = Math.min(1, l.red+.3+m.n/60); l.shake = Math.min(1, l.shake+m.n/50); snd.sfx('hurt'); l.pad?.vibrationActuator?.playEffect?.('dual-rumble', { duration: 160, strongMagnitude: .7, weakMagnitude: .5 }).catch(() => {}); } },

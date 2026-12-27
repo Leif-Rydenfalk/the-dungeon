@@ -7,12 +7,17 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 [ "${1:-}" = stop ] && { systemctl --user stop dream-dungeon; exit 0; }
 # one file for each kind of processor; what was kept from before has only the one that ran here
 bin() { [ -f "$1/dream-dungeon.$(uname -m)" ] && echo "$1/dream-dungeon.$(uname -m)" || echo "$1/dream-dungeon"; }
-test -x "$(bin "$new")" && test -s "$new/public/index.html" && test -d "$app"
+test -x "$(bin "$new")"
+test -s "$new/public/index.html"
+test -d "$app"
 # the lit rooms of three dungeons are about 1 GB, less than the game before kept; 8 leaves the machine room for everybody else
 free=$(df -Pk "$app" | awk 'NR==2{print int($4/1048576)}'); [ "$free" -ge 8 ] || { echo "only $free GB free, 8 needed"; exit 1; }
 umask 077
 mkdir -p "$(dirname "$old")"; mkdir "$old"; mkdir "$old/games"; cp -a "$app/dream-dungeon" "$app/public" "$old/"
-# the saved games, without the lit rooms: those are worked out again
+# Stop the writer for the final save snapshot. If it fails, restart the untouched game.
+trap 'trap - EXIT HUP INT TERM; systemctl --user start dream-dungeon; exit 1' EXIT
+trap 'exit 1' HUP INT TERM
+systemctl --user stop dream-dungeon
 (cd "$app" && for f in save*.json games/*.json; do
   [ -f "$f" ] || continue
   cp -a "$f" "$old/games/" && cmp "$f" "$old/games/${f##*/}" || exit 1
@@ -24,12 +29,22 @@ put() {
 }
 up() { n=0; while [ $n -lt 10 ]; do sleep 1; curl -fs -m 2 "${DUNGEON_AT:-http://127.0.0.1:8667/dungeon/}" 2>/dev/null | grep -q "The Dungeon" && return 0; n=$((n+1)); done; return 1; }
 back() {
-  echo "$1: the old one goes back"; trap - EXIT; set +e
+  echo "$1: the old one goes back"; trap - EXIT HUP INT TERM; set -e
   systemctl --user stop dream-dungeon
   # first the saved games, while nobody can write over them
-  for f in "$old"/games/*.json; do [ -f "$f" ] || continue; b=$(basename "$f"); case "$b" in save*) cp -a "$f" "$app/$b";; *) cp -a "$f" "$app/games/$b";; esac; done
+  for f in "$old"/games/*.json; do
+    [ -f "$f" ] || continue
+    b=$(basename "$f")
+    case "$b" in save*) dest=$app/$b;; *) dest=$app/games/$b;; esac
+    cp -a "$f" "$dest.restore"
+    cmp "$f" "$dest.restore"
+    mv "$dest.restore" "$dest"
+  done
   [ -d "$app/public" ] || mv "$app/.public.old" "$app/public"
-  put "$old"; systemctl --user start dream-dungeon; up && echo "the old one answers"; exit 1
+  put "$old"
+  systemctl --user start dream-dungeon
+  up || { echo "rollback failed its health check" >&2; exit 1; }
+  echo "the old one answers"; exit 1
 }
 trap 'back "stopped half way"' EXIT; trap 'exit 1' HUP INT TERM
 put "$new" || back "could not copy the new one"

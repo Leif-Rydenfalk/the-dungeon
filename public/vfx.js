@@ -1,0 +1,1280 @@
+// Pooled visual effects, volumetric flashlight cone, combat streaks, shockwaves, and Dream/Nightmare atmosphere.
+// Zero per-frame allocations; fixed-size typed-array pools scaled for desktop and compact/iPad devices.
+import { T, U, mk } from './gfx.js';
+
+const SK_SPRAY = 0;
+const SK_STEAM = 1;
+const SK_EMBER = 2;
+const SK_MOTE = 3;
+const SK_CLOUD = 4;
+const SK_LOOT = 5;
+const SK_SMOKE = 6;
+
+const _m4 = new T.Matrix4();
+const _v1 = new T.Vector3();
+const _v2 = new T.Vector3();
+const _v3 = new T.Vector3();
+const _q1 = new T.Quaternion();
+const _zAxis = new T.Vector3(0, 0, 1);
+
+const METAL_MATS = new Set([3, 6, 24, 46, 60, 61]);
+const fin = (x, y, z) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
+
+// Tapered 2-plane crossed ribbon aligned along +Z (0..1) so tracers stay crisp from any angle.
+function makeTracerGeo() {
+  const pos = new Float32Array([
+    // horizontal ribbon
+    -0.5, 0, 0,   0.5, 0, 0,   0.22, 0, 1,
+    -0.5, 0, 0,   0.22, 0, 1, -0.22, 0, 1,
+    // vertical ribbon
+    0, -0.5, 0,   0, 0.5, 0,   0, 0.22, 1,
+    0, -0.5, 0,   0, 0.22, 1,  0, -0.22, 1,
+  ]);
+  const uv = new Float32Array([
+    0, 0,  1, 0,  1, 1,
+    0, 0,  1, 1,  0, 1,
+    0, 0,  1, 0,  1, 1,
+    0, 0,  1, 1,  0, 1,
+  ]);
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.BufferAttribute(pos, 3));
+  g.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  return g;
+}
+
+// 3 crossed quads for first-person muzzle star flash (camera looks down +Z in gunScene).
+function makeMuzzleGeo() {
+  const P = [], UV = [];
+  const pushQuad = (ax, ay, az, bx, by, bz) => {
+    const p0x = -ax - bx, p0y = -ay - by, p0z = -az - bz;
+    const p1x =  ax - bx, p1y =  ay - by, p1z =  az - bz;
+    const p2x =  ax + bx, p2y =  ay + by, p2z =  az + bz;
+    const p3x = -ax + bx, p3y = -ay + by, p3z = -az + bz;
+    P.push(p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p0x, p0y, p0z, p2x, p2y, p2z, p3x, p3y, p3z);
+    UV.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
+  };
+  // Front-facing core star
+  pushQuad(0.11, 0, 0, 0, 0.11, 0);
+  // Two longitudinal flame fins along +Z
+  pushQuad(0.075, 0.04, 0, 0, 0, 0.16);
+  pushQuad(-0.04, 0.075, 0, 0, 0, 0.16);
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(P, 3));
+  g.setAttribute('uv', new T.Float32BufferAttribute(UV, 2));
+  return g;
+}
+
+// Open-ended cone with apex at origin expanding along +Z to length 1, radius 1.
+function makeConeGeo(seg = 24) {
+  const pos = [], nor = [], uv = [], idx = [];
+  for (let i = 0; i <= seg; i++) {
+    const a = (i / seg) * Math.PI * 2;
+    const cx = Math.cos(a), sy = Math.sin(a);
+    // Apex ring (small non-zero lens radius 0.045)
+    pos.push(cx * 0.045, sy * 0.045, 0.0);
+    nor.push(cx, sy, -0.35);
+    uv.push(i / seg, 0);
+    // Far ring
+    pos.push(cx, sy, 1.0);
+    nor.push(cx, sy, -0.35);
+    uv.push(i / seg, 1);
+  }
+  for (let i = 0; i < seg; i++) {
+    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+    idx.push(a, b, c, b, d, c);
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+const DEPTH_FN = `
+uniform sampler2D tDep; uniform vec2 uRes, uNF;
+float linD(float d){ float z=d*2.-1.; return 2.*uNF.x*uNF.y/(uNF.y+uNF.x-z*(uNF.y-uNF.x)); }
+`;
+
+export function poolBudgets(opts = {}) {
+  const compact = !!opts.compact;
+  const weak = !!opts.weak || compact;
+  return {
+    compact,
+    weak,
+    soft: compact ? 200 : weak ? 360 : 560,
+    sparks: compact ? 140 : weak ? 240 : 380,
+    tracers: compact ? 12 : weak ? 20 : 32,
+    rings: compact ? 6 : weak ? 8 : 12,
+    coneSeg: compact ? 16 : 24,
+    emitScale: compact ? 0.42 : weak ? 0.72 : 1.0,
+  };
+}
+
+export class Vfx {
+  constructor(scene, water, gunScene, opts = {}) {
+    this.budgets = poolBudgets(opts);
+    const B = this.budgets;
+    this.compact = B.compact;
+    this.weak = B.weak;
+    this.emitScale = B.emitScale;
+    this._rng = 133791;
+    this._lavaAcc = 0;
+    this._moteAcc = 0;
+    this._cloudAcc = 0;
+    this._lootAcc = 0;
+    this._bossAcc = 0;
+    this._grenAcc = 0;
+    this._slideAcc = 0;
+    this._time = 0;
+    this._muzzleT = 0;
+    this._muzzleMax = 0.055;
+    this._muzzleRoll = 0;
+    this._muzzleW = 0;
+    this._muzzleCol = new T.Vector3(1.0, 0.86, 0.55);
+
+    // 1. Pre-allocated Soft Particle Pool (SoA)
+    const S = B.soft;
+    this.sMax = S;
+    this.sCount = 0;
+    this.spx = new Float32Array(S); this.spy = new Float32Array(S); this.spz = new Float32Array(S);
+    this.svx = new Float32Array(S); this.svy = new Float32Array(S); this.svz = new Float32Array(S);
+    this.sage = new Float32Array(S); this.slife = new Float32Array(S);
+    this.ss0 = new Float32Array(S); this.ss1 = new Float32Array(S);
+    this.scr = new Float32Array(S); this.scg = new Float32Array(S); this.scb = new Float32Array(S);
+    this.salpha = new Float32Array(S); this.sgrav = new Float32Array(S);
+    this.sdrag = new Float32Array(S); this.sturb = new Float32Array(S);
+    this.skind = new Uint8Array(S);
+
+    // 2. Pre-allocated Solid Spark / Droplet / Debris Pool (SoA)
+    const K = B.sparks;
+    this.kMax = K;
+    this.kCount = 0;
+    this.kpx = new Float32Array(K); this.kpy = new Float32Array(K); this.kpz = new Float32Array(K);
+    this.kvx = new Float32Array(K); this.kvy = new Float32Array(K); this.kvz = new Float32Array(K);
+    this.kage = new Float32Array(K); this.klife = new Float32Array(K);
+    this.ksize = new Float32Array(K); this.krot = new Float32Array(K);
+    this.kcr = new Float32Array(K); this.kcg = new Float32Array(K); this.kcb = new Float32Array(K);
+    this.kglow = new Float32Array(K); this.kgrav = new Float32Array(K);
+    this.kbounce = new Float32Array(K); this.kstretch = new Float32Array(K);
+
+    // 3. Pre-allocated Glowing Tracer Pool (SoA + 1 InstancedMesh)
+    const TR = B.tracers;
+    this.tMax = TR;
+    this.tCount = 0;
+    this.tax = new Float32Array(TR); this.tay = new Float32Array(TR); this.taz = new Float32Array(TR);
+    this.tbx = new Float32Array(TR); this.tby = new Float32Array(TR); this.tbz = new Float32Array(TR);
+    this.tage = new Float32Array(TR); this.tlife = new Float32Array(TR);
+    this.twidth = new Float32Array(TR);
+    this.tcr = new Float32Array(TR); this.tcg = new Float32Array(TR); this.tcb = new Float32Array(TR);
+
+    // 4. Pre-allocated Expanding Shockwave Ring Pool (SoA + 1 InstancedMesh)
+    const RG = B.rings;
+    this.rMax = RG;
+    this.rCount = 0;
+    this.rpx = new Float32Array(RG); this.rpy = new Float32Array(RG); this.rpz = new Float32Array(RG);
+    this.rnx = new Float32Array(RG); this.rny = new Float32Array(RG); this.rnz = new Float32Array(RG);
+    this.rage = new Float32Array(RG); this.rlife = new Float32Array(RG);
+    this.rr0 = new Float32Array(RG); this.rr1 = new Float32Array(RG);
+    this.rcr = new Float32Array(RG); this.rcg = new Float32Array(RG); this.rcb = new Float32Array(RG);
+
+    // Build GPU meshes only if scenes were supplied (allows headless Node unit tests too!)
+    this.tracerMesh = null;
+    this.ringMesh = null;
+    this.coneMesh = null;
+    this.muzzleMesh = null;
+    if (water) this._initWaterMeshes(water, B);
+    if (gunScene) this._initGunMeshes(gunScene);
+  }
+
+  _rand() {
+    this._rng = (Math.imul(this._rng, 1664525) + 1013904223) >>> 0;
+    return (this._rng >>> 8) / 16777216;
+  }
+
+  _initWaterMeshes(water, B) {
+    // Glowing Tracer InstancedMesh
+    const tg = makeTracerGeo();
+    this.tColAttr = new T.InstancedBufferAttribute(new Float32Array(B.tracers * 4), 4);
+    tg.setAttribute('aCol', this.tColAttr);
+    const tMat = mk(
+      `attribute vec4 aCol; varying vec2 vUv; varying vec4 vCol; varying float vZ;
+       void main(){ vUv=uv; vCol=aCol; vec4 p=instanceMatrix*vec4(position,1.); vW=p.xyz; vec4 mv=viewMatrix*p; vZ=-mv.z; gl_Position=projectionMatrix*mv; }`,
+      `${DEPTH_FN} varying vec2 vUv; varying vec4 vCol; varying float vZ;
+       void main(){
+         float dep=linD(texture2D(tDep,gl_FragCoord.xy/uRes).x);
+         if(dep<vZ-.05) discard;
+         float side=1.-abs(vUv.x*2.-1.);
+         float core=pow(max(0.,side),2.2);
+         float tail=smoothstep(0.,0.35,vUv.y)*smoothstep(1.0,0.78,vUv.y);
+         float head=smoothstep(0.55,0.96,vUv.y)*pow(max(0.,side),1.4);
+         float fade=clamp((dep-vZ)*2.5+.2,0.,1.)*vCol.a;
+         vec3 col=mix(vCol.rgb,vec3(1.6,1.5,1.3),head*.65)*(core*.9+head*1.1)*tail*fade;
+         gl_FragColor=vec4(col,1.);
+       }`,
+      {},
+      { transparent: true, depthWrite: false, depthTest: false, side: T.DoubleSide, blending: T.AdditiveBlending }
+    );
+    this.tracerMesh = new T.InstancedMesh(tg, tMat, B.tracers);
+    this.tracerMesh.frustumCulled = false;
+    this.tracerMesh.visible = false;
+    this.tracerMesh.renderOrder = 6;
+    water.add(this.tracerMesh);
+
+    // Expanding Shockwave Ring InstancedMesh
+    const rg = new T.RingGeometry(0.68, 1.0, B.compact ? 24 : 36, 1);
+    this.rColAttr = new T.InstancedBufferAttribute(new Float32Array(B.rings * 4), 4);
+    rg.setAttribute('aCol', this.rColAttr);
+    const rMat = mk(
+      `attribute vec4 aCol; varying vec2 vPos; varying vec4 vCol; varying float vZ;
+       void main(){ vPos=position.xy; vCol=aCol; vec4 p=instanceMatrix*vec4(position,1.); vW=p.xyz; vec4 mv=viewMatrix*p; vZ=-mv.z; gl_Position=projectionMatrix*mv; }`,
+      `${DEPTH_FN} varying vec2 vPos; varying vec4 vCol; varying float vZ;
+       void main(){
+         float dep=linD(texture2D(tDep,gl_FragCoord.xy/uRes).x);
+         if(dep<vZ-.18) discard;
+         float r=length(vPos);
+         float ring=smoothstep(0.68,0.88,r)*smoothstep(1.0,0.90,r);
+         float rim=pow(smoothstep(0.76,0.93,r)*smoothstep(1.0,0.92,r),1.5);
+         float soft=clamp((dep-vZ)*1.2+.25,0.,1.);
+         float n=.82+.36*fbm(vW.xz*1.6+uTime*2.2);
+         vec3 col=(vCol.rgb*ring+vec3(1.25,1.1,0.85)*rim*.65)*vCol.a*soft*n;
+         gl_FragColor=vec4(col,1.);
+       }`,
+      {},
+      { transparent: true, depthWrite: false, depthTest: false, side: T.DoubleSide, blending: T.AdditiveBlending }
+    );
+    this.ringMesh = new T.InstancedMesh(rg, rMat, B.rings);
+    this.ringMesh.frustumCulled = false;
+    this.ringMesh.visible = false;
+    this.ringMesh.renderOrder = 6;
+    water.add(this.ringMesh);
+
+    // Volumetric Flashlight Cone (1 draw call; works on BOTH Full & Compact/iPad!)
+    const cg = makeConeGeo(B.coneSeg);
+    this.coneMat = mk(
+      `varying vec2 vUv; varying vec3 vNv, vMv; varying float vZ;
+       void main(){
+         vUv=uv;
+         vec4 p=modelMatrix*vec4(position,1.);
+         vW=p.xyz;
+         vec4 mv=viewMatrix*p;
+         vMv=mv.xyz;
+         vNv=normalize(normalMatrix*normal);
+         vZ=-mv.z;
+         gl_Position=projectionMatrix*mv;
+       }`,
+      `${DEPTH_FN} varying vec2 vUv; varying vec3 vNv, vMv; varying float vZ; uniform float uConeK;
+       void main(){
+         if(uConeK<.002) discard;
+         float dep=linD(texture2D(tDep,gl_FragCoord.xy/uRes).x);
+         float depthFade=clamp((dep-vZ)*0.85,0.,1.);
+         if(depthFade<.002) discard;
+         vec3 V=normalize(-vMv);
+         float edge=pow(abs(dot(normalize(vNv),V)),1.75);
+         float along=smoothstep(0.02,0.22,vUv.y)*smoothstep(1.0,0.16,vUv.y);
+         float dust=.74+.48*fbm(vec2(vW.x*.9+vW.z*.7+uTime*.08,vW.y*.9-uTime*.05));
+         float nearFade=smoothstep(0.32,1.25,vZ);
+         float k=edge*along*depthFade*nearFade*dust*uConeK;
+         vec3 col=mix(vec3(1.0,0.93,0.80),vec3(0.84,0.92,1.0),vUv.y*.38)*k;
+         gl_FragColor=vec4(col,1.);
+       }`,
+      { uConeK: { value: 0 } },
+      { transparent: true, depthWrite: false, depthTest: false, side: T.FrontSide, blending: T.AdditiveBlending }
+    );
+    this.coneMesh = new T.Mesh(cg, this.coneMat);
+    this.coneMesh.frustumCulled = false;
+    this.coneMesh.visible = false;
+    this.coneMesh.renderOrder = 4;
+    water.add(this.coneMesh);
+  }
+
+  _initGunMeshes(gunScene) {
+    const mg = makeMuzzleGeo();
+    this.muzzleMat = new T.ShaderMaterial({
+      uniforms: {
+        uFlashK: { value: 0 },
+        uCol: { value: this._muzzleCol },
+      },
+      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: `varying vec2 vUv; uniform float uFlashK; uniform vec3 uCol;
+        void main(){
+          vec2 q=vUv*2.-1.;
+          float r=length(q);
+          if(r>1.) discard;
+          float core=exp(-r*r*9.5);
+          float a=atan(q.y,q.x);
+          float rays=pow(max(0.,cos(a*4.)),4.)*.45+pow(max(0.,cos(a*6.+0.5)),6.)*.30;
+          float glow=(core*1.55+rays*exp(-r*3.2))*smoothstep(1.,.15,r)*uFlashK;
+          vec3 c=mix(uCol,vec3(1.9,1.8,1.5),clamp(core*1.2,0.,1.))*glow;
+          gl_FragColor=vec4(c,1.);
+        }`,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      side: T.DoubleSide,
+      blending: T.AdditiveBlending,
+    });
+    this.muzzleMesh = new T.Mesh(mg, this.muzzleMat);
+    this.muzzleMesh.frustumCulled = false;
+    this.muzzleMesh.visible = false;
+    this.muzzleMesh.renderOrder = 10;
+    gunScene.add(this.muzzleMesh);
+  }
+
+  // Expose helper meshes for shader prewarming in main.js
+  prewarmGroup(water) {
+    if (this.tracerMesh) {
+      this.tracerMesh.count = 1;
+      this.tracerMesh.visible = true;
+      _m4.identity();
+      this.tracerMesh.setMatrixAt(0, _m4);
+      this.tColAttr.setXYZW(0, 1, 0.8, 0.4, 0.01);
+      this.tracerMesh.instanceMatrix.needsUpdate = true;
+      this.tColAttr.needsUpdate = true;
+    }
+    if (this.ringMesh) {
+      this.ringMesh.count = 1;
+      this.ringMesh.visible = true;
+      _m4.identity();
+      this.ringMesh.setMatrixAt(0, _m4);
+      this.rColAttr.setXYZW(0, 1, 0.6, 0.2, 0.01);
+      this.ringMesh.instanceMatrix.needsUpdate = true;
+      this.rColAttr.needsUpdate = true;
+    }
+    if (this.coneMesh) {
+      this.coneMat.uniforms.uConeK.value = 0.001;
+      this.coneMesh.visible = true;
+    }
+    if (this.muzzleMesh) {
+      this.muzzleMat.uniforms.uFlashK.value = 0.001;
+      this.muzzleMesh.visible = true;
+    }
+  }
+
+  finishPrewarm() {
+    if (this.tracerMesh) { this.tracerMesh.count = 0; this.tracerMesh.visible = false; }
+    if (this.ringMesh) { this.ringMesh.count = 0; this.ringMesh.visible = false; }
+    if (this.coneMesh) { this.coneMat.uniforms.uConeK.value = 0; this.coneMesh.visible = false; }
+    if (this.muzzleMesh) { this.muzzleMat.uniforms.uFlashK.value = 0; this.muzzleMesh.visible = false; }
+  }
+
+  clear() {
+    this.sCount = 0;
+    this.kCount = 0;
+    this.tCount = 0;
+    this.rCount = 0;
+    this._muzzleT = 0;
+    this.finishPrewarm();
+  }
+
+  // ---- Internal pooled spawn primitives (zero allocations) ----
+
+  _spawnSoft(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, alpha, grav, drag, turb, kind, priority = 0) {
+    if (!fin(x, y, z) || !fin(vx, vy, vz) || !(life > 0.01)) return;
+    let i = this.sCount;
+    if (i >= this.sMax) {
+      if (priority <= 0) return;
+      // Evict the oldest low-priority or oldest slot for combat/splash effects
+      let pick = 0, bestScore = -1;
+      for (let j = 0; j < this.sCount; j++) {
+        const sc = (this.skind[j] === SK_MOTE || this.skind[j] === SK_CLOUD || this.skind[j] === SK_LOOT ? 10 : 0) + this.sage[j] / this.slife[j];
+        if (sc > bestScore) { bestScore = sc; pick = j; }
+      }
+      i = pick;
+    } else {
+      this.sCount = i + 1;
+    }
+    this.spx[i] = x; this.spy[i] = y; this.spz[i] = z;
+    this.svx[i] = vx; this.svy[i] = vy; this.svz[i] = vz;
+    this.sage[i] = 0; this.slife[i] = life;
+    this.ss0[i] = s0; this.ss1[i] = s1;
+    this.scr[i] = r; this.scg[i] = g; this.scb[i] = b;
+    this.salpha[i] = alpha; this.sgrav[i] = grav;
+    this.sdrag[i] = drag; this.sturb[i] = turb;
+    this.skind[i] = kind;
+  }
+
+  _spawnSpark(x, y, z, vx, vy, vz, life, size, r, g, b, glow, grav, bounce, stretch, priority = 1) {
+    if (!fin(x, y, z) || !fin(vx, vy, vz) || !(life > 0.01)) return;
+    let i = this.kCount;
+    if (i >= this.kMax) {
+      if (priority <= 0) return;
+      let pick = 0, oldest = -1;
+      for (let j = 0; j < this.kCount; j++) {
+        const frac = this.kage[j] / this.klife[j];
+        if (frac > oldest) { oldest = frac; pick = j; }
+      }
+      i = pick;
+    } else {
+      this.kCount = i + 1;
+    }
+    this.kpx[i] = x; this.kpy[i] = y; this.kpz[i] = z;
+    this.kvx[i] = vx; this.kvy[i] = vy; this.kvz[i] = vz;
+    this.kage[i] = 0; this.klife[i] = life;
+    this.ksize[i] = size; this.krot[i] = this._rand() * 6.283;
+    this.kcr[i] = r; this.kcg[i] = g; this.kcb[i] = b;
+    this.kglow[i] = glow; this.kgrav[i] = grav;
+    this.kbounce[i] = bounce; this.kstretch[i] = stretch;
+  }
+
+  spawnTracer(ax, ay, az, bx, by, bz, r = 1.0, g = 0.85, b = 0.50, width = 0.045, life = 0.09) {
+    if (!fin(ax, ay, az) || !fin(bx, by, bz)) return;
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    if (dx * dx + dy * dy + dz * dz < 0.04) return;
+    let i = this.tCount;
+    if (i >= this.tMax) {
+      let pick = 0, oldest = -1;
+      for (let j = 0; j < this.tCount; j++) {
+        const f = this.tage[j] / this.tlife[j];
+        if (f > oldest) { oldest = f; pick = j; }
+      }
+      i = pick;
+    } else {
+      this.tCount = i + 1;
+    }
+    this.tax[i] = ax; this.tay[i] = ay; this.taz[i] = az;
+    this.tbx[i] = bx; this.tby[i] = by; this.tbz[i] = bz;
+    this.tage[i] = 0; this.tlife[i] = life;
+    this.twidth[i] = width;
+    this.tcr[i] = r; this.tcg[i] = g; this.tcb[i] = b;
+  }
+
+  spawnRing(x, y, z, nx, ny, nz, r0, r1, life, cr, cg, cb) {
+    if (!fin(x, y, z) || !fin(nx, ny, nz) || !(life > 0.01)) return;
+    let i = this.rCount;
+    if (i >= this.rMax) {
+      let pick = 0, oldest = -1;
+      for (let j = 0; j < this.rCount; j++) {
+        const f = this.rage[j] / this.rlife[j];
+        if (f > oldest) { oldest = f; pick = j; }
+      }
+      i = pick;
+    } else {
+      this.rCount = i + 1;
+    }
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    this.rpx[i] = x; this.rpy[i] = y; this.rpz[i] = z;
+    this.rnx[i] = nx / nl; this.rny[i] = ny / nl; this.rnz[i] = nz / nl;
+    this.rage[i] = 0; this.rlife[i] = life;
+    this.rr0[i] = r0; this.rr1[i] = r1;
+    this.rcr[i] = cr; this.rcg[i] = cg; this.rcb[i] = cb;
+  }
+
+  // ---- High-level gameplay VFX triggers ----
+
+  // First-person weapon muzzle flash + gunsmoke wisp
+  muzzleFlash(w, worldPos, dir) {
+    this._muzzleW = w;
+    this._muzzleMax = w === 1 ? 0.068 : 0.052;
+    this._muzzleT = this._muzzleMax;
+    this._muzzleRoll = this._rand() * 6.283;
+    if (w === 1) this._muzzleCol.set(1.35, 0.86, 0.34);
+    else if (w === 2) this._muzzleCol.set(1.25, 0.72, 0.28);
+    else this._muzzleCol.set(1.25, 0.96, 0.56);
+
+    if (worldPos && dir) {
+      const nSmoke = this.compact ? 1 : 2;
+      for (let i = 0; i < nSmoke; i++) {
+        const sp = 0.6 + this._rand() * 0.9;
+        this._spawnSoft(
+          worldPos[0] + dir[0] * 0.14, worldPos[1] + dir[1] * 0.14, worldPos[2] + dir[2] * 0.14,
+          dir[0] * sp + (this._rand() - 0.5) * 0.5,
+          dir[1] * sp + 0.35 + this._rand() * 0.4,
+          dir[2] * sp + (this._rand() - 0.5) * 0.5,
+          0.32 + this._rand() * 0.22, 0.08, 0.42,
+          0.52, 0.50, 0.46, 0.24, -0.35, 3.2, 0.12, SK_SMOKE, 1
+        );
+      }
+      const nSp = this.compact ? 2 : 5;
+      for (let i = 0; i < nSp; i++) {
+        const sp = 3.5 + this._rand() * 5.0;
+        this._spawnSpark(
+          worldPos[0], worldPos[1], worldPos[2],
+          dir[0] * sp + (this._rand() - 0.5) * 2.4,
+          dir[1] * sp + (this._rand() - 0.5) * 2.0,
+          dir[2] * sp + (this._rand() - 0.5) * 2.4,
+          0.08 + this._rand() * 0.08, 0.018, 1.0, 0.85, 0.42, 2.4, 9, 0.2, 4.5, 1
+        );
+      }
+    }
+  }
+
+  // Material-aware weapon impact: metal sparks, stone dust+sparks, water splash, or entity hit
+  impact(p, n, mat, isWater = false, isEntity = false) {
+    if (!p) return;
+    const nx = n ? n[0] : 0, ny = n ? n[1] : 1, nz = n ? n[2] : 0;
+    if (isWater) {
+      this.splash(p[0], p[1], p[2], 0.85);
+      return;
+    }
+    if (isEntity) {
+      const cnt = Math.max(3, Math.round(9 * this.emitScale));
+      for (let i = 0; i < cnt; i++) {
+        const a = this._rand() * 6.283, sp = 1.8 + this._rand() * 4.2;
+        this._spawnSpark(
+          p[0], p[1], p[2],
+          Math.cos(a) * sp, 1.0 + this._rand() * 3.0, Math.sin(a) * sp,
+          0.25 + this._rand() * 0.35, 0.025 + this._rand() * 0.03,
+          0.85, 0.12, 0.08, 1.2, 14, 0.3, 2.2, 2
+        );
+      }
+      this._spawnSoft(p[0], p[1], p[2], 0, 0.5, 0, 0.16, 0.14, 0.45, 1.4, 0.35, 0.16, 0, 0, 4, 0, SK_EMBER, 2);
+      return;
+    }
+    const isMetal = METAL_MATS.has(mat);
+    const cnt = Math.max(4, Math.round((isMetal ? 16 : 9) * this.emitScale));
+    for (let i = 0; i < cnt; i++) {
+      const sp = (isMetal ? 4.5 : 2.6) + this._rand() * (isMetal ? 7.0 : 4.2);
+      const rx = nx * sp + (this._rand() - 0.5) * sp * 1.1;
+      const ry = ny * sp + (this._rand() - 0.25) * sp * 1.1 + 1.2;
+      const rz = nz * sp + (this._rand() - 0.5) * sp * 1.1;
+      const hot = isMetal || i < (cnt >> 1);
+      this._spawnSpark(
+        p[0] + nx * 0.04, p[1] + ny * 0.04, p[2] + nz * 0.04,
+        rx, ry, rz,
+        (hot ? 0.18 : 0.42) + this._rand() * 0.28,
+        hot ? 0.017 : 0.028 + this._rand() * 0.022,
+        hot ? 1.0 : 0.58,
+        hot ? (isMetal ? 0.88 : 0.68) : 0.56,
+        hot ? (isMetal ? 0.48 : 0.22) : 0.52,
+        hot ? 2.6 : 0.2,
+        15, isMetal ? 0.55 : 0.35, hot ? 5.2 : 1.0, 2
+      );
+    }
+    // Brief impact spark flash & stone dust puff
+    this._spawnSoft(
+      p[0] + nx * 0.06, p[1] + ny * 0.06, p[2] + nz * 0.06,
+      nx * 0.4, ny * 0.4 + 0.3, nz * 0.4,
+      0.11, 0.12, 0.34,
+      isMetal ? 1.8 : 1.3, isMetal ? 1.35 : 0.9, isMetal ? 0.65 : 0.4,
+      0, 0, 5, 0, SK_EMBER, 2
+    );
+    if (!isMetal) {
+      this._spawnSoft(
+        p[0] + nx * 0.08, p[1] + ny * 0.08, p[2] + nz * 0.08,
+        nx * 0.8 + (this._rand() - 0.5) * 0.5, ny * 0.8 + 0.5, nz * 0.8 + (this._rand() - 0.5) * 0.5,
+        0.48 + this._rand() * 0.25, 0.12, 0.55,
+        0.48, 0.46, 0.43, 0.26, -0.25, 2.8, 0.15, SK_SMOKE, 1
+      );
+    }
+  }
+
+  // Radial water splash droplet burst + expanding surface foam ring
+  splash(x, y, z, power = 1.0, light = 0.85) {
+    if (!fin(x, y, z)) return;
+    const k = Math.max(0.35, Math.min(2.2, power));
+    const L = Math.max(0.18, Math.min(1.4, light));
+    const drops = Math.max(8, Math.round(24 * k * this.emitScale));
+    for (let i = 0; i < drops; i++) {
+      const a = (i / drops) * 6.283 + (this._rand() - 0.5) * 0.3;
+      const radial = (1.3 + this._rand() * 2.8) * k;
+      const up = (2.4 + this._rand() * 3.8) * k;
+      this._spawnSpark(
+        x + Math.cos(a) * 0.18 * k, y + 0.06, z + Math.sin(a) * 0.18 * k,
+        Math.cos(a) * radial, up, Math.sin(a) * radial,
+        0.42 + this._rand() * 0.45, 0.026 + this._rand() * 0.028,
+        0.74 * L, 0.92 * L, 1.0 * L, 0.45, 13.5, 0.12, 2.4, 2
+      );
+    }
+    const mist = Math.max(4, Math.round(9 * k * this.emitScale));
+    for (let i = 0; i < mist; i++) {
+      const a = this._rand() * 6.283, r = (0.2 + this._rand() * 0.5) * k;
+      this._spawnSoft(
+        x + Math.cos(a) * r, y + 0.12, z + Math.sin(a) * r,
+        Math.cos(a) * 1.1 * k, (0.9 + this._rand() * 1.4) * k, Math.sin(a) * 1.1 * k,
+        0.45 + this._rand() * 0.35, 0.24 * k, 0.95 * k,
+        0.76 * L, 0.91 * L, 0.98 * L, 0.34, 2.2, 2.4, 0.2, SK_SPRAY, 2
+      );
+    }
+    // Expanding surface ripple ring
+    this.spawnRing(x, y + 0.04, z, 0, 1, 0, 0.22 * k, 2.3 * k, 0.58, 0.52 * L, 0.78 * L, 0.90 * L);
+  }
+
+  // Grenade / explosive detonation: shockwave ring + fiery embers + debris + smoke plume
+  explosion(p, scale = 1.0) {
+    if (!p || !fin(p[0], p[1], p[2])) return;
+    const x = p[0], y = p[1], z = p[2];
+    const s = Math.max(0.5, Math.min(2.5, scale));
+    // Twin shockwave rings (horizontal + tilted)
+    this.spawnRing(x, y + 0.08, z, 0, 1, 0, 0.35 * s, 5.8 * s, 0.46, 1.8, 0.95, 0.36);
+    if (!this.compact) {
+      this.spawnRing(x, y + 0.2, z, 0.35, 0.85, 0.35, 0.25 * s, 4.4 * s, 0.36, 1.5, 0.55, 0.18);
+    }
+    // Incandescent core flash + smoke plume
+    const smokes = Math.max(5, Math.round(14 * s * this.emitScale));
+    for (let i = 0; i < smokes; i++) {
+      const a = this._rand() * 6.283, sp = (1.5 + this._rand() * 4.5) * s;
+      const fiery = i < (smokes >> 1);
+      this._spawnSoft(
+        x + (this._rand() - 0.5) * 0.4, y + 0.15, z + (this._rand() - 0.5) * 0.4,
+        Math.cos(a) * sp, (1.8 + this._rand() * 3.8) * s, Math.sin(a) * sp,
+        (fiery ? 0.32 : 0.95) + this._rand() * (fiery ? 0.25 : 0.75),
+        (fiery ? 0.55 : 0.65) * s, (fiery ? 2.4 : 3.2) * s,
+        fiery ? 1.8 : 0.22, fiery ? 0.78 : 0.18, fiery ? 0.20 : 0.16,
+        fiery ? 0 : 0.42, fiery ? -1.4 : -1.8, 2.2, 0.35, fiery ? SK_EMBER : SK_SMOKE, 3
+      );
+    }
+    // High-velocity glowing embers & charred debris chunks
+    const sparks = Math.max(12, Math.round(36 * s * this.emitScale));
+    for (let i = 0; i < sparks; i++) {
+      const a = this._rand() * 6.283, el = (this._rand() - 0.18) * 1.4;
+      const sp = (4.5 + this._rand() * 11.0) * s;
+      const ember = i < Math.round(sparks * 0.65);
+      this._spawnSpark(
+        x, y + 0.1, z,
+        Math.cos(a) * Math.cos(el) * sp, Math.sin(el) * sp + 3.2 * s, Math.sin(a) * Math.cos(el) * sp,
+        (ember ? 0.45 : 0.95) + this._rand() * 0.7,
+        ember ? 0.025 + this._rand() * 0.025 : 0.045 + this._rand() * 0.06,
+        ember ? 1.0 : 0.18, ember ? 0.55 + this._rand() * 0.35 : 0.16, ember ? 0.14 : 0.14,
+        ember ? 2.6 : 0.15, ember ? 9.5 : 18.0, 0.45, ember ? 4.5 : 1.0, 3
+      );
+    }
+  }
+
+  // Boss ground slam shockwave & debris
+  bossSlam(p, size = 1.0) {
+    if (!p || !fin(p[0], p[1], p[2])) return;
+    const s = Math.max(1, Math.min(5, size));
+    const rMax = 4.5 + s * 2.2;
+    this.spawnRing(p[0], p[1] + 0.12, p[2], 0, 1, 0, 0.8 * s, rMax, 0.65, 1.5, 0.32, 0.85);
+    const nDust = Math.max(8, Math.round(18 * this.emitScale));
+    for (let i = 0; i < nDust; i++) {
+      const a = (i / nDust) * 6.283 + this._rand() * 0.25;
+      const sp = (3.5 + this._rand() * 5.5) * Math.sqrt(s);
+      this._spawnSoft(
+        p[0] + Math.cos(a) * 0.8 * s, p[1] + 0.2, p[2] + Math.sin(a) * 0.8 * s,
+        Math.cos(a) * sp, 1.2 + this._rand() * 2.2, Math.sin(a) * sp,
+        0.7 + this._rand() * 0.5, 0.6 * Math.sqrt(s), 2.5 * Math.sqrt(s),
+        0.42, 0.36, 0.46, 0.38, 1.4, 2.0, 0.3, SK_SMOKE, 3
+      );
+    }
+  }
+
+  // Boss death dramatic shockwave & ember storm
+  bossDeath(p, size = 1.0) {
+    if (!p || !fin(p[0], p[1], p[2])) return;
+    const s = Math.max(1, Math.min(5, size));
+    this.spawnRing(p[0], p[1] + 1.2 * s, p[2], 0, 1, 0, 1.0 * s, 9.5 * s, 0.95, 1.6, 0.35, 1.9);
+    this.explosion([p[0], p[1] + 1.5 * s, p[2]], Math.min(2.2, 1.1 + s * 0.25));
+  }
+
+  // Treasure / chest golden shimmer burst
+  treasureBurst(p) {
+    if (!p || !fin(p[0], p[1], p[2])) return;
+    const n = Math.max(6, Math.round(16 * this.emitScale));
+    for (let i = 0; i < n; i++) {
+      const a = this._rand() * 6.283, r = 0.2 + this._rand() * 0.5;
+      this._spawnSoft(
+        p[0] + Math.cos(a) * r, p[1] - 0.1 + this._rand() * 0.3, p[2] + Math.sin(a) * r,
+        Math.cos(a) * 0.9, 1.1 + this._rand() * 1.4, Math.sin(a) * 0.9,
+        0.75 + this._rand() * 0.55, 0.10, 0.03,
+        1.8, 1.35, 0.48, 0, -0.4, 1.6, 0.25, SK_LOOT, 2
+      );
+    }
+  }
+
+  // ---- Per-frame continuous emitters (zero allocations) ----
+
+  // 1. Water-slide spray & wake droplets for active sliding players
+  emitSlideSpray(dt, players, slides, frameFn, lightAt, localBodies) {
+    this._slideAcc += dt * (this.compact ? 22 : 52);
+    const steps = this._slideAcc | 0;
+    if (steps <= 0) return;
+    this._slideAcc -= steps;
+    for (const p of players) {
+      if (!(p.f & 4) || p.dead > 0) continue;
+      const body = localBodies(p.pid);
+      const sl = body?.sl;
+      const vx = body ? body.v[0] : 0, vy = body ? body.v[1] : 0, vz = body ? body.v[2] : 0;
+      const spd = Math.hypot(vx, vy, vz);
+      if (spd < 1.2 && !sl) continue;
+      const L = lightAt(p.p[0], p.p[1] + 0.5, p.p[2]);
+      const br = Math.max(0.22, Math.min(1.2, L));
+      const inv = 1 / (spd || 1);
+      const tx = vx * inv, tz = vz * inv;
+      // Lateral binormal
+      let bx = -tz, bz = tx;
+      if (sl && slides[sl.k]) {
+        const F = frameFn(slides[sl.k], sl.s);
+        bx = F.B[0]; bz = F.B[2];
+      }
+      const wallFactor = sl ? Math.min(1.4, 0.65 + Math.abs(sl.th) * 0.6) : 0.8;
+      const count = Math.min(4, Math.max(1, Math.round(steps * Math.min(1.5, spd / 8) * wallFactor)));
+      for (let i = 0; i < count; i++) {
+        const side = (this._rand() < 0.5 ? -1 : 1) * (0.35 + this._rand() * 0.55);
+        const back = -0.35 - this._rand() * 0.65;
+        const px = p.p[0] + bx * side * 0.45 + tx * back * 0.4;
+        const py = p.p[1] + 0.08 + this._rand() * 0.16;
+        const pz = p.p[2] + bz * side * 0.45 + tz * back * 0.4;
+        // Crisp ballistic spray droplet
+        this._spawnSpark(
+          px, py, pz,
+          vx * 0.35 + bx * side * (1.8 + this._rand() * 2.2),
+          1.3 + this._rand() * 2.0 + Math.min(1.4, spd * 0.1),
+          vz * 0.35 + bz * side * (1.8 + this._rand() * 2.2),
+          0.32 + this._rand() * 0.28, 0.022 + this._rand() * 0.02,
+          0.78 * br, 0.94 * br, 1.0 * br, 0.38, 12.5, 0.05, 2.8, 1
+        );
+        // Trailing foam wake puff
+        if ((i & 1) === 0) {
+          this._spawnSoft(
+            px, py, pz,
+            vx * 0.15 + bx * side * 0.8, 0.45 + this._rand() * 0.6, vz * 0.15 + bz * side * 0.8,
+            0.38 + this._rand() * 0.25, 0.14, 0.56,
+            0.82 * br, 0.94 * br, 1.0 * br, 0.32, 0.8, 2.5, 0.18, SK_SPRAY, 0
+          );
+        }
+      }
+    }
+  }
+
+  // 2. Lava steam wisps & drifting glowing ember sparks above nearby lava pools
+  emitLava(dt, lavaPools, camPos) {
+    if (!lavaPools || !lavaPools.length || !camPos) return;
+    this._lavaAcc += dt * (this.compact ? 11 : 28);
+    const steps = this._lavaAcc | 0;
+    if (steps <= 0) return;
+    this._lavaAcc -= steps;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    const maxR = this.compact ? 26 : 42;
+    let emitted = 0;
+    for (let p = 0; p < lavaPools.length && emitted < steps; p++) {
+      const q = lavaPools[p], b = q.b;
+      const dx = b[0] > cx ? b[0] - cx : cx > b[1] ? cx - b[1] : 0;
+      const dz = b[2] > cz ? b[2] - cz : cz > b[3] ? cz - b[3] : 0;
+      const dy = Math.abs(q.y - cy);
+      if (dx * dx + dz * dz + dy * dy > maxR * maxR) continue;
+      // Pick a point inside the pool clamped near the camera
+      const x0 = Math.max(b[0] + 0.3, cx - 22), x1 = Math.min(b[1] - 0.3, cx + 22);
+      const z0 = Math.max(b[2] + 0.3, cz - 22), z1 = Math.min(b[3] - 0.3, cz + 22);
+      if (x1 <= x0 || z1 <= z0) continue;
+      const tries = Math.min(3, steps - emitted);
+      for (let t = 0; t < tries; t++) {
+        const x = x0 + this._rand() * (x1 - x0);
+        const z = z0 + this._rand() * (z1 - z0);
+        if (this._rand() < 0.54) {
+          // Rising translucent heat steam wisp
+          this._spawnSoft(
+            x, q.y + 0.15, z,
+            (this._rand() - 0.5) * 0.45, 0.75 + this._rand() * 0.95, (this._rand() - 0.5) * 0.45,
+            2.2 + this._rand() * 1.8, 0.45 + this._rand() * 0.35, 1.95 + this._rand() * 1.1,
+            0.46, 0.24, 0.16, 0.16, -0.18, 0.65, 0.55, SK_STEAM, 0
+          );
+        } else {
+          // Drifting glowing incandescent ember spark
+          this._spawnSoft(
+            x, q.y + 0.08, z,
+            (this._rand() - 0.5) * 0.75, 1.15 + this._rand() * 1.65, (this._rand() - 0.5) * 0.75,
+            1.6 + this._rand() * 1.6, 0.065 + this._rand() * 0.055, 0.015,
+            2.2, 0.78 + this._rand() * 0.55, 0.16, 0, -0.35, 0.55, 0.95, SK_EMBER, 0
+          );
+        }
+        emitted++;
+      }
+    }
+  }
+
+  // 3. Stick-grenade fuse spark trail + fireball embers
+  emitProjectiles(dt, shots, now, camPos) {
+    if (!shots || !shots.length || !camPos) return;
+    this._grenAcc += dt * (this.compact ? 35 : 75);
+    const steps = this._grenAcc | 0;
+    if (steps <= 0) return;
+    this._grenAcc -= steps;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    for (let si = 0; si < shots.length; si++) {
+      const s = shots[si];
+      const e = Math.min(0.12, (now - s.t) / 1000);
+      const px = s.p[0] + s.v[0] * e;
+      const py = s.p[1] + s.v[1] * e;
+      const pz = s.p[2] + s.v[2] * e;
+      const d2 = (px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2;
+      if (d2 > 2800) continue;
+      if (s.k === 'r') {
+        // Stick-grenade crackling fuse sparks + thin smoke trail
+        const nSp = Math.min(3, steps);
+        for (let i = 0; i < nSp; i++) {
+          this._spawnSpark(
+            px, py + 0.06, pz,
+            -s.v[0] * 0.12 + (this._rand() - 0.5) * 2.4,
+            0.8 + this._rand() * 1.8,
+            -s.v[2] * 0.12 + (this._rand() - 0.5) * 2.4,
+            0.16 + this._rand() * 0.14, 0.019, 1.0, 0.78, 0.25, 2.8, 8.5, 0.2, 3.8, 2
+          );
+        }
+        this._spawnSoft(
+          px, py + 0.04, pz,
+          (this._rand() - 0.5) * 0.3, 0.5, (this._rand() - 0.5) * 0.3,
+          0.42 + this._rand() * 0.22, 0.10, 0.44,
+          0.34, 0.31, 0.28, 0.26, -0.35, 2.2, 0.22, SK_SMOKE, 1
+        );
+      } else if (s.k === 'f' || s.k === 'o') {
+        // Boss fireball / shock orb trail embers
+        const fire = s.k === 'f';
+        this._spawnSoft(
+          px + (this._rand() - 0.5) * 0.16, py + (this._rand() - 0.5) * 0.16, pz + (this._rand() - 0.5) * 0.16,
+          (this._rand() - 0.5) * 0.6, 0.4 + this._rand() * 0.6, (this._rand() - 0.5) * 0.6,
+          0.32 + this._rand() * 0.22, fire ? 0.18 : 0.16, 0.04,
+          fire ? 1.8 : 0.95, fire ? 0.58 : 0.28, fire ? 0.12 : 1.75,
+          0, -0.3, 1.8, 0.3, SK_EMBER, 1
+        );
+      }
+    }
+  }
+
+  // 4. Boss telegraph aura, rage glow embers & attack telegraph ground rings (scaled to 5x boss!)
+  emitBosses(dt, bosses, camPos) {
+    if (!bosses || !bosses.size || !camPos) return;
+    this._bossAcc += dt * (this.compact ? 14 : 32);
+    const steps = this._bossAcc | 0;
+    if (steps <= 0) return;
+    this._bossAcc -= steps;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    for (const b of bosses.values()) {
+      if (!b.st) continue;
+      const sz = Math.max(1, b.size || 1);
+      const dx = b.p[0] - cx, dy = b.p[1] - cy, dz = b.p[2] - cz;
+      if (dx * dx + dy * dy + dz * dz > (60 * Math.sqrt(sz)) ** 2) continue;
+      const rage = b.hp < 0.45;
+      const atk = b.atk || 0;
+      // Telegraph ground pulse ring on attack transition
+      if (atk > 0 && atk !== b._vfxAtk) {
+        b._vfxAtk = atk;
+        const r0 = 1.1 * sz, r1 = (atk === 3 ? 4.8 : 3.6) * sz;
+        if (atk === 1) this.spawnRing(b.p[0], b.p[1] + 0.18, b.p[2], 0, 1, 0, r0, r1, 0.55, 1.9, 0.62, 0.14);
+        else if (atk === 2) this.spawnRing(b.p[0], b.p[1] + 0.18, b.p[2], 0, 1, 0, r0, r1 * 1.15, 0.65, 1.35, 0.25, 2.0);
+        else if (atk === 3) this.spawnRing(b.p[0], b.p[1] + 0.18, b.p[2], 0, 1, 0, r0 * 0.8, r1, 0.50, 2.0, 0.22, 0.18);
+      } else if (atk === 0) {
+        b._vfxAtk = 0;
+      }
+      // Rising rage / telegraph aura motes scaled to boss size
+      const n = Math.min(4, Math.max(1, Math.round(steps * (rage ? 1.5 : 0.75) * (atk > 0 ? 1.35 : 1))));
+      for (let i = 0; i < n; i++) {
+        const a = this._rand() * 6.283;
+        const rad = (0.9 + this._rand() * 1.45) * sz;
+        const h = this._rand() * 3.2 * sz;
+        const cr = atk === 1 ? 2.1 : rage ? 2.1 : 1.15;
+        const cg = atk === 1 ? 0.65 : rage ? 0.22 : 0.28;
+        const cb = atk === 2 ? 2.2 : rage ? 0.45 : 1.95;
+        this._spawnSoft(
+          b.p[0] + Math.cos(a) * rad, b.p[1] + 0.2 + h, b.p[2] + Math.sin(a) * rad,
+          Math.cos(a) * 0.4 * sz, (0.9 + this._rand() * 1.4) * Math.sqrt(sz), Math.sin(a) * 0.4 * sz,
+          0.85 + this._rand() * 0.75, 0.14 * Math.sqrt(sz), 0.03 * Math.sqrt(sz),
+          cr, cg, cb, 0, -0.6, 0.9, 0.6, SK_EMBER, 1
+        );
+      }
+    }
+  }
+
+  // 5. Crisp loot-beacon shimmer particles for relics, weapons, chests, idols, hearts, and nearby drops
+  emitLootBeacons(dt, worldLoot, taken, uses, got, drops, camPos) {
+    if (!camPos) return;
+    this._lootAcc += dt * (this.compact ? 6 : 16);
+    const steps = this._lootAcc | 0;
+    if (steps <= 0) return;
+    this._lootAcc -= steps;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    const maxD2 = this.compact ? 484 : 900; // 22m / 30m
+    let budget = steps;
+
+    // Priority 1: relics ('j') & weapons ('w')
+    if (worldLoot) {
+      for (let i = 0; i < worldLoot.length && budget > 0; i++) {
+        if (taken.has(i)) continue;
+        const l = worldLoot[i];
+        if (l.k !== 'j' && l.k !== 'w' && l.k !== 'k' && l.k !== 'u') continue;
+        const dx = l.p[0] - cx, dy = l.p[1] - cy, dz = l.p[2] - cz;
+        if (dx * dx + dy * dy + dz * dz > maxD2) continue;
+        if (this._rand() > 0.35) continue;
+        const a = this._rand() * 6.283, r = 0.08 + this._rand() * 0.26;
+        const isRelic = l.k === 'j';
+        const isHeart = l.k === 'k';
+        this._spawnSoft(
+          l.p[0] + Math.cos(a) * r, l.p[1] + 0.18 + this._rand() * 0.35, l.p[2] + Math.sin(a) * r,
+          (this._rand() - 0.5) * 0.12, 0.55 + this._rand() * 0.55, (this._rand() - 0.5) * 0.12,
+          0.95 + this._rand() * 0.65, isRelic ? 0.11 : 0.085, 0.02,
+          isRelic ? 1.55 : isHeart ? 1.9 : 1.75,
+          isRelic ? 0.92 : isHeart ? 0.32 : 1.38,
+          isRelic ? 2.1 : isHeart ? 0.45 : 0.52,
+          0, -0.15, 0.9, 0.22, SK_LOOT, 0
+        );
+        budget--;
+      }
+    }
+
+    // Priority 2: unopened chests, idols, hearts
+    if (uses && budget > 0) {
+      for (let i = 0; i < uses.length && budget > 0; i++) {
+        const u = uses[i];
+        if ((u.kind !== 'chest' && u.kind !== 'idol' && u.kind !== 'heart') || got?.has(u.id)) continue;
+        const dx = u.p[0] - cx, dy = u.p[1] - cy, dz = u.p[2] - cz;
+        if (dx * dx + dy * dy + dz * dz > maxD2) continue;
+        if (this._rand() > 0.4) continue;
+        const a = this._rand() * 6.283, r = 0.15 + this._rand() * 0.42;
+        const isChest = u.kind === 'chest';
+        this._spawnSoft(
+          u.p[0] + Math.cos(a) * r, u.p[1] + (isChest ? -0.35 : 0.2) + this._rand() * 0.4, u.p[2] + Math.sin(a) * r,
+          0, 0.48 + this._rand() * 0.45, 0,
+          1.1 + this._rand() * 0.7, 0.10, 0.02,
+          isChest ? 1.75 : 1.45, isChest ? 1.30 : 0.62, isChest ? 0.45 : 2.05,
+          0, -0.12, 0.8, 0.24, SK_LOOT, 0
+        );
+        budget--;
+      }
+    }
+
+    // Priority 3: live enemy drops
+    if (drops && budget > 0) {
+      for (const d of drops.values()) {
+        if (budget <= 0) break;
+        const dx = d.p[0] - cx, dy = d.p[1] - cy, dz = d.p[2] - cz;
+        if (dx * dx + dy * dy + dz * dz > maxD2) continue;
+        if (this._rand() > 0.35) continue;
+        const a = this._rand() * 6.283, r = this._rand() * 0.24;
+        const cr = d.k === 'e' ? 0.35 : d.k === 'r' ? 0.65 : d.k === 'h' || d.k === 'k' ? 1.85 : 1.75;
+        const cg = d.k === 'e' ? 1.75 : d.k === 'r' ? 1.35 : d.k === 'h' || d.k === 'k' ? 0.45 : 1.35;
+        const cb = d.k === 'e' ? 0.95 : d.k === 'r' ? 1.95 : d.k === 'h' || d.k === 'k' ? 0.42 : 0.45;
+        this._spawnSoft(
+          d.p[0] + Math.cos(a) * r, d.p[1] + 0.14, d.p[2] + Math.sin(a) * r,
+          0, 0.5 + this._rand() * 0.4, 0,
+          0.85 + this._rand() * 0.45, 0.08, 0.015,
+          cr, cg, cb, 0, -0.12, 1.0, 0.18, SK_LOOT, 0
+        );
+        budget--;
+      }
+    }
+  }
+
+  // 6. Dream sunlit dust motes, Nightmare eerie ash, and Orchard cavern drifting indoor cloud wisps
+  emitAtmosphere(dt, camPos, inRoom, mood, ambientLight, world) {
+    if (!camPos) return;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+
+    // Sunlit dust motes (Dream mode in lit spaces) / Cold eerie ash (Nightmare mode)
+    this._moteAcc += dt * (this.compact ? 4.5 : 13.0);
+    const mSteps = this._moteAcc | 0;
+    if (mSteps > 0) {
+      this._moteAcc -= mSteps;
+      const bright = ambientLight > 0.09;
+      for (let i = 0; i < Math.min(3, mSteps); i++) {
+        const a = this._rand() * 6.283;
+        const rad = 1.6 + this._rand() * (this.compact ? 9.5 : 14.5);
+        const px = cx + Math.cos(a) * rad;
+        const py = cy + (this._rand() - 0.35) * 4.8;
+        const pz = cz + Math.sin(a) * rad;
+        if (world && world.at(px, py, pz)) continue;
+        if (mood < 0.5 && bright) {
+          // Dream sunlit golden-white dust mote
+          this._spawnSoft(
+            px, py, pz,
+            (this._rand() - 0.5) * 0.14, 0.04 + this._rand() * 0.10, (this._rand() - 0.5) * 0.14,
+            4.2 + this._rand() * 3.4, 0.032 + this._rand() * 0.038, 0.022,
+            1.15, 1.04, 0.82, 0, 0, 0.25, 0.18, SK_MOTE, 0
+          );
+        } else if (mood >= 0.5) {
+          // Nightmare sparse cold ash mote
+          this._spawnSoft(
+            px, py + 1.2, pz,
+            (this._rand() - 0.5) * 0.22, -0.16 - this._rand() * 0.14, (this._rand() - 0.5) * 0.22,
+            3.6 + this._rand() * 2.8, 0.04 + this._rand() * 0.035, 0.02,
+            0.48, 0.54, 0.62, 0.34, 0, 0.35, 0.24, SK_MOTE, 0
+          );
+        }
+      }
+    }
+
+    // Orchard cavern & high sky-vault soft drifting indoor cloud wisps
+    const isOrchardSky = !!(inRoom && ((inRoom.garden && (inRoom.b[3] - inRoom.b[2] > 24 || inRoom.m?.[2] === 20 || inRoom.m?.[2] === 22)) || (inRoom.th === 'sky' && inRoom.b[3] - inRoom.b[2] > 16)));
+    if (isOrchardSky) {
+      this._cloudAcc += dt * (this.compact ? 1.8 : 4.6);
+      const cSteps = this._cloudAcc | 0;
+      if (cSteps > 0) {
+        this._cloudAcc -= cSteps;
+        const b = inRoom.b;
+        const ceilY = b[3];
+        const floorY = b[2];
+        for (let i = 0; i < Math.min(2, cSteps); i++) {
+          const px = b[0] + 4 + this._rand() * Math.max(4, (b[1] - b[0]) - 8);
+          const pz = b[4] + 4 + this._rand() * Math.max(4, (b[5] - b[4]) - 8);
+          const highLayer = this._rand() < 0.72;
+          const py = highLayer
+            ? ceilY - 6 - this._rand() * Math.min(18, (ceilY - floorY) * 0.35)
+            : floorY + 11 + this._rand() * 14;
+          const tint = 1 - mood * 0.45;
+          this._spawnSoft(
+            px, py, pz,
+            0.35 + this._rand() * 0.45, (this._rand() - 0.5) * 0.06, (this._rand() - 0.5) * 0.18,
+            8.5 + this._rand() * 6.5,
+            highLayer ? 3.8 + this._rand() * 2.6 : 2.2 + this._rand() * 1.4,
+            highLayer ? 7.2 + this._rand() * 3.8 : 4.2 + this._rand() * 2.0,
+            0.84 * tint, 0.90 * tint, 0.96 * tint,
+            (highLayer ? 0.11 : 0.065) * (1 - mood * 0.35),
+            0, 0.08, 0.14, SK_CLOUD, 0
+          );
+        }
+      }
+    }
+  }
+
+  // ---- Update simulation & GPU buffers (zero allocations!) ----
+
+  update(dt, world) {
+    const h = Math.min(0.1, Math.max(0.001, dt));
+    this._time += h;
+    if (this._muzzleT > 0) this._muzzleT = Math.max(0, this._muzzleT - h);
+
+    // Update soft particles
+    for (let i = this.sCount - 1; i >= 0; i--) {
+      const age = this.sage[i] + h;
+      if (age >= this.slife[i]) {
+        const last = --this.sCount;
+        if (i !== last) {
+          this.spx[i] = this.spx[last]; this.spy[i] = this.spy[last]; this.spz[i] = this.spz[last];
+          this.svx[i] = this.svx[last]; this.svy[i] = this.svy[last]; this.svz[i] = this.svz[last];
+          this.sage[i] = this.sage[last]; this.slife[i] = this.slife[last];
+          this.ss0[i] = this.ss0[last]; this.ss1[i] = this.ss1[last];
+          this.scr[i] = this.scr[last]; this.scg[i] = this.scg[last]; this.scb[i] = this.scb[last];
+          this.salpha[i] = this.salpha[last]; this.sgrav[i] = this.sgrav[last];
+          this.sdrag[i] = this.sdrag[last]; this.sturb[i] = this.sturb[last];
+          this.skind[i] = this.skind[last];
+        }
+        continue;
+      }
+      this.sage[i] = age;
+      const damp = Math.exp(-this.sdrag[i] * h);
+      const tb = this.sturb[i];
+      let vx = this.svx[i] * damp;
+      let vy = (this.svy[i] - this.sgrav[i] * h) * damp;
+      let vz = this.svz[i] * damp;
+      if (tb > 0) {
+        const ph = this._time * 2.1 + i * 1.73;
+        vx += Math.sin(ph) * tb * h;
+        vz += Math.cos(ph * 0.87) * tb * h;
+      }
+      this.svx[i] = vx; this.svy[i] = vy; this.svz[i] = vz;
+      this.spx[i] += vx * h; this.spy[i] += vy * h; this.spz[i] += vz * h;
+    }
+
+    // Update solid sparks / droplets / debris
+    for (let i = this.kCount - 1; i >= 0; i--) {
+      const age = this.kage[i] + h;
+      if (age >= this.klife[i]) {
+        const last = --this.kCount;
+        if (i !== last) {
+          this.kpx[i] = this.kpx[last]; this.kpy[i] = this.kpy[last]; this.kpz[i] = this.kpz[last];
+          this.kvx[i] = this.kvx[last]; this.kvy[i] = this.kvy[last]; this.kvz[i] = this.kvz[last];
+          this.kage[i] = this.kage[last]; this.klife[i] = this.klife[last];
+          this.ksize[i] = this.ksize[last]; this.krot[i] = this.krot[last];
+          this.kcr[i] = this.kcr[last]; this.kcg[i] = this.kcg[last]; this.kcb[i] = this.kcb[last];
+          this.kglow[i] = this.kglow[last]; this.kgrav[i] = this.kgrav[last];
+          this.kbounce[i] = this.kbounce[last]; this.kstretch[i] = this.kstretch[last];
+        }
+        continue;
+      }
+      this.kage[i] = age;
+      let vx = this.kvx[i], vy = this.kvy[i] - this.kgrav[i] * h, vz = this.kvz[i];
+      let px = this.kpx[i] + vx * h, py = this.kpy[i] + vy * h, pz = this.kpz[i] + vz * h;
+      const bo = this.kbounce[i];
+      if (world && bo > 0.01 && world.at(px, py, pz)) {
+        if (world.at(px, this.kpy[i], this.kpz[i])) { px = this.kpx[i]; vx *= -bo; }
+        if (world.at(this.kpx[i], py, this.kpz[i])) { py = this.kpy[i]; vy *= -bo; vx *= 0.78; vz *= 0.78; }
+        if (world.at(this.kpx[i], this.kpy[i], pz)) { pz = this.kpz[i]; vz *= -bo; }
+      }
+      this.kpx[i] = px; this.kpy[i] = py; this.kpz[i] = pz;
+      this.kvx[i] = vx; this.kvy[i] = vy; this.kvz[i] = vz;
+      this.krot[i] += h * 6.0;
+    }
+
+    // Update glowing tracers
+    for (let i = this.tCount - 1; i >= 0; i--) {
+      const age = this.tage[i] + h;
+      if (age >= this.tlife[i]) {
+        const last = --this.tCount;
+        if (i !== last) {
+          this.tax[i] = this.tax[last]; this.tay[i] = this.tay[last]; this.taz[i] = this.taz[last];
+          this.tbx[i] = this.tbx[last]; this.tby[i] = this.tby[last]; this.tbz[i] = this.tbz[last];
+          this.tage[i] = this.tage[last]; this.tlife[i] = this.tlife[last];
+          this.twidth[i] = this.twidth[last];
+          this.tcr[i] = this.tcr[last]; this.tcg[i] = this.tcg[last]; this.tcb[i] = this.tcb[last];
+        }
+        continue;
+      }
+      this.tage[i] = age;
+    }
+
+    // Update shockwave rings
+    for (let i = this.rCount - 1; i >= 0; i--) {
+      const age = this.rage[i] + h;
+      if (age >= this.rlife[i]) {
+        const last = --this.rCount;
+        if (i !== last) {
+          this.rpx[i] = this.rpx[last]; this.rpy[i] = this.rpy[last]; this.rpz[i] = this.rpz[last];
+          this.rnx[i] = this.rnx[last]; this.rny[i] = this.rny[last]; this.rnz[i] = this.rnz[last];
+          this.rage[i] = this.rage[last]; this.rlife[i] = this.rlife[last];
+          this.rr0[i] = this.rr0[last]; this.rr1[i] = this.rr1[last];
+          this.rcr[i] = this.rcr[last]; this.rcg[i] = this.rcg[last]; this.rcb[i] = this.rcb[last];
+        }
+        continue;
+      }
+      this.rage[i] = age;
+    }
+  }
+
+  // Push pooled particles into Cubes & Soft, and update InstancedMeshes
+  drawCubesInto(cubes) {
+    for (let i = 0; i < this.kCount; i++) {
+      const u = this.kage[i] / this.klife[i];
+      const fade = Math.min(1, (1 - u) * 2.4);
+      const sz = this.ksize[i] * (0.4 + 0.6 * fade);
+      const st = this.kstretch[i];
+      if (st > 1.05) {
+        const vx = this.kvx[i], vy = this.kvy[i], vz = this.kvz[i];
+        const sp = Math.hypot(vx, vy, vz) || 1;
+        const pitch = -Math.asin(Math.max(-1, Math.min(1, vy / sp)));
+        const yaw = Math.atan2(vx, vz);
+        const len = Math.min(st, 1 + sp * 0.45);
+        cubes.add(this.kpx[i], this.kpy[i], this.kpz[i], sz, this.kcr[i], this.kcg[i], this.kcb[i], this.kglow[i] * fade, pitch, yaw, 0.75, 0.75, len);
+      } else {
+        const r = this.krot[i];
+        cubes.add(this.kpx[i], this.kpy[i], this.kpz[i], sz, this.kcr[i], this.kcg[i], this.kcb[i], this.kglow[i] * fade, r, r * 0.7, 1, 1, 1);
+      }
+    }
+  }
+
+  drawSoftInto(soft) {
+    for (let i = 0; i < this.sCount; i++) {
+      const u = this.sage[i] / this.slife[i];
+      const fadeIn = Math.min(1, u * 5.0);
+      const fadeOut = Math.max(0, 1 - u);
+      const env = fadeIn * fadeOut;
+      const sz = this.ss0[i] + (this.ss1[i] - this.ss0[i]) * u;
+      let mult = env;
+      const kind = this.skind[i];
+      if (kind === SK_EMBER || kind === SK_LOOT || kind === SK_MOTE) {
+        // Subtle organic twinkle / ember flicker
+        mult *= 0.72 + 0.28 * Math.sin(this._time * (kind === SK_MOTE ? 2.8 : 11.0) + i * 3.17);
+      }
+      const a = this.salpha[i];
+      if (a <= 0) {
+        // Additive glow sprite (Soft treats a <= 0 as additive)
+        soft.add(this.spx[i], this.spy[i], this.spz[i], sz, this.scr[i] * mult, this.scg[i] * mult, this.scb[i] * mult, 0);
+      } else {
+        soft.add(this.spx[i], this.spy[i], this.spz[i], sz, this.scr[i], this.scg[i], this.scb[i], a * env);
+      }
+    }
+  }
+
+  syncMeshes() {
+    // Update glowing tracer InstancedMesh
+    if (this.tracerMesh) {
+      const n = this.tCount;
+      this.tracerMesh.count = n;
+      this.tracerMesh.visible = n > 0;
+      if (n > 0) {
+        for (let i = 0; i < n; i++) {
+          const u = this.tage[i] / this.tlife[i];
+          const dx = this.tbx[i] - this.tax[i];
+          const dy = this.tby[i] - this.tay[i];
+          const dz = this.tbz[i] - this.taz[i];
+          const total = Math.hypot(dx, dy, dz) || 0.01;
+          const segLen = Math.min(total, Math.max(2.2, total * 0.42));
+          const head = Math.min(1.0, u * 1.55 + 0.12);
+          const tail = Math.max(0.0, head - segLen / total);
+          const drawLen = Math.max(0.25, (head - tail) * total);
+          _v1.set(this.tax[i] + dx * tail, this.tay[i] + dy * tail, this.taz[i] + dz * tail);
+          _v2.set(dx / total, dy / total, dz / total);
+          _q1.setFromUnitVectors(_zAxis, _v2);
+          const w = this.twidth[i] * (1 - u * 0.45);
+          _v3.set(w, w, drawLen);
+          _m4.compose(_v1, _q1, _v3);
+          this.tracerMesh.setMatrixAt(i, _m4);
+          this.tColAttr.setXYZW(i, this.tcr[i], this.tcg[i], this.tcb[i], (1 - u) * (1 - u * 0.35));
+        }
+        const im = this.tracerMesh.instanceMatrix;
+        im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = true;
+        this.tColAttr.clearUpdateRanges(); this.tColAttr.addUpdateRange(0, n * 4); this.tColAttr.needsUpdate = true;
+      }
+    }
+
+    // Update expanding shockwave ring InstancedMesh
+    if (this.ringMesh) {
+      const n = this.rCount;
+      this.ringMesh.count = n;
+      this.ringMesh.visible = n > 0;
+      if (n > 0) {
+        for (let i = 0; i < n; i++) {
+          const u = this.rage[i] / this.rlife[i];
+          const ease = 1 - (1 - u) * (1 - u);
+          const rad = this.rr0[i] + (this.rr1[i] - this.rr0[i]) * ease;
+          _v1.set(this.rpx[i], this.rpy[i], this.rpz[i]);
+          _v2.set(this.rnx[i], this.rny[i], this.rnz[i]);
+          _q1.setFromUnitVectors(_zAxis, _v2);
+          _v3.set(rad, rad, rad);
+          _m4.compose(_v1, _q1, _v3);
+          this.ringMesh.setMatrixAt(i, _m4);
+          const a = (1 - u) * (1 - u);
+          this.rColAttr.setXYZW(i, this.rcr[i], this.rcg[i], this.rcb[i], a);
+        }
+        const im = this.ringMesh.instanceMatrix;
+        im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = true;
+        this.rColAttr.clearUpdateRanges(); this.rColAttr.addUpdateRange(0, n * 4); this.rColAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  // Update volumetric flashlight cone transform & subtle halo strength for current viewport
+  setFlashlightCone(originX, originY, originZ, dirX, dirY, dirZ, power, rayDist, hasRaymarchGloss) {
+    if (!this.coneMesh) return;
+    if (power < 0.015 || !fin(originX, originY, originZ) || !fin(dirX, dirY, dirZ)) {
+      this.coneMesh.visible = false;
+      this.coneMat.uniforms.uConeK.value = 0;
+      return;
+    }
+    const len = Math.max(1.4, Math.min(15.5, (rayDist || 12) + 0.4));
+    const rad = len * 0.46; // smooth soft ~25 deg half-angle volumetric envelope
+    _v1.set(originX, originY, originZ);
+    _v2.set(dirX, dirY, dirZ).normalize();
+    _q1.setFromUnitVectors(_zAxis, _v2);
+    this.coneMesh.position.copy(_v1);
+    this.coneMesh.quaternion.copy(_q1);
+    this.coneMesh.scale.set(rad, rad, len);
+    this.coneMesh.updateMatrixWorld();
+    const baseK = hasRaymarchGloss ? 0.036 : 0.068;
+    this.coneMat.uniforms.uConeK.value = Math.min(0.11, baseK * Math.min(1.3, power));
+    this.coneMesh.visible = true;
+  }
+
+  // Update first-person muzzle flash mesh in gunScene for active player
+  setGunMuzzle(activeWeaponMesh, w) {
+    if (!this.muzzleMesh) return;
+    if (this._muzzleT <= 0 || !activeWeaponMesh || !activeWeaponMesh.visible || w !== this._muzzleW || w >= 3) {
+      this.muzzleMesh.visible = false;
+      return;
+    }
+    const k = this._muzzleT / this._muzzleMax;
+    const zOff = w === 1 ? 0.50 : 0.25;
+    const yOff = w === 1 ? 0.045 : 0.055;
+    this.muzzleMesh.position.set(
+      activeWeaponMesh.position.x,
+      activeWeaponMesh.position.y + yOff,
+      activeWeaponMesh.position.z + zOff
+    );
+    this.muzzleMesh.rotation.set(0, 0, this._muzzleRoll);
+    const sc = (w === 1 ? 1.45 : 0.92) * (0.65 + 0.55 * k);
+    this.muzzleMesh.scale.setScalar(sc);
+    this.muzzleMat.uniforms.uFlashK.value = k * k * 1.4;
+    this.muzzleMesh.visible = true;
+  }
+
+  // Diagnostic / test summary
+  stats() {
+    return {
+      soft: this.sCount, softMax: this.sMax,
+      sparks: this.kCount, sparksMax: this.kMax,
+      tracers: this.tCount, tracersMax: this.tMax,
+      rings: this.rCount, ringsMax: this.rMax,
+      compact: this.compact,
+      weak: this.weak,
+    };
+  }
+}

@@ -64,6 +64,12 @@ On a trackpad or phone the gun fires by itself when it is aimed at something. Tu
 - `public/rooms-worker.js` works out how a changed room looks, away from the drawing. Weak graphics chips and phones draw with fewer lights and mirror steps; `#lite` or `#full` after the address forces either.
 - `tools/creatures.mjs` sculpts the figures into `public/creatures.bin`.
 
+Run `npm run setup:ui` at the repository root before starting the game. The wrist and start console share components from `public/instruments.js`. They import only the component, environment and surface entry points of the locked 3d-ui dependency. The game owns the renderer and frame loop. The setup command creates a local link at `public/3d-ui` that serves only its source modules. The release workflow resolves it for the standalone bundle.
+
+For rollback after setup, first run `test "$(readlink public/3d-ui)" = ../node_modules/3d-ui/src && unlink public/3d-ui`. If the link differs, stop and preserve it. Reverse the integration patch to restore the previous files.
+
+To upgrade, run `npm pack ../3d-ui --pack-destination deps` after bumping the library version, then `npm install --ignore-scripts ./deps/3d-ui-VERSION.tgz` using the new filename. Keep the matching archive and lockfile together. For live library development use `npm link ../3d-ui --no-save --ignore-scripts` and restore with `npm run setup:ui`.
+
 Build and run the server: `cd server && cargo run --release -- ../public 8666 ../save.json`
 
 Tests: `node tools/walk.mjs 200` walks from door to door and back in 200 chambers. `node tools/rooms.mjs <game address>` fills every room many times and checks that no doorway is shut off. `node tools/explore.mjs 1,2,3` walks up to every slide, rides it, and walks every level of those dungeons. `node tools/sealed.mjs 11` lists rooms nobody can enter. `node tools/party.mjs` plays a four-player game. Both use the `START DUNGEON` program in this folder; it is the built server (`server/target/release/dream-dungeon`, or your own cargo target folder).

@@ -1,5 +1,91 @@
 // every composed room there is: from the corner that sees most, lit, dark, and with the lamp
 export default async ({ ev, shot, wait, lit, send }) => { const O = process.env.OUT; for (let i = 0; i < 240 && !await ev('return !!window.__dd?.enter'); i++) await wait(250);
+  // Keep the title actions usable together before joining. Never submit feedback here.
+  const checkTitle = async width => {
+    const visible = await ev(`
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const buttons = ['#feedback', '#multiplayer', '#name', '#go'].map(id => document.querySelector(id));
+      const boxes = buttons.map(button => button?.getBoundingClientRect());
+      return boxes.every((b, i) => b && b.width > 0 && b.height > 0 &&
+        b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight &&
+        document.elementFromPoint(b.x + b.width/2, b.y + b.height/2) === buttons[i] &&
+        boxes.every((other, j) => i === j || (other && (b.right <= other.left || other.right <= b.left ||
+          b.bottom <= other.top || other.bottom <= b.top)))) &&
+        (!${width} || innerWidth === ${width});
+    `);
+    if (!visible) throw Error('Title controls missing or overlapping at ' + (width || 'default width'));
+  };
+  await checkTitle(0);
+  try {
+    for (const [width, height] of [[375, 667], [768, 1024]]) {
+      const result = await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      if (result.error) throw Error(result.error.message);
+      await checkTitle(width);
+      await shot(O + '/title-' + width + '.jpg');
+    }
+  } finally {
+    const result = await send('Emulation.clearDeviceMetricsOverride');
+    if (result.error) throw Error(result.error.message);
+  }
+  await checkTitle(0);
+  if (!await ev(`
+    const title = document.querySelector('#title');
+    let escaped = false;
+    const observe = () => { escaped = true; };
+    title.addEventListener('click', observe);
+    try {
+      document.querySelector('#feedback').click();
+      for (let i = 0; i < 80 && !document.querySelector('#rep textarea'); i++)
+        await new Promise(done => setTimeout(done, 100));
+      const input = document.querySelector('#rep textarea');
+      if (!input) return false;
+      input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      return !escaped && !document.querySelector('#rep') && !title.hidden &&
+        title.classList.contains('s-title') && window.__dd.locals.length === 0;
+    } finally { title.removeEventListener('click', observe); }
+  `)) throw Error('Feedback did not open and close independently of Play');
+  // A new solo player skips levels. Exercise the returning player's menu first.
+  for (let pass = 0; pass < 2; pass++) {
+    if (!await ev(`
+      const title = document.querySelector('#title');
+      const frame = () => new Promise(done => requestAnimationFrame(done));
+      const until = async predicate => {
+        const end = performance.now() + 30000;
+        do { await frame(); if (predicate()) return true; } while (performance.now() < end);
+        return false;
+      };
+      const full = location.hash.includes('full');
+      const proto = full && (await import(new URL('./deck.js', location.href).href)).Deck.prototype;
+      const render = proto && proto.render;
+      let panel;
+      try {
+        if (proto) proto.render = function (...args) {
+          render.apply(this, args);
+          panel = this.panel;
+        };
+        window.__dd.menu.scr = 'levels';
+        if (!await until(() => title.classList.contains('s-levels') &&
+          (!full || (panel && title.classList.contains('decked'))))) return false;
+        if (full) {
+          // Project the centre of the physical BACK key into the real title overlay.
+          const device = panel.devs[0];
+          const key = device.items.find(item => item.key && item.w === 88 && item.h === 38);
+          if (!key) return false;
+          const [clientX, clientY] = panel.spot(device, key.x+key.w/2, key.y+key.h/2, key.z);
+          const target = document.elementFromPoint(clientX, clientY);
+          if (!title.contains(target)) return false;
+          const fire = type => target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, clientY }));
+          fire('pointerdown');
+          if (panel.held?.it !== key || window.__dd.menu.scr !== 'title') return false;
+          fire(${pass} === 0 ? 'pointercancel' : 'pointerup');
+          if (panel.held || key.press) return false;
+        } else document.querySelector('#back').click();
+        return await until(() => title.classList.contains('s-title') && !title.classList.contains('decked') &&
+          !title.style.cursor && !title.hidden && window.__dd.locals.length === 0);
+      } finally { if (proto) proto.render = render; }
+    `)) throw Error('Back did not restore the title on pass ' + (pass + 1));
+    await checkTitle(0);
+  }
   const point = await ev(`
     const name = document.querySelector('#name'), go = document.querySelector('#go');
     name.value = 'Tess';

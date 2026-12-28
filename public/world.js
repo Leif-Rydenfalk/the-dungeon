@@ -9,7 +9,14 @@ export class Layout {
     for (const r of w.rooms) { r.t0 = 'a'; r.ax = 3; add(r, ...r.b); } for (const r of w.cuts) { r.t0 = 'a'; add(r, ...r.b); } for (const q of w.mass || []) { q.t0 = 'q'; add(q, ...q.b); } for (const s of w.solids) { s.t0 = 's'; if (s.t === 'c') add(s, s.x-s.r-1, s.x+s.r+1, s.y0, s.y1, s.z-s.r-1, s.z+s.r+1); else add(s, ...s.b); }
     for (const b of w.panes || []) add({ t0: 's', b, m: 36 }, ...b); // glass: you see through it and run into it
     this.slides.forEach(S => { for (let i = 0; i < S.n; i += 8) { const o = { t0: 't', C: S.C.slice(i, i+9), open: S.open.slice(i, i+9) }; const m = [0,1,2].map(j => [Math.min(...o.C.map(c => c[j]))-2.5, Math.max(...o.C.map(c => c[j]))+2.5]); add(o, ...m[0], ...m[1], ...m[2]); } });
-    this.pi = new Map(); this.li = new Map(); const put = (m, l, r) => { for (let x = fl((l[0]-r)/8); x <= fl((l[0]+r)/8); x++) for (let y = fl((l[1]-r)/8); y <= fl((l[1]+r)/8); y++) for (let z = fl((l[2]-r)/8); z <= fl((l[2]+r)/8); z++) { const k = K(x,y,z); m.has(k) || m.set(k, []); m.get(k).push(l); } }; for (const l of w.panels) put(this.pi, l, l[1]-l[1]+(l[5] > 2 ? 46 : 15)); for (const l of w.points) put(this.li, l, l[3]); }
+    this.cacheLimit = 5000;
+  }
+  // The client uses baked light. Only direct lighting needs the spatial tables.
+  get pi() { if (!this._pi) this.indexLights(); return this._pi; }
+  get li() { if (!this._li) this.indexLights(); return this._li; }
+  indexLights() {
+    const w = this.w;
+    this._pi = new Map(); this._li = new Map(); const put = (m, l, r) => { for (let x = fl((l[0]-r)/8); x <= fl((l[0]+r)/8); x++) for (let y = fl((l[1]-r)/8); y <= fl((l[1]+r)/8); y++) for (let z = fl((l[2]-r)/8); z <= fl((l[2]+r)/8); z++) { const k = K(x,y,z); m.has(k) || m.set(k, []); m.get(k).push(l); } }; for (const l of w.panels) put(this._pi, l, l[1]-l[1]+(l[5] > 2 ? 46 : 15)); for (const l of w.points) put(this._li, l, l[3]); }
   // things that come and go: only the 8 m pieces they touch are worked out again
   each8(l, f) { for (const o of l) for (let x = fl((o.b[0]-.1)/8); x <= fl((o.b[1]+.1)/8); x++) for (let y = fl((o.b[2]-.1)/8); y <= fl((o.b[3]+.1)/8); y++) for (let z = fl((o.b[4]-.1)/8); z <= fl((o.b[5]+.1)/8); z++) { const k = K(x,y,z), a = this.idx.get(k); if (a) f(a, o, this.cache.get(k), x, y, z); } }
   // a piece already worked out is only painted over; what was there before is kept beside it
@@ -21,10 +28,14 @@ export class Layout {
   tube(x, y, z, L) { let d = 9; for (const t of L.t) for (let i = 0; i < t.C.length; i++) { if (t.open[i]) continue; const c = t.C[i], q = (c[0]-x)**2+(c[1]-y)**2+(c[2]-z)**2; if (q < d) d = q; } return Math.sqrt(d); }
   solid(x, y, z, L) { for (const s of L.s) if (s.t === 'c' ? y > s.y0 && y < s.y1 && (x-s.x)**2+(z-s.z)**2 < s.r*s.r : x > s.b[0] && x < s.b[1] && y > s.b[2] && y < s.b[3] && z > s.b[4] && z < s.b[5]) return s.m; return 0; }
   make(X, Y, Z) { const o = new Uint8Array(4096), L = this.idx.get(K(X,Y,Z)); if (!L) return o.fill(4); for (let y = 0, i = 0; y < 16; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++, i++) { const px = X*8+x*.5+.25, py = Y*8+y*.5+.25, pz = Z*8+z*.5+.25, d = this.field(px,py,pz,L); let v = d < 0 ? 0 : this.m; if (v && L.t.length && this.tube(px,py,pz,L) < 2.3) v = 255; const s = (d < 0 || v === 255) && this.solid(px,py,pz,L); o[i] = s || v; } o.air = o.every(v => v === 0 || v === 255); return o; }
-  piece(X, Y, Z) { const k = K(X,Y,Z); if (k !== this.lk) { let c = this.cache.get(k); if (!c) { if (this.cache.size > 5000) this.cache.clear(); this.cache.set(k, c = this.make(X,Y,Z)); } this.lk = k; this.lc = c; } return this.lc; }
+  piece(X, Y, Z) { const k = K(X,Y,Z); if (k !== this.lk) { let c = this.cache.get(k); if (!c) { if (this.cache.size >= this.cacheLimit) {
+      // Retire one small batch so crossing the limit never flushes the whole world.
+      const oldest = this.cache.keys();
+      for (let i = 0; i < Math.min(64, this.cacheLimit); i++) this.cache.delete(oldest.next().value);
+    } this.cache.set(k, c = this.make(X,Y,Z)); } this.lk = k; this.lc = c; } return this.lc; }
   // how far a ray can jump: straight through any 8 m piece that is nothing but air
   skip(x, y, z, dx, dy, dz) { const X = fl(x/8), Y = fl(y/8), Z = fl(z/8); if (!this.piece(X,Y,Z).air) return 0; const a = dx > 0 ? (X*8+8-x)/dx : dx < 0 ? (X*8-x)/dx : 99, b = dy > 0 ? (Y*8+8-y)/dy : dy < 0 ? (Y*8-y)/dy : 99, c = dz > 0 ? (Z*8+8-z)/dz : dz < 0 ? (Z*8-z)/dz : 99; return Math.min(a,b,c)+.02; }
-  cell(x, y, z) { const X = x >> 4, Y = y >> 4, Z = z >> 4, k = K(X,Y,Z); if (k !== this.lk) { let c = this.cache.get(k); if (!c) { if (this.cache.size > 5000) this.cache.clear(); this.cache.set(k, c = this.make(X,Y,Z)); } this.lk = k; this.lc = c; } return this.lc[(x & 15)+16*(z & 15)+256*(y & 15)]; }
+  cell(x, y, z) { return this.piece(x >> 4, y >> 4, z >> 4)[(x & 15)+16*(z & 15)+256*(y & 15)]; }
   hard(x, y, z) { const v = this.cell(fl(x*2), fl(y*2), fl(z*2)); return v !== 0 && v !== 255; }
 los(a, b) { let dx = b[0]-a[0], dy = b[1]-a[1], dz = b[2]-a[2]; const l = Math.hypot(dx,dy,dz); if (l < .5) return true; dx /= l; dy /= l; dz /= l; for (let t = .40; t < l-.1;) { const x = a[0]+dx*t, y = a[1]+dy*t, z = a[2]+dz*t, k = this.skip(x,y,z,dx,dy,dz); if (k > 0) { t += k; continue; } if (this.hard(x,y,z)) return false; t += .42; } return true; }
   at8(m, p) { return m.get(K(fl(p[0]/8), fl(p[1]/8), fl(p[2]/8))) || []; }

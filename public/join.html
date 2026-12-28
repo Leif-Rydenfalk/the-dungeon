@@ -74,11 +74,18 @@ footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1.3em}
   <p id="say" role="status">Enter all six digits to join automatically.</p>
   <div id="last" aria-label="Recent games"></div>
 </section>
-<footer>Use the same code and name to keep your gear, gold and skills.<br>v0.2.0</footer>
+<footer>Use the same code and name to keep your gear, gold and skills.<br>v0.2.0<span id="revision"></span></footer>
 </main>
 <script>
 const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')];
 const here = location.pathname.replace(/\/?$/, '/'), valid = c => typeof c === 'string' && /^\d{6}$/.test(c);
+// A missing build marker must never prevent starting or joining a room.
+fetch(here+'release.txt', { cache: 'no-store', redirect: 'error' })
+  .then(r => r.ok ? r.text() : '')
+  .then(text => {
+    const revision = text.trim();
+    if (/^[0-9a-f]{40}$/.test(revision)) $('#revision').textContent = ' · '+revision.slice(0,8);
+  }).catch(() => {});
 const mem = {
   get() { try { return JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(valid); } catch { return []; } },
   add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} },

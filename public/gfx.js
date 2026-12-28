@@ -12,7 +12,8 @@ const [tN, tF] = noiseTex();
 export const U = { tN: { value: tN }, tF: { value: tF }, uTo: { value: new T.Vector4(0,0,0,0) }, uTM: { value: new T.Matrix4() }, tSh: { value: null }, uSh: { value: 0 }, uTd: { value: new T.Vector3(0,0,1) }, uL: { value: Array.from({ length: NL }, () => new T.Vector4()) }, uLC: { value: Array.from({ length: NL }, () => new T.Vector3()) }, uDark: { value: new T.Vector3(1,1,1) }, uZ: { value: new T.Vector2(-93,-1e5) }, uFog: { value: new T.Vector3(.01,.04,.06) }, uFogD: { value: 0.012 }, uTime: { value: 0 },
   tCol: { value: null }, tDep: { value: null }, uRes: { value: new T.Vector2(1,1) }, uVP: { value: new T.Vector4(0,0,1,1) }, uNF: { value: new T.Vector2(.06,900) } };
 // LITE: small graphics chips draw the same rooms with fewer moving lights, ripples on fewer walls and a shorter mirror. Set before the first picture
-export const LD = {}; export const setLite = () => { LD.LITE = 1; };
+export const LD = {}; let compactSurfaces = false;
+export const setLite = (compact = false) => { LD.LITE = 1; compactSurfaces = compact; };
 const COMMON = `
 #ifdef LITE
 #define LN 2
@@ -68,7 +69,7 @@ vec3 lava(vec2 p){ float t=uTime; vec2 w=vec2(fbm(p*.30+t*.010),fbm(p*.30+5.2-t*
 export const mk = (vs, fs, extra = {}, opt = {}) => new T.ShaderMaterial({ uniforms: { ...U, ...extra }, vertexShader: COMMON + vs, fragmentShader: '#define FRAG\n' + COMMON + 'uniform float uSh;' + fs.replace(/void main\(\) ?\{/, 'void main(){ if(uSh>.5){ gl_FragColor=vec4(0.); return; } '), defines: LD, ...opt });
 // ================================================================ surfaces. Painted once (tools/paint.mjs), kept in two stacks of pictures: colour, and slope with wetness
 export const LAYERS = 18; U.uA = { value: null }; U.uB = { value: null };
-export async function loadSurfaces(ren) { const n = Math.min(innerWidth, innerHeight) < 600 ? 512 : 1024, any = ren.capabilities.getMaxAnisotropy(), mkT = n => { const t = new T.WebGLArrayRenderTarget(n, n, LAYERS, { depthBuffer: false, generateMipmaps: false, minFilter: T.LinearMipmapLinearFilter, magFilter: T.LinearFilter, wrapS: T.RepeatWrapping, wrapT: T.RepeatWrapping, anisotropy: Math.min(LD.LITE ? 2 : 4, any) }); return t; }, to = [mkT(n), mkT(n/2)];
+export async function loadSurfaces(ren) { const n = compactSurfaces ? 256 : Math.min(innerWidth, innerHeight) < 600 ? 512 : 1024, any = ren.capabilities.getMaxAnisotropy(), mkT = n => { const t = new T.WebGLArrayRenderTarget(n, n, LAYERS, { depthBuffer: false, generateMipmaps: false, minFilter: T.LinearMipmapLinearFilter, magFilter: T.LinearFilter, wrapS: T.RepeatWrapping, wrapT: T.RepeatWrapping, anisotropy: Math.min(LD.LITE ? 2 : 4, any) }); return t; }, to = [mkT(n), mkT(compactSurfaces ? n : n/2)];
   const s = new T.Scene(), c = new T.OrthographicCamera(-1,1,1,-1,0,1), m = new T.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { t: { value: null }, o: { value: new T.Vector4(0,0,1,0) } }, vertexShader: 'varying vec2 u; uniform vec4 o; void main(){ u=clamp(uv,o.w*6.,1.-o.w*6.)*o.z+o.xy*o.z; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: 'varying vec2 u; uniform sampler2D t; void main(){ gl_FragColor=texture2D(t,u); }' }), q = new T.Mesh(new T.PlaneGeometry(2,2), m); q.frustumCulled = false; s.add(q);
   const pic = async (f, go = 0) => { for (;; go++) try { const im = new Image(); if (f !== 'small') im.fetchPriority = 'low'; im.src = `mat/${f}.webp${go ? '?'+go : ''}`; await im.decode(); return im; } catch (e) { if (go > 4) throw e; await new Promise(r => setTimeout(r, 400 << go)); } };
   const gl = ren.getContext(), mips = () => { for (const t of to) { ren.state.bindTexture(gl.TEXTURE_2D_ARRAY, ren.properties.get(t.texture).__webglTexture); gl.generateMipmap(gl.TEXTURE_2D_ARRAY); } ren.state.unbindTexture(); };
@@ -76,9 +77,17 @@ export async function loadSurfaces(ren) { const n = Math.min(innerWidth, innerHe
   // all of them small in one picture first, so the place can open. The sharp ones follow one at a time while somebody is already in it
   { const t = new T.Texture(await pic('small')); t.generateMipmaps = false; t.minFilter = T.LinearFilter; t.needsUpdate = true; for (let i = 0; i < LAYERS*2; i++) { m.uniforms.o.value.set(i%6, 5-(i/6|0), 1/6, .5/1536); lay(t, i/LAYERS|0, i%LAYERS); } m.uniforms.o.value.set(0, 0, 1, 0); ren.setRenderTarget(null); t.dispose(); }
   mips(); U.uA.value = to[0].texture; U.uB.value = to[1].texture;
+  // The atlas already has 256px color and normal tiles for every surface.
+  // Keep the material set and avoid 36 more decodes during play.
+  if (compactSurfaces) {
+    m.uniforms.t.value = null;
+    q.geometry.dispose();
+    m.dispose();
+    return async () => { performance.mark('sharp'); };
+  }
   // a sharp picture waits while rooms are on their way or the pictures on screen run long, but never more than four seconds
   const calm = async busy => { const from = performance.now(); let was = from, good = 0; while (good < 4 && performance.now()-from < 4000) { await new Promise(r => requestAnimationFrame(r)); const n = performance.now(); good = !busy() && n-was < 30 ? good+1 : 0; was = n; } };
-  return async busy => { let worst = 0; const all = ['a','n'].flatMap((k, w) => Array.from({ length: LAYERS }, (_, l) => [k, w, l])); const next = async () => { for (let q; q = all.shift();) { const [k, w, l] = q; await calm(busy); let im; try { im = await pic(k+l); im = await createImageBitmap(im, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => im); } catch { continue; } await calm(busy); const t = new T.Texture(im), z = to[w].width < im.width; t.generateMipmaps = z; t.minFilter = z ? T.LinearMipmapLinearFilter : T.LinearFilter; t.needsUpdate = true; const t0 = performance.now(); lay(t, w, l); ren.setRenderTarget(null); t.dispose(); im.close?.(); worst = Math.max(worst, performance.now()-t0); } }; await Promise.all([next(), next()]); await new Promise(r => requestAnimationFrame(r)); mips(); m.dispose(); performance.mark('sharp', { detail: worst }); }; }
+  return async busy => { let worst = 0; const all = ['a','n'].flatMap((k, w) => Array.from({ length: LAYERS }, (_, l) => [k, w, l])); const next = async () => { for (let q; q = all.shift();) { const [k, w, l] = q; await calm(busy); let im; try { im = await pic(k+l); im = await createImageBitmap(im, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).catch(() => im); } catch { continue; } await calm(busy); const t = new T.Texture(im), z = to[w].width < im.width; t.generateMipmaps = z; t.minFilter = z ? T.LinearMipmapLinearFilter : T.LinearFilter; t.needsUpdate = true; const t0 = performance.now(); lay(t, w, l); ren.setRenderTarget(null); t.dispose(); im.close?.(); worst = Math.max(worst, performance.now()-t0); } }; await Promise.all([next(), next()]); await new Promise(r => requestAnimationFrame(r)); mips(); q.geometry.dispose(); m.dispose(); performance.mark('sharp', { detail: worst }); }; }
 export const SURF = `
 uniform sampler2DArray uA,uB; vec3 A,E,Nn; float G;
 const int LY[23]=int[23](10,10,3,13,6,7,8,9,12,11,10,10,5,11,10,10,0,4,14,15,17,16,17);

@@ -26,7 +26,7 @@ use gen::{Gen, Grid, Rng};
 #[derive(Clone)]
 struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], fine: [i64; 4], unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
-struct Boss { id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
+struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
 struct Drop { ready: f64, id: u32, k: char, p: V3, from: V3, n: i64 }
 struct Lift { id: String, x: [f32; 2], z: [f32; 2], y0: f32, y1: f32, y: f32, speed: f32, dir: f32, wait: f32 }
@@ -46,14 +46,14 @@ impl Turns {
 struct Game {
     loot: loot::Loot,
     lvl: Value, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
-    players: Vec<Player>, mobs: Vec<Mob>, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
+    players: Vec<Player>, mobs: Vec<Mob>, sleeping: Vec<Mob>, nightmare: bool, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
     taken: HashSet<usize>, veins: HashMap<usize, i64>, doors: HashSet<String>, lamps: [bool; 3], dark: [bool; 3], dark_cd: f32, hunt_cd: f32, zones: [f32; 2], voids: Vec<[f32; 5]>, leaf: HashMap<(i32, i32, i32), Vec<([f32; 6], String)>>, crumbs: HashMap<u32, std::collections::VecDeque<V3>>, crumb_t: f32, 
-    turns_at: Turns, elev: f32, won: bool, time: f64, pvp: bool, turns: bool, turn: u32, dirty: bool, save_dirty: bool,
+    turns_at: Turns, elev: f32, won: bool, time: f64, pvp: bool, turns: bool, turn: u32, dirty: bool, save_dirty: bool, stopping: bool,
     conns: HashMap<u64, mpsc::Sender<String>>, lob: HashMap<u64, Vec<(String, i64)>>,
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 15; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 16; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 /* nobody is hurt: for looking at rooms and taking pictures of them */
@@ -66,22 +66,35 @@ impl Game {
     }
     fn from_level(seed: u64, lvl: Value) -> Self {
         let g = Grid::new(lvl.clone());
-        let turns_at = Turns::new(&lvl); let mut s = Game { loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, conns: HashMap::new(), lob: HashMap::new() };
-        s.populate(); s
+        let turns_at = Turns::new(&lvl); let mut s = Game { loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], sleeping: vec![], nightmare: false, bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, stopping: false, conns: HashMap::new(), lob: HashMap::new() };
+        s.populate(); s.sleeping = std::mem::take(&mut s.mobs); s
     }
     fn populate(&mut self) {
         let l = self.lvl.clone(); let f = |v: &Value| v.as_f64().unwrap_or(0.0) as f32; self.zones = [f(&l["zones"][0]), f(&l["zones"][1])]; self.voids = l["voids"].as_array().into_iter().flatten().map(|v| [f(&v["b"][0]), f(&v["b"][1]), f(&v["b"][2]), f(&v["b"][3]), f(&v["y"])]).collect();
         for d in l["doors"].as_array().unwrap() { let b = [f(&d["x"][0]), f(&d["x"][1]), f(&d["y"][0]), f(&d["y"][1]), f(&d["z"][0]), f(&d["z"][1])]; let c = |v: f32| (v/4.0).floor() as i32; for x in c(b[0])..=c(b[1]) { for y in c(b[2])..=c(b[3]) { for z in c(b[4])..=c(b[5]) { self.leaf.entry((x, y, z)).or_default().push((b, d["id"].as_str().unwrap().into())) } } } }
         for (i, m) in l["monsters"].as_array().unwrap().iter().enumerate() { if i%5 > 1 { continue } /* few, and every one of them a danger */ let k = m["k"].as_str().unwrap().chars().next().unwrap(); self.mob(k, v3(&m["p"]), false); }
-        for b in l["bosses"].as_array().unwrap() { let p = v3(&b["p"]); let hp = b["hp"].as_f64().unwrap() as f32; let id = b["id"].as_i64().unwrap(); let name = b["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(["", "THE WARDEN OF THE FIRST DARK", "THE ONE THEY BUILT IT FOR", "THE LAST GOD"][id.clamp(1, 3) as usize]); self.bosses.push(Boss { id, name: name.into(), p, home: b["home"].clone(), start: p, floor: b["floor"].as_f64().unwrap() as f32, hp, max: hp, st: 0, yaw: std::f32::consts::PI, t: 0.0, atk: 0, n: 0, to: p, vy: 0.0, dead: false }); }
+        for b in l["bosses"].as_array().unwrap() { let p = v3(&b["p"]); let hp = b["hp"].as_f64().unwrap() as f32; let id = b["id"].as_i64().unwrap(); let name = b["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(["", "THE WARDEN OF THE FIRST DARK", "THE ONE THEY BUILT IT FOR", "THE LAST GOD"][id.clamp(1, 3) as usize]); self.bosses.push(Boss { scale: b["scale"].as_f64().unwrap_or(1.0).clamp(1.0, 5.0) as f32, id, name: name.into(), p, home: b["home"].clone(), start: p, floor: b["floor"].as_f64().unwrap() as f32, hp, max: hp, st: 0, yaw: std::f32::consts::PI, t: 0.0, atk: 0, n: 0, to: p, vy: 0.0, dead: false }); }
         for f in l["lifts"].as_array().unwrap() { let q = |k: &str, i: usize| f[k][i].as_f64().unwrap() as f32; let y0 = f["y0"].as_f64().unwrap() as f32; self.lifts.push(Lift { id: f["id"].as_str().unwrap().into(), x: [q("x",0), q("x",1)], z: [q("z",0), q("z",1)], y0, y1: f["y1"].as_f64().unwrap() as f32, y: y0, speed: f["speed"].as_f64().unwrap() as f32, dir: 0.0, wait: 0.0 }); }
     }
     fn mob(&mut self, k: char, p: V3, temp: bool) { let hp = match k { 'c' => 34.0, 's' => 50.0, 'n' => 1100.0, _ => 170.0 }; let id = self.id(); let yaw = self.rng.r(0.0, 6.28); self.mobs.push(Mob { id, k, p, vy: 0.0, yaw, hp, max: hp, awake: temp, cd: 1.0, atk: 0.0, temp, push: [0.0; 3], at: p, lost: 0.0, said: 0.0 }); }
     fn id(&mut self) -> u32 { self.next += 1; self.next }
     fn zone(&self, y: f32) -> usize { if y > self.zones[0] { 0 } else if y > self.zones[1] { 1 } else { 2 } }
-    fn night(&self) -> bool { self.dark.iter().any(|d| *d) }
-    /// one of them is at home once its level has gone dark
-    fn home(&self, i: usize) -> bool { self.dark[i.min(2)] && !self.bosses[i].dead }
+    fn set_nightmare(&mut self, enabled: bool) {
+        if enabled == self.nightmare { return }
+        if !enabled {
+            self.mobs.retain(|m| !m.temp);
+            self.shots.retain(|s| !matches!(s.k, 's' | 'b'));
+            self.crumbs.clear();
+        }
+        // Keep one roster. Dormant monsters cannot move, absorb hits or appear in snapshots.
+        std::mem::swap(&mut self.mobs, &mut self.sleeping);
+        self.nightmare = enabled;
+        self.dirty = true;
+        self.save_dirty = true;
+    }
+    fn night(&self) -> bool { self.nightmare && self.dark.iter().any(|d| *d) }
+    /// A vault remains reachable even if the player already collected its idol in Dream.
+    fn home(&self, i: usize) -> bool { !self.bosses[i].dead }
     /// a closed door at this point
     fn shut(&self, p: V3) -> Option<&String> { let c = |v: f32| (v/4.0).floor() as i32; self.leaf.get(&(c(p[0]), c(p[1]), c(p[2])))?.iter().find(|(b, id)| (0..3).all(|k| p[k] > b[k*2] && p[k] < b[k*2+1]) && !self.doors.contains(id)).map(|d| &d.1) }
     fn at(&self, p: V3) -> bool { self.shut(p).is_some() || self.g.solid((p[0]*2.0).floor() as i32, (p[1]*2.0).floor() as i32, (p[2]*2.0).floor() as i32) }
@@ -93,9 +106,9 @@ impl Game {
     fn say(&self, t: &str) { self.all(json!({"t":"say","m":t})); }
     fn pi(&self, pid: u32) -> Option<usize> { self.players.iter().position(|p| p.pid == pid) }
 
-    fn world(&self) -> Value { json!({"t":"w","tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.unlocked,p.on])).collect::<Vec<_>>()}) }
-    fn save(&self) -> Value { json!({"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
-        "mobs":self.mobs.iter().filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
+    fn world(&self) -> Value { json!({"t":"w","tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":(if self.nightmare { self.dark } else { [false; 3] }),"nightmare":self.nightmare,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.unlocked,p.on])).collect::<Vec<_>>()}) }
+    fn save(&self) -> Value { json!({"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"nightmare":self.nightmare,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
+        "mobs":self.mobs.iter().chain(&self.sleeping).filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
         "drops":self.drops.iter().map(|d| json!([d.k.to_string(),jp(d.p),d.n])).collect::<Vec<_>>(),
         "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"fine":p.fine,"abil":p.abil,"lvl":p.lvl,"unlocked":p.unlocked,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
     fn load(&mut self, s: &Value) {
@@ -106,15 +119,17 @@ impl Game {
         for i in 0..3 { self.lamps[i] = s["lamps"][i].as_bool().unwrap_or(i != 1); }
         for i in 0..3 { self.dark[i] = s["dark"][i] == true; } self.won = s["won"] == true; self.pvp = s["pvp"] == true; self.turns = s["turns"] == true; self.time = s["time"].as_f64().unwrap_or(0.0);
         if self.won { self.lifts[0].y = self.lifts[0].y1; self.elev = -1.0; }
-        self.mobs.clear(); for m in s["mobs"].as_array().into_iter().flatten() { let k = m[0].as_str().and_then(|x| x.chars().next()).unwrap_or('c'); self.mob(k, v3(&m[1]), false); }
+        self.sleeping.clear(); self.mobs.clear(); for m in s["mobs"].as_array().into_iter().flatten() { let k = m[0].as_str().and_then(|x| x.chars().next()).unwrap_or('c'); self.mob(k, v3(&m[1]), false); }
+        self.nightmare = s["nightmare"] == true;
+        if !self.nightmare { self.sleeping = std::mem::take(&mut self.mobs); }
         for (i, b) in self.bosses.iter_mut().enumerate() { b.dead = s["bosses"][i] == true; }
         for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { ready: 0.0, id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
         for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); q.fine[i] = p["fine"][i].as_i64().unwrap_or(0).clamp(0, 12); } q.abil = p["abil"].as_i64().unwrap_or(0) & 31; q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.unlocked = p["unlocked"].as_i64().unwrap_or(q.lvl).clamp(q.lvl, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
     }
     /// the lights of a level go out, and they do not come back on
-    fn dusk(&mut self, l: usize, p: V3, who: &str, how: &str) { if self.dark[l] { return } self.dark[l] = true; self.dark_cd = 6.0; self.hunt_cd = 14.0; self.dirty = true; self.save_dirty = true; self.all(json!({"t":"dark","p":jp(p),"l":l+1})); self.say(&format!("{who} {how}. Something opened its eyes.")); }
+    fn dusk(&mut self, l: usize, p: V3, who: &str, how: &str) { if !self.nightmare || self.dark[l] { return } self.dark[l] = true; self.dark_cd = 6.0; self.hunt_cd = 14.0; self.dirty = true; self.save_dirty = true; self.all(json!({"t":"dark","p":jp(p),"l":l+1})); self.say(&format!("{who} {how}. Something opened its eyes.")); }
     /// what a chest holds. The further down it stands the better, and the better things are already yours the more of it is gold
-    fn open_chest(&mut self, i: usize, u: &Value) { let l = u["l"].as_i64().unwrap_or(1).clamp(1, 4); let p = v3(&u["p"]); let y = p[1]; let far = match l { 1 => (-y/(-self.zones[0]).max(1.0)).clamp(0.0, 1.0), 2 => ((self.zones[0]-y)/(self.zones[0]-self.zones[1]).max(1.0)).clamp(0.0, 1.0), _ => ((self.zones[1]-y)/150.0).clamp(0.0, 1.0) }; let from = [p[0]+u["n"][0].as_f64().unwrap_or(0.0) as f32*0.6, p[1]-0.4, p[2]+u["n"][1].as_f64().unwrap_or(0.0) as f32*0.6]; let night = self.dark[self.zone(y)]; let good = (l-1) as f32*3.2+far*3.0+if night { 1.5 } else { 0.0 };
+    fn open_chest(&mut self, i: usize, u: &Value) { let l = u["l"].as_i64().unwrap_or(1).clamp(1, 4); let p = v3(&u["p"]); let y = p[1]; let far = match l { 1 => (-y/(-self.zones[0]).max(1.0)).clamp(0.0, 1.0), 2 => ((self.zones[0]-y)/(self.zones[0]-self.zones[1]).max(1.0)).clamp(0.0, 1.0), _ => ((self.zones[1]-y)/150.0).clamp(0.0, 1.0) }; let from = [p[0]+u["n"][0].as_f64().unwrap_or(0.0) as f32*0.6, p[1]-0.4, p[2]+u["n"][1].as_f64().unwrap_or(0.0) as f32*0.6]; let night = self.nightmare && self.dark[self.zone(y)]; let good = (l-1) as f32*3.2+far*3.0+if night { 1.5 } else { 0.0 };
         for _ in 0..4+2*l { let n = 3+(self.rng.f()*(2.0+good)) as i64; self.drop_at('g', from, n) } if self.rng.f() < 0.35+0.08*good { for _ in 0..1+l { self.drop_at('e', from, 1+(good*0.4) as i64) } }
         let what = self.rng.f(); if what < 0.42+0.03*good { let most = [1, 2, 3, 3][(l-1) as usize]; let g = match (self.rng.f()*(most as f32+0.999)) as i64 { 2 => 1, g => g }; let fine = ((good*0.75+self.rng.f()*2.4) as i64).clamp(0, 12); self.drop_at('u', from, g*100+fine) } else if what < 0.60 { self.drop_at('k', from, 5*l) } else if what < 0.8 { self.drop_at('a', from, 1); self.drop_at('h', from, 40) } else { self.drop_at('h', from, 60) }
         // Supply caches deepen with the dungeon. Night chests also carry a
@@ -156,7 +171,7 @@ impl Game {
         self.all(json!({"t":"boom","p":jp(p)}));
         let ms: Vec<(u32, V3, f32)> = self.mobs.iter().map(|m| (m.id, m.p, len(sub(add(m.p, [0.0,0.8,0.0], 1.0), p)))).filter(|m| m.2 < 5.0).collect();
         for (id, q, d) in ms { self.hit_mob(id, 110.0*(1.0-d/6.0), norm(sub(q, p)), owner) }
-        let bs: Vec<i64> = self.bosses.iter().filter(|b| !b.dead && len(sub(add(b.p, [0.0,2.5,0.0], 1.0), p)) < 6.0).map(|b| b.id).collect(); for b in bs { self.hit_boss(b, 95.0) }
+        let bs: Vec<i64> = self.bosses.iter().filter(|b| !b.dead && len(sub(add(b.p, [0.0,2.5,0.0], b.scale), p)) < 3.5+2.5*b.scale).map(|b| b.id).collect(); for b in bs { self.hit_boss(b, 95.0) }
         for i in 0..self.players.len() { let q = &self.players[i]; let d = len(sub(add(q.p, [0.0,0.8,0.0], 1.0), p)); if d < 4.0 && (self.pvp || q.pid == owner) { let n = if q.pid == owner { 18.0 } else { 70.0*(1.0-d/5.0) }; self.hurt(i, n, "was blown up"); } }
         self.blast_veins(p);
     }
@@ -221,9 +236,9 @@ impl Game {
             self.collect(i);
         }
         let live: Vec<(usize, V3, u32)> = self.players.iter().enumerate().filter(|(_, p)| p.on && p.dead <= 0.0 && p.safe <= 0.0 && (!self.turns || p.pid == self.turn)).map(|(i, p)| (i, p.p, p.pid)).collect();
-        self.tick_mobs(dt, &live); self.tick_bosses(dt, &live); self.tick_shots(dt, &live);
+        if self.nightmare { self.tick_mobs(dt, &live); } self.tick_bosses(dt, &live); self.tick_shots(dt, &live);
         // lights out: things come out of the walls while anybody is on a level that has gone dark
-        self.crumb_t -= dt; if self.crumb_t <= 0.0 { self.crumb_t = 0.35; for l in &live { let c = self.crumbs.entry(l.2).or_default(); if c.back().is_none_or(|b| len(sub(*b, l.1)) > 0.8) { c.push_back(l.1); while c.len() > 110 { c.pop_front(); } } } }
+        if self.nightmare { self.crumb_t -= dt; } if self.nightmare && self.crumb_t <= 0.0 { self.crumb_t = 0.35; for l in &live { let c = self.crumbs.entry(l.2).or_default(); if c.back().is_none_or(|b| len(sub(*b, l.1)) > 0.8) { c.push_back(l.1); while c.len() > 110 { c.pop_front(); } } } }
         if self.night() { self.dark_cd -= dt; self.hunt_cd -= dt; if self.dark_cd <= 0.0 { let deep = self.dark[2]; self.dark_cd = if deep { 9.0 } else { 14.0 }; let low: Vec<(V3, usize)> = live.iter().map(|l| (l.1, self.zone(l.1[1]))).filter(|l| l.0[1] < -6.0 && l.0[1] > -4000.0 && self.dark[l.1]).collect(); let n = self.mobs.iter().filter(|m| m.temp && m.k != 'n').count(); let hunters = self.mobs.iter().filter(|m| m.k == 'n').count();
             if !low.is_empty() { let (t, z) = low[(self.rng.f()*low.len() as f32) as usize % low.len()]; let all: Vec<V3> = self.lvl["darkSpawns"].as_array().unwrap().iter().map(v3).collect(); let pick = |g: &mut Game, a: f32, b: f32, dy: f32| { let c: Vec<V3> = all.iter().copied().filter(|s| { let d = len(sub(*s, t)); d > a && d < b && (s[1]-t[1]).abs() < dy && !g.hit(*s, 0.5, 1.8) && !live.iter().any(|l| g.los([s[0], s[1]+1.4, s[2]], [l.1[0], l.1[1]+1.5, l.1[2]])) }).collect(); if c.is_empty() { None } else { let i = (g.rng.f()*c.len() as f32) as usize % c.len(); Some(c[i]) } };
                 let armed = z > 0 || self.players.iter().any(|p| p.on && (p.abil >> 4 & 1 == 1 || p.guns.iter().any(|g| *g))); if armed && n < (1+z)*low.len().min(4)+1 { if let Some(s) = pick(self, 7.0, 44.0, 9.0) { let f = self.rng.f(); let k = if z == 0 { 'c' } else if f < 0.55 { 'c' } else if f < 0.85 { 's' } else { 'b' }; self.mob(k, s, true); self.all(json!({"t":"growl","p":jp(s)})); } }
@@ -275,10 +290,10 @@ impl Game {
     fn shoot(&mut self, k: char, p: V3, d: V3, s: f32, owner: u32, dmg: f32) { if self.shots.len() > 160 { return } let id = self.id(); self.shots.push(Shot { id, k, p, v: [d[0]*s, d[1]*s, d[2]*s], life: 6.0, owner, dmg }) }
     fn tick_bosses(&mut self, dt: f32, live: &[(usize, V3, u32)]) {
         for i in 0..self.bosses.len() {
-            if !self.home(i) { continue } let (home, p, st, floor) = { let b = &self.bosses[i]; (b.home.clone(), b.p, b.st, b.floor) };
+            if !self.home(i) { continue } let scale = self.bosses[i].scale; let (home, p, st, floor) = { let b = &self.bosses[i]; (b.home.clone(), b.p, b.st, b.floor) };
             let inside = |q: V3| q[0] > home[0][0].as_f64().unwrap() as f32 && q[0] < home[0][1].as_f64().unwrap() as f32 && q[2] > home[1][0].as_f64().unwrap() as f32 && q[2] < home[1][1].as_f64().unwrap() as f32 && q[1] > floor-1.0 && q[1] < floor+26.0;
             let mut ins: Vec<&(usize, V3, u32)> = live.iter().filter(|l| inside(l.1)).collect(); ins.sort_by(|a, b| len(sub(a.1, p)).total_cmp(&len(sub(b.1, p))));
-            if st == 0 { if ins.iter().any(|l| len(sub(l.1, p)) < 21.0) { self.wake(i) } continue }
+            if st == 0 { if ins.iter().any(|l| len(sub(l.1, p)) < 21.0*scale.sqrt()) { self.wake(i) } continue }
             if ins.is_empty() { self.bosses[i].t -= dt; if self.bosses[i].t < -9.0 { let b = &mut self.bosses[i]; b.st = 0; b.p = b.start; b.hp = b.max; b.t = 0.0; b.vy = 0.0; let n = b.name.clone(); self.say(&format!("{n} goes back to sleep")); } continue }
             let t = ins[(self.bosses[i].n as usize/2)%ins.len()].1; let rage = self.bosses[i].hp < self.bosses[i].max*0.45; let speed = if rage { 1.45 } else { 1.0 };
             let d = [t[0]-p[0], 0.0, t[2]-p[2]]; let dir = norm(d); let dist = len(d); let want = dir[0].atan2(dir[2]); { let b = &mut self.bosses[i]; let mut a = want-b.yaw; while a > 3.1416 { a -= 6.2832 } while a < -3.1416 { a += 6.2832 } b.yaw += a*(dt*4.0).min(1.0); b.t -= dt*speed; }
@@ -288,13 +303,13 @@ impl Game {
                     if vy < 0.0 && (n[1] <= floor || self.at([n[0], n[1]-0.05, n[2]])) { let f = self.floor([n[0], n[1]+1.0, n[2]]); let b = &mut self.bosses[i]; b.p = f; b.atk = 0; b.t = 1.0; b.vy = 0.0; self.all(json!({"t":"slam","p":jp(f)})); let hit: Vec<(usize, f32)> = ins.iter().filter(|l| { let q = &self.players[l.0]; (l.1[1]-f[1]).abs() < 1.0 && q.flags & 1 == 1 }).map(|l| (l.0, len(sub(l.1, f)))).filter(|x| x.1 < 11.0).collect(); for (j, d) in hit { self.hurt(j, if d < 4.0 { 38.0 } else { 20.0 }, "was stomped") } }
                     else { self.bosses[i].p = n } }
                 _ => {
-                    if self.bosses[i].t > 0.0 { if self.bosses[i].st == 2 && dist > 5.0 { let s = 3.6*speed*dt; for ax in [0usize, 2] { let mut n = self.bosses[i].p; n[ax] += dir[ax]*s; if !self.hit([n[0], n[1]+0.6, n[2]], 1.4, 3.0) { self.bosses[i].p = n } } let q = self.bosses[i].p; let f = self.floor([q[0], q[1]+0.8, q[2]]); let b = &mut self.bosses[i]; b.p[1] += (f[1]-b.p[1]).clamp(-14.0*dt, 6.0*dt); }
-                        if dist < 3.6 && (t[1]-p[1]).abs() < 3.0 && self.bosses[i].atk != 9 { self.bosses[i].atk = 9; let j = ins[0].0; self.hurt(j, 22.0, "got too close"); } continue }
-                    let b = &mut self.bosses[i]; b.st = 2; b.n += 1; let n = b.n; let mouth = [b.p[0]+dir[0]*1.8, b.p[1]+3.6, b.p[2]+dir[2]*1.8]; let aim = norm(sub([t[0], t[1]+1.0, t[2]], mouth)); let yaw = want;
+                    if self.bosses[i].t > 0.0 { if self.bosses[i].st == 2 && dist > 3.0+2.0*scale { let s = 3.6*speed*dt*scale.sqrt(); for ax in [0usize, 2] { let mut n = self.bosses[i].p; n[ax] += dir[ax]*s; if !self.hit([n[0], n[1]+0.6, n[2]], 1.4*scale, 3.0*scale) { self.bosses[i].p = n } } let q = self.bosses[i].p; let f = self.floor([q[0], q[1]+0.8, q[2]]); let b = &mut self.bosses[i]; b.p[1] += (f[1]-b.p[1]).clamp(-14.0*dt, 6.0*dt); }
+                        if dist < 1.6+2.0*scale && (t[1]-p[1]).abs() < 3.0*scale && self.bosses[i].atk != 9 { self.bosses[i].atk = 9; let j = ins[0].0; self.hurt(j, 22.0, "got too close"); } continue }
+                    let b = &mut self.bosses[i]; b.st = 2; b.n += 1; let n = b.n; let mouth = [b.p[0]+dir[0]*1.8*scale, b.p[1]+3.6*scale, b.p[2]+dir[2]*1.8*scale]; let aim = norm(sub([t[0], t[1]+1.0, t[2]], mouth)); let yaw = want;
                     match n%4 {
                         1 | 3 => { b.atk = 1; b.t = 1.7; let c = if rage { 9 } else { 5 }; for a in 0..c { let o = (a as f32-(c-1) as f32/2.0)*0.13; let (s, co) = o.sin_cos(); self.shoot('f', mouth, [aim[0]*co-aim[2]*s, aim[1], aim[0]*s+aim[2]*co], 15.0, 0, 15.0) } }
                         2 => { b.atk = 3; b.to = [t[0], floor, t[2]]; b.vy = 11.0; b.p[1] += 0.3; self.all(json!({"t":"roar","p":jp(p)})); }
-                        _ => { b.atk = 2; b.t = 2.2; let c = if rage { 28 } else { 18 }; let low = [p[0], p[1]+0.9, p[2]]; for a in 0..c { let o = yaw+a as f32/c as f32*6.2832; self.shoot('o', add(low, [o.sin(), 0.0, o.cos()], 2.0), [o.sin(), 0.0, o.cos()], 9.0, 0, 13.0) } self.all(json!({"t":"roar","p":jp(p)})); if i > 0 && self.mobs.iter().filter(|m| m.temp).count() < 5 { for s in [-6.0f32, 6.0] { let q = [p[0]+s, floor+0.2, p[2]+s*0.5]; if !self.hit(q, 0.45, 1.2) { self.mob('c', q, true) } } } }
+                        _ => { b.atk = 2; b.t = 2.2; let c = if rage { 28 } else { 18 }; let low = [p[0], p[1]+0.9, p[2]]; for a in 0..c { let o = yaw+a as f32/c as f32*6.2832; self.shoot('o', add(low, [o.sin(), 0.0, o.cos()], 2.0), [o.sin(), 0.0, o.cos()], 9.0, 0, 13.0) } self.all(json!({"t":"roar","p":jp(p)})); if self.nightmare && i > 0 && self.mobs.iter().filter(|m| m.temp).count() < 5 { for s in [-6.0f32, 6.0] { let q = [p[0]+s, floor+0.2, p[2]+s*0.5]; if !self.hit(q, 0.45, 1.2) { self.mob('c', q, true) } } } }
                     }
                 }
             }
@@ -305,7 +320,7 @@ impl Game {
         for mut s in shots { s.life -= dt; let mut gone = s.life <= 0.0; let n = ((len(s.v)*dt)/0.35).ceil().max(1.0) as i32;
             for _ in 0..n { if gone { break } s.p = add(s.p, s.v, dt/n as f32);
                 if self.at(s.p) { gone = true; if s.k == 'r' { booms.push((add(s.p, norm(s.v), -0.3), s.owner)) } }
-                else if s.k == 'r' { if self.mobs.iter().any(|m| len(sub(add(m.p, [0.0,0.8,0.0], 1.0), s.p)) < 1.1) || self.bosses.iter().any(|b| !b.dead && len(sub(add(b.p, [0.0,2.3,0.0], 1.0), s.p)) < 2.6) || (self.pvp && live.iter().any(|l| l.2 != s.owner && len(sub(add(l.1, [0.0,0.9,0.0], 1.0), s.p)) < 0.9)) { gone = true; booms.push((s.p, s.owner)) } }
+                else if s.k == 'r' { if self.mobs.iter().any(|m| len(sub(add(m.p, [0.0,0.8,0.0], 1.0), s.p)) < 1.1) || self.bosses.iter().any(|b| !b.dead && len(sub(add(b.p, [0.0,2.3,0.0], b.scale), s.p)) < 2.6*b.scale) || (self.pvp && live.iter().any(|l| l.2 != s.owner && len(sub(add(l.1, [0.0,0.9,0.0], 1.0), s.p)) < 0.9)) { gone = true; booms.push((s.p, s.owner)) } }
                 else { for l in live { let h = if self.players[l.0].flags & 2 == 2 { 0.9 } else { 1.7 }; if (s.p[0]-l.1[0]).hypot(s.p[2]-l.1[2]) < 0.55 && s.p[1] > l.1[1]-0.1 && s.p[1] < l.1[1]+h { gone = true; hurts.push((l.0, s.dmg)); break } } } }
             if gone { if s.k != 'r' { self.all(json!({"t":"puff","p":jp(s.p),"k":s.k.to_string()})) } } else { out.push(s) } }
         out.append(&mut self.shots); self.shots = out; for (i, d) in hurts { self.hurt(i, d, "was burned") } for (p, o) in booms { self.boom(p, o) }
@@ -313,12 +328,13 @@ impl Game {
     fn snap(&self, conn: u64) -> Value { let me: Vec<V3> = self.players.iter().filter(|p| p.on && p.conn == conn).map(|p| p.p).collect(); let near = |p: V3| me.iter().any(|m| (m[0]-p[0]).abs() < 62.0 && (m[1]-p[1]).abs() < 34.0 && (m[2]-p[2]).abs() < 62.0); json!({"t":"s","n":(self.t*1000.0) as i64,
         "pl":self.players.iter().filter(|p| p.on).map(|p| json!([p.pid,p.name,p.color,jp(p.p),r2(p.yaw),r2(p.pitch),p.flags,p.w,p.hp.ceil() as i64,p.maxhp as i64,p.armor.ceil() as i64,p.gold,p.lvl,p.guns,p.ammo,r2(p.dead.max(0.0)),p.deaths,p.kills,p.total,p.fine,p.abil])).collect::<Vec<_>>(),
         "mo":self.mobs.iter().filter(|m| near(m.p)).map(|m| json!([m.id,m.k.to_string(),jp(m.p),r2(m.yaw),r2(m.hp/m.max),m.atk > 0.0])).collect::<Vec<_>>(),
-        "bo":self.bosses.iter().enumerate().filter(|(i, _)| self.home(*i)).map(|(_, b)| json!([b.id,jp(b.p),r2(b.yaw),r2(b.hp/b.max),b.st,b.atk])).collect::<Vec<_>>(),
+        "bo":self.bosses.iter().enumerate().filter(|(i, _)| self.home(*i)).map(|(_, b)| json!([b.id,jp(b.p),r2(b.yaw),r2(b.hp/b.max),b.st,b.atk,r2(b.scale)])).collect::<Vec<_>>(),
         "sh":self.shots.iter().filter(|s| near(s.p)).map(|s| json!([s.id,s.k.to_string(),jp(s.p),jp(s.v)])).collect::<Vec<_>>(),
         "dr":self.drops.iter().filter(|d| near(d.p)).map(|d| json!([d.id,d.k.to_string(),jp(d.p),jp(d.from),d.n])).collect::<Vec<_>>(),
         "li":self.lifts.iter().map(|l| json!([r2(l.y),l.dir])).collect::<Vec<_>>(),"el":r2(self.elev.max(0.0)),"turn":self.turn}) }
 
     fn msg(&mut self, conn: u64, m: &Value) {
+        if self.stopping { return; }
         let s = |k: &str, n: usize| m[k].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(n).collect::<String>();
         if m["t"] == "join" {
             let (key, name, color) = (s("key", 40), s("name", 12), s("color", 7)); if key.is_empty() { return } let color = if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) { color } else { "#66ccff".into() };
@@ -336,11 +352,28 @@ impl Game {
         }
         if m["t"] == "reset" { if coded() || !self.players.iter().any(|p| p.on && p.conn == conn) { return } let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF; self.reset(if coded() { *WALKED.iter().find(|s| **s != self.seed).unwrap() } else { gen::good_seed(seed) }); return }
         if m["t"] == "lobby" { let v: Vec<(String, i64)> = m["who"].as_array().into_iter().flatten().take(5).filter_map(|w| Some((w[0].as_str()?.chars().filter(|c| !c.is_control()).take(12).collect(), w[1].as_i64()?.clamp(1, 4)))).collect(); if v.is_empty() { self.lob.remove(&conn); } else { self.lob.insert(conn, v); } let w = self.world(); self.all(w); return }
-        if m["t"] == "opt" { if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
+        if m["t"] == "opt" {
+            if let Some(enabled) = m["nightmare"].as_bool() {
+                if !self.players.iter().any(|p| p.on && p.conn == conn) { return }
+                if enabled != self.nightmare {
+                    self.set_nightmare(enabled);
+                    self.say(if enabled { "Nightmare mode on" } else { "Dream mode on" });
+                }
+            }
+            if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
         let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
         match m["t"].as_str().unwrap_or("") {
             "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { p.w = w } }
-            "burn" => { self.players[i].safe = 0.0; let a = std::mem::take(&mut self.players[i].armor); self.hurt(i, 9999.0, match m["why"].as_str() { Some("fall") => "hit the bottom", Some("void") => "is still falling", Some("sea") => "drowned", Some("saw") | Some("wall") => "met the machinery", _ => "lava" }); if let Some(p) = self.players.get_mut(i) { p.armor = a } }
+            "burn" if m["why"] == "fall" => {}
+            "burn" if m["why"] == "void" => {
+                // Older clients still report pits as lethal. Return them without healing or injury.
+                if !dead && self.t >= self.players[i].hold {
+                    let hp = self.players[i].hp;
+                    self.spawn_at(i);
+                    self.players[i].hp = hp;
+                }
+            }
+            "burn" => { self.players[i].safe = 0.0; let a = std::mem::take(&mut self.players[i].armor); self.hurt(i, 9999.0, match m["why"].as_str() { Some("sea") => "drowned", Some("saw") | Some("wall") => "met the machinery", _ => "lava" }); if let Some(p) = self.players.get_mut(i) { p.armor = a } }
             "giveup" if !dead => { self.players[i].safe = 0.0; let a = std::mem::take(&mut self.players[i].armor); self.hurt(i, 9999.0, "gave up"); if let Some(p) = self.players.get_mut(i) { p.armor = a } }
             "again" if dead => { self.spawn_at(i) }
             "leave" => { self.players[i].on = false; self.gone(i) }
@@ -354,14 +387,20 @@ impl Game {
             "melee" if !dead => { let axe = self.players[i].abil >> 4 & 1 == 1; if self.t < self.players[i].swing { return } self.players[i].swing = self.t+if axe { 0.55 } else { 0.38 }; self.players[i].safe = 0.0; let o = self.players[i].p; let d = norm(v3(&m["d"])); let n = if axe { 34.0 } else { 12.0 };
                 for h in m["h"].as_array().into_iter().flatten().take(3) { let id = h[1].as_u64().unwrap_or(0); match h[0].as_str().unwrap_or("") {
                     "m" => if self.mobs.iter().any(|q| q.id == id as u32 && len(sub(q.p, o)) < 4.2) { self.hit_mob(id as u32, n, d, pid); if let Some(q) = self.mobs.iter_mut().find(|q| q.id == id as u32) { q.push = add(q.push, d, 5.0); q.cd = q.cd.max(0.45); } },
-                    "b" => if self.bosses.iter().any(|q| q.id == id as i64 && len(sub(q.p, o)) < 6.5) { self.hit_boss(id as i64, n) }, _ => {} } } }
+                    "b" => if self.bosses.iter().any(|q| q.id == id as i64 && len(sub(q.p, o)) < 4.5+2.0*q.scale) { self.hit_boss(id as i64, n) }, _ => {} } } }
             "cast" if !dead => { if self.players[i].abil >> 2 & 1 == 0 || self.t < self.players[i].cast { return } self.players[i].cast = self.t+2.2; self.players[i].safe = 0.0; let d = norm(v3(&m["d"])); let o = self.players[i].p; self.shoot('r', add([o[0], o[1]+1.45, o[2]], d, 0.6), d, 22.0, pid, 0.0); }
             "buy" if !dead => { let near = self.lvl["uses"].as_array().unwrap().iter().any(|u| u["kind"] == "shop" && len(sub(v3(&u["p"]), self.players[i].p)) < 6.0); if !near { return } let it = m["item"].as_u64().unwrap_or(99) as usize; let Some(&cost) = [60i64, 160, 320, 25, 15, 40, 90].get(it) else { return }; let p = &mut self.players[i]; if p.gold < cost || (it == 0 && p.guns[1] || it == 1 && p.guns[3] || it == 2) || (it == 4 && p.hp >= p.maxhp || it == 5 && p.armor >= 150.0 || it == 6 && p.maxhp >= 400.0) { self.to(conn, json!({"t":"no","pid":pid})); return } p.gold -= cost;
                 match it { 0..=2 => { self.give(i, 'w', if it == 1 { 3 } else { it as i64+1 }); } 3 => { self.give(i, 'a', 1); } 4 => p.hp = p.maxhp, 5 => p.armor = (p.armor+50.0).min(150.0), _ => { p.maxhp = (p.maxhp+25.0).min(p.maxhp.max(400.0)); p.hp = p.maxhp } } self.save_dirty = true; self.to(conn, json!({"t":"bought","pid":pid})); }
-            "use" if !dead => { let id = s("id", 12); let Some(u) = self.lvl["uses"].as_array().unwrap().iter().find(|u| u["id"] == id.as_str()).cloned() else { return }; let me = self.players[i].p; let n = self.players[i].name.clone();
-                if u["kind"] != "lift" && len(sub(v3(&u["p"]), me)) > 5.0 { return }
+            "use" if !dead => { let id = s("id", 64); let Some(u) = self.lvl["uses"].as_array().unwrap().iter().find(|u| u["id"] == id.as_str()).cloned() else { return }; let me = self.players[i].p; let n = self.players[i].name.clone();
+                if u["kind"] == "door" {
+                    // Measure to the door leaf, including its edges, from either side.
+                    let Some(d) = self.lvl["doors"].as_array().into_iter().flatten().find(|d| d["id"] == id.as_str()) else { return };
+                    let gap = |axis: &str, x: f32| (d[axis][0].as_f64().unwrap() as f32 - x).max(x - d[axis][1].as_f64().unwrap() as f32).max(0.0);
+                    if gap("y", me[1]+1.0) > 2.0 || gap("x", me[0]).hypot(gap("z", me[2])) > 4.0 { return }
+                } else if u["kind"] != "lift" && len(sub(v3(&u["p"]), me)) > 5.0 { return }
                 match u["kind"].as_str().unwrap() {
                     "lamp" => { if self.doors.contains("puzzle") { return } for k in self.lvl["lamps"][&id].as_array().unwrap().clone() { let k = k.as_u64().unwrap() as usize; self.lamps[k] = !self.lamps[k]; } self.all(json!({"t":"clunk","p":u["p"]})); if self.lamps.iter().all(|x| *x) { self.doors.insert("puzzle".into()); self.say("Something heavy slides open"); } self.dirty = true; self.save_dirty = true; }
+                    "lever" if !self.nightmare => self.all(json!({"t":"clunk","p":u["p"]})),
                     "lever" => if self.dark[0] { self.dark[0] = false; let z = self.zones[0]; self.mobs.retain(|m| !m.temp || m.p[1] <= z); self.hunt_cd = 40.0; self.all(json!({"t":"clunk","p":u["p"]})); self.say(&format!("{n} got the lights back on")); self.dirty = true; self.save_dirty = true; } else { self.dusk(0, v3(&u["p"]), &n, "pulled the wrong lever and the lights went out") },
                     "door" => { if self.doors.contains(&id) { let d = self.lvl["doors"].as_array().into_iter().flatten().find(|d| d["id"] == id.as_str()).cloned(); let inside = |p: V3| d.as_ref().is_some_and(|d| { let r = |k: &str, i: usize| d[k][i].as_f64().unwrap_or(0.0) as f32; p[0] > r("x", 0)-0.4 && p[0] < r("x", 1)+0.4 && p[2] > r("z", 0)-0.4 && p[2] < r("z", 1)+0.4 && p[1]+1.7 > r("y", 0) && p[1] < r("y", 1) }); if self.players.iter().any(|q| q.on && inside(q.p)) { return } self.doors.remove(&id); } else { self.doors.insert(id); } self.all(json!({"t":"creak","p":u["p"]})); self.dirty = true; self.save_dirty = true; }
                     "chest" => if self.doors.insert(id.clone()) { self.all(json!({"t":"chest","id":id,"p":u["p"]})); self.open_chest(i, &u); self.dirty = true; },
@@ -378,6 +417,7 @@ impl Game {
         next.conns = std::mem::take(&mut self.conns);
         next.lob = std::mem::take(&mut self.lob);
         next.pvp = self.pvp;
+        next.set_nightmare(self.nightmare);
         next.turns = self.turns;
         next.turn = self.turn;
         next.next = next.next.max(self.next);
@@ -403,24 +443,177 @@ impl Game {
 }
 
 /// read a saved world, or start one. A save from an older generator keeps its people and what they carry, but the dungeon is dug anew.
-fn revive(save: &std::path::Path, away: u64, seed: impl FnOnce(Option<u64>) -> u64) -> Game {
-    let old = std::fs::read(save).ok().and_then(|s| match serde_json::from_slice::<Value>(&s) { Ok(v) => Some(v), Err(e) => { println!("save file is damaged ({e}); keeping it as .damaged.json"); let _ = std::fs::rename(save, save.with_extension("damaged.json")); None } });
-    let Some(v) = old else { return Game::new(seed(None)) }; let was = v["seed"].as_str().and_then(|s| s.parse::<u64>().ok());
+fn keep_layout(save: &std::path::Path, old: &[u8], generation: i64) -> std::io::Result<PathBuf> {
+    keep_snapshot(save, old, |slot| format!("layout-{generation}-{slot}.backup"))
+}
+
+fn keep_snapshot(save: &std::path::Path, old: &[u8], name: impl Fn(u32) -> String) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind, Write};
+    for slot in 0..100 {
+        let path = save.with_extension(name(slot));
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(old)?;
+                file.sync_all()?;
+                if std::fs::read(&path)? != old {
+                    return Err(Error::new(ErrorKind::InvalidData, "save copy differs"));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(&path)?.is_file() || std::fs::read(&path)? != old { continue; }
+                std::fs::File::open(&path)?.sync_all()?;
+            }
+            Err(e) => return Err(e),
+        }
+        #[cfg(unix)]
+        {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        if std::fs::read(save)? != old {
+            return Err(Error::new(ErrorKind::InvalidData, "save changed during migration"));
+        }
+        return Ok(path);
+    }
+    Err(Error::new(ErrorKind::AlreadyExists, "no free rollback slot"))
+}
+
+fn revive(save: &std::path::Path, away: u64, seed: impl FnOnce(Option<u64>) -> u64) -> std::io::Result<Game> {
+    let bytes = match std::fs::read(save) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Game::new(seed(None))),
+        Err(e) => return Err(e),
+    };
+    let v: Value = serde_json::from_slice(&bytes)?;
+    // Hall::make writes exactly this sentinel, before the first player arrives.
+    if v == json!({"gen":0}) {
+        let mut game = Game::new(seed(None));
+        game.save_dirty = true;
+        return Ok(game);
+    }
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unsupported dungeon save");
+    let generation = v["gen"].as_i64().filter(|n| (1..=GEN).contains(n)).ok_or_else(invalid)?;
+    let saved_seed = v["seed"].as_str().and_then(|s| s.parse::<u64>().ok()
+        .filter(|n| n.to_string() == s)).ok_or_else(invalid)?;
+    if !v["players"].as_array().is_some_and(|players| players.iter().all(Value::is_object)) {
+        return Err(invalid());
+    }
     // back after a while: it was a dream, so it is another dungeon. What people carry they keep
     let long = std::fs::metadata(save).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > away);
-    if v["gen"] == GEN && !long { if let Some(s) = was { let mut g = Game::new(s); g.load(&v); println!("continuing the saved dungeon ({})", save.display()); return g } }
-    if v["gen"] != GEN && v["gen"] != 0 { let _ = std::fs::copy(save, save.with_extension("older-dungeon.json")); } let mut g = Game::new(seed(was)); // A new layout invalidates world objects, never learned levels.
-    g.load(&json!({"mobs":g.save()["mobs"],"players":v["players"],"pvp":v["pvp"],"turns":v["turns"]})); g.save_dirty = true; g
+    if generation == GEN && !long {
+        let mut game = Game::new(saved_seed);
+        game.load(&v);
+        return Ok(game);
+    }
+    if generation != GEN { keep_layout(save, &bytes, generation)?; }
+    let mut g = Game::new(seed(Some(saved_seed)));
+    g.load(&json!({"mobs":g.save()["mobs"],"players":v["players"],"pvp":v["pvp"],"nightmare":v["nightmare"],"turns":v["turns"]})); g.save_dirty = true; Ok(g)
 }
-/// write the world down if anything changed. Before a mega reset replaces a dungeon on disk, the old one is put aside.
-fn write(g: &App, sv: &std::path::Path) {
-    let s = { let mut g = hold(g); if !g.save_dirty { return } g.save_dirty = false; g.save() };
-    if let Some(o) = std::fs::read(sv).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) { if o["seed"] != s["seed"] && o["seed"].is_string() { let _ = std::fs::copy(sv, sv.with_extension(format!("before-reset-{}.json", o["seed"].as_str().unwrap_or("x")))); } }
-    let t = sv.with_extension("tmp"); if std::fs::write(&t, s.to_string()).and_then(|_| std::fs::rename(&t, sv)).is_err() { hold(g).save_dirty = true; eprintln!("could not save to {}", sv.display()) }
+// The periodic writer and final flush share this lock for one room only.
+// Take it before snapshotting so an older rename cannot win after shutdown.
+type SaveFile = Arc<Mutex<PathBuf>>;
+
+async fn periodic_save(game: &App, file: &SaveFile) {
+    // At most one outstanding save per room. Avoid blocking network workers
+    // on fsync, including the last periodic save before an idle eviction.
+    if !hold(game).save_dirty { return; }
+    let (g, path) = (game.clone(), file.clone());
+    match tokio::task::spawn_blocking(move || save_room(&g, &path, false)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("Dungeon save failed, retrying: {e}"),
+        Err(e) => {
+            hold(game).save_dirty = true;
+            eprintln!("Dungeon save task failed, retrying: {e}");
+        }
+    }
 }
+
+fn save_room(game: &App, file: &SaveFile, final_flush: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = file.lock().unwrap_or_else(|e| e.into_inner());
+    let sv = path.as_path();
+    let snapshot = {
+        let mut g = hold(game);
+        if (!final_flush && g.stopping) || !g.save_dirty { return Ok(()); }
+        let snapshot = g.save();
+        g.save_dirty = false;
+        snapshot
+    };
+    let result = (|| -> std::io::Result<()> {
+        match std::fs::read(sv) {
+            Ok(bytes) => {
+                let prior: Value = serde_json::from_slice(&bytes)?;
+                if prior["seed"].is_string() && prior["seed"] != snapshot["seed"] {
+                    if prior["gen"] == GEN {
+                        let seed = prior["seed"].as_str().and_then(|v| v.parse::<u64>().ok())
+                            .ok_or_else(|| std::io::Error::other("invalid previous seed"))?;
+                        keep_snapshot(sv, &bytes, |slot| if slot == 0 {
+                            format!("before-reset-{seed}.json")
+                        } else {
+                            format!("before-reset-{seed}-{slot}.json")
+                        })?;
+                    } else {
+                        keep_layout(sv, &bytes, prior["gen"].as_i64().unwrap_or(0))?;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let tmp = sv.with_extension("tmp");
+        let mut out = std::fs::File::create(&tmp)?;
+        out.write_all(&serde_json::to_vec(&snapshot)?)?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(tmp, sv)?;
+        #[cfg(unix)]
+        {
+            let parent = sv.parent().filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() { hold(game).save_dirty = true; }
+    result
+}
+
+fn flush_rooms(rooms: &[(App, SaveFile)]) -> usize {
+    for (game, _) in rooms {
+        let mut state = hold(game);
+        if !state.stopping {
+            state.stopping = true;
+            state.save_dirty = true;
+        }
+    }
+    let mut failures = 0;
+    for (game, file) in rooms {
+        if let Err(e) = save_room(game, file, true) {
+            failures += 1;
+            eprintln!("Final dungeon save failed: {e}");
+        }
+    }
+    failures
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).expect("listen for SIGTERM");
+        tokio::select! {
+            _ = term.recv() => (),
+            result = tokio::signal::ctrl_c() => result.expect("listen for Ctrl+C"),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await.expect("listen for Ctrl+C");
+}
+
 fn hold(g: &App) -> std::sync::MutexGuard<'_, Game> { g.lock().unwrap_or_else(|e| e.into_inner()) }
 /// one step of the world, and what everybody sees of it
-fn beat(g: &App) { let mut g = hold(g); g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } }
+fn beat(g: &App) { let mut g = hold(g); if g.stopping { return; } g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } }
 
 type App = Arc<Mutex<Game>>;
 /// finished blocks of the current dungeon. Whatever a player is waiting for is built first, the rest in the background.
@@ -469,7 +662,7 @@ impl Shops {
     fn fresh(self: &Arc<Self>, was: Option<u64>) -> u64 { let n = || { use std::hash::{BuildHasher, Hasher}; std::collections::hash_map::RandomState::new().build_hasher().finish() }; let l: Vec<u64> = self.pool.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|s| Some(*s) != was).collect(); let s = if l.is_empty() { WALKED[(n()%WALKED.len() as u64) as usize] } else { l[(n()%l.len() as u64) as usize] };
         if !self.dug.swap(true, std::sync::atomic::Ordering::Relaxed) { let me = self.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(120)); let s = gen::good_seed(n() & 0xFFFF_FFFF); me.light(s); std::thread::sleep(Duration::from_secs(1200)); me.dug.store(false, std::sync::atomic::Ordering::Relaxed); }); } s }
     /// the dungeons whose rooms are already lit on disk, and the walked ones to fill up. Lit rooms beyond that, or from an older digger, are thrown out
-    fn kept(&self) -> Vec<u64> { let end = format!(".v{GEN}"); let mut l: Vec<(std::time::SystemTime, u64)> = vec![]; let files: Vec<PathBuf> = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rooms-") && n.contains(".v") })).collect(); for p in &files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if let Some(s) = n.strip_prefix("rooms-").and_then(|n| n.strip_suffix(&end)).and_then(|s| s.parse().ok()) { l.push((p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), s)) } } l.sort(); l.reverse(); let mut o: Vec<u64> = l.into_iter().map(|e| e.1).take(POOL).collect(); for s in WALKED { if o.len() < POOL && !o.contains(&s) { o.push(s) } } o.reverse(); for p in files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if !o.iter().any(|s| n == format!("rooms-{s}{end}")) { let _ = std::fs::remove_file(p); } } o }
+    fn kept(&self) -> Vec<u64> { let end = format!(".v{GEN}"); let mut l: Vec<(std::time::SystemTime, u64)> = vec![]; let files: Vec<PathBuf> = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rooms-") && n.contains(".v") })).collect(); for p in &files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if let Some(s) = n.strip_prefix("rooms-").and_then(|n| n.strip_suffix(&end)).and_then(|s| s.parse().ok()) { l.push((p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), s)) } } l.sort(); l.reverse(); let mut o: Vec<u64> = l.into_iter().map(|e| e.1).take(POOL).collect(); for s in WALKED { if o.len() < POOL && !o.contains(&s) { o.push(s) } } o.reverse(); for p in files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if n.ends_with(&end) && !o.iter().any(|s| n == format!("rooms-{s}{end}")) { let _ = std::fs::remove_file(p); } } o }
     fn light(&self, s: u64) { let shop = self.get(&Arc::new(Mutex::new(Game::new(s)))); while !shop.ready() { std::thread::sleep(Duration::from_secs(1)) } let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner()); if !p.contains(&s) { p.push(s) } while p.len() > POOL { let old = p.remove(0); if let Some(o) = self.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.to_string()) { let _ = std::fs::remove_file(&o.file); } } }
     fn get(&self, g: &App) -> Arc<Shop> { let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner()); let w = { let g = hold(g); let s = g.lvl["seed"].as_str().unwrap_or(""); if let Some(s) = o.get(s) { return s.clone() } g.lvl.clone() }; if !coded() { for (_, s) in o.drain() { s.stop.store(true, std::sync::atomic::Ordering::Relaxed) } } let s = Shop::open(&w, &self.dir); o.insert(s.seed.clone(), s.clone()); s } }
 /// the world a request is about, and the address its join code shows
@@ -501,12 +694,12 @@ async fn conn(s: WebSocket, h: Here) {
     let g = h.g.clone();
     let (mut tx, mut rx) = s.split(); let (q, mut out) = mpsc::channel::<String>(256);
     if g.lock().unwrap_or_else(|e| e.into_inner()).conns.len() >= 120 { return }
-    let id = { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); let id = g.id() as u64+1_000_000; g.conns.insert(id, q); let w = g.world(); g.to(id, w); id };
+    let id = { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); if g.stopping { return; } let id = g.id() as u64+1_000_000; g.conns.insert(id, q); let w = g.world(); g.to(id, w); id };
     let w = tokio::spawn(async move { while let Some(m) = out.recv().await { if tx.send(Message::Text(m.into())).await.is_err() { break } } });
     let (mut left, mut at) = (400.0f32, std::time::Instant::now());
     while let Some(Ok(m)) = rx.next().await { if h.dead.load(std::sync::atomic::Ordering::Relaxed) { break } match m { Message::Text(t) => if let Ok(v) = serde_json::from_str::<Value>(&t) { left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now(); let cost = match v["t"].as_str() { Some("lobby") | Some("join") => 20.0, Some("i") => 1.0, _ => 4.0 }; if left < cost { continue } left -= cost;
         let g = g.clone(); if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.lock().unwrap_or_else(|e| e.into_inner()).msg(id, &v))).is_err() { break } }, Message::Close(_) => break, _ => {} } }
-    { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); g.conns.remove(&id); if g.lob.remove(&id).is_some() { let w = g.world(); g.all(w); } for i in 0..g.players.len() { if g.players[i].conn == id && g.players[i].on { g.players[i].on = false; g.gone(i) } } } w.abort();
+    { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); g.conns.remove(&id); if g.stopping { w.abort(); return; } if g.lob.remove(&id).is_some() { let w = g.world(); g.all(w); } for i in 0..g.players.len() { if g.players[i].conn == id && g.players[i].on { g.players[i].on = false; g.gone(i) } } } w.abort();
 }
 /// The address phones on the same wifi can reach. A VPN often owns the default route, so ask the real network cards first.
 fn lan() -> String {
@@ -520,10 +713,10 @@ async fn main() {
     let a: Vec<String> = std::env::args().collect(); if a.get(1).map(|s| s == "--gen").unwrap_or(false) { println!("{}", Gen::build(gen::good_seed(a[2].parse().unwrap()))); return } let home = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.ancestors().skip(1).take(3).find(|d| d.join("public/main.js").exists()).map(|d| d.to_path_buf())).unwrap_or(".".into());
     let root = a.get(1).map(PathBuf::from).unwrap_or(home.join("public")); let port: u16 = a.get(2).and_then(|p| p.parse().ok()).unwrap_or(8666); let save = PathBuf::from(a.get(3).cloned().unwrap_or(home.join("save.json").to_string_lossy().into()));
     let dir = save.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); let _ = gen::KEEP.set(dir.clone()); let shops = Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), dug: Default::default() });
-    let mut u2 = format!("http://{}:{port}", lan()); let mut last: Option<(App, PathBuf)> = None;
-    let app = if let Some(d) = std::env::var_os("DUNGEON_ROOMS") { u2 = std::env::var("DUNGEON_HOME").unwrap_or(format!("{u2}/")); codes::hall(d.into(), u2.clone(), shops, root) } else {
-        let g: App = Arc::new(Mutex::new(revive(&save, u64::MAX, |_| a.get(4).and_then(|s| s.parse().ok()).unwrap_or_else(|| { println!("digging a new dungeon..."); gen::good_seed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF) })))); shops.get(&g); last = Some((g.clone(), save.clone())); let (l, sv) = (g.clone(), save.clone());
-        let world = tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; beat(&l); n += 1; if n%60 == 0 { write(&l, &sv) } } });
+    let mut u2 = format!("http://{}:{port}", lan()); let mut last = None; let mut hall = None;
+    let app = if let Some(d) = std::env::var_os("DUNGEON_ROOMS") { u2 = std::env::var("DUNGEON_HOME").unwrap_or(format!("{u2}/")); let (router, rooms) = codes::hall(d.into(), u2.clone(), shops, root); hall = Some(rooms); router } else {
+        let g: App = Arc::new(Mutex::new(revive(&save, u64::MAX, |_| a.get(4).and_then(|s| s.parse().ok()).unwrap_or_else(|| { println!("digging a new dungeon..."); gen::good_seed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF) })).expect("could not restore dungeon safely"))); shops.get(&g); let save = Arc::new(Mutex::new(save)); last = Some((g.clone(), save.clone())); let (l, sv) = (g.clone(), save.clone());
+        let world = tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; beat(&l); n += 1; if n%60 == 0 { periodic_save(&l, &sv).await } } });
         tokio::spawn(async move { let _ = world.await; eprintln!("the world stopped"); std::process::exit(3) }); // the service manager starts it again from the save
         pages(root).layer(Extension(Here { g, shops, link: u2.clone(), dead: Default::default() })) };
     // behind a shared address: everything below one path, like /dungeon
@@ -534,12 +727,164 @@ async fn main() {
     if let Ok(name) = std::env::var("DUNGEON_SERVICE") { std::thread::spawn(move || loop { let ok = std::process::Command::new("ce").args(["discover", "advertise", &name]).stdout(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false); println!("{name} {}", if ok { "announced on ce-net" } else { "could not be announced on ce-net" }); std::thread::sleep(Duration::from_secs(600)); }); }
     // started by double-click: show it on this screen and keep the computer awake while it runs
     if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).spawn(); let _ = std::process::Command::new("caffeinate").args(["-dims", "-w", &std::process::id().to_string()]).spawn(); println!("  Keep this window open while you play. Closing it stops the game; your progress is saved.\n"); }
-    axum::serve(lst, app).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await.unwrap_or(()); if let Some((g, p)) = last { write(&g, &p) }
+    let (result, flushed) = tokio::sync::oneshot::channel();
+    let stopping = async move {
+        stop_signal().await;
+        tokio::task::spawn_blocking(move || {
+            let rooms = hall.map(|h| h.freeze()).unwrap_or_else(|| last.into_iter().collect());
+            let mut failed = flush_rooms(&rooms);
+            for delay in [100, 400] {
+                if failed == 0 { break; }
+                std::thread::sleep(Duration::from_millis(delay));
+                failed = flush_rooms(&rooms);
+            }
+            eprintln!("Shutdown processed {} dungeon saves, {failed} failed", rooms.len());
+            let _ = result.send(failed);
+        }).await.expect("flush active dungeon rooms");
+    };
+    axum::serve(lst, app).with_graceful_shutdown(stopping).await.expect("serve dungeon");
+    let failed = flushed.await.expect("missing shutdown result");
+    if failed != 0 {
+        eprintln!("{failed} dungeon saves failed during shutdown");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
 mod progression_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_flushes_each_room_and_retries_only_failed_saves() {
+        let root = std::env::temp_dir().join(format!("dungeon-stop-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let make = |name: &str, gold: i64| {
+            let mut g = Game::new(4);
+            let mut p = g.fresh(1, "n:test", "Test", "#fff");
+            p.gold = gold;
+            g.players.push(p);
+            g.save_dirty = false;
+            (Arc::new(Mutex::new(g)), Arc::new(Mutex::new(root.join(name))))
+        };
+        let rooms = [make("123457.json", 91), make("123458.json", 72)];
+        let path = root.join("123457.json");
+        let other = root.join("123458.json");
+        let read = |file: &PathBuf| serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap();
+        hold(&rooms[1].0).save_dirty = true;
+        periodic_save(&rooms[1].0, &rooms[1].1).await;
+        assert_eq!(read(&other)["players"][0]["gold"], 72);
+        assert!(!hold(&rooms[1].0).save_dirty);
+        // Final flush still captures changes between the last tick and SIGTERM.
+        hold(&rooms[1].0).players[0].gold = 73;
+        let old = json!({"gen":GEN,"seed":"3","players":[]}).to_string();
+        std::fs::write(&path, &old).unwrap();
+        let retained = path.with_extension("before-reset-3.json");
+        std::fs::write(&retained, b"earlier").unwrap();
+        // Force a write failure even for a privileged test runner.
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        assert_eq!(flush_rooms(&rooms), 1);
+        assert!(hold(&rooms[0].0).save_dirty);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert_eq!(std::fs::read(&retained).unwrap(), b"earlier");
+        assert_eq!(std::fs::read_to_string(path.with_extension("before-reset-3-1.json")).unwrap(), old);
+        assert_eq!(read(&other)["players"][0]["gold"], 73);
+        assert!(!hold(&rooms[1].0).save_dirty);
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        assert_eq!(flush_rooms(&rooms), 0);
+        assert_eq!(read(&path)["players"][0]["gold"], 91);
+        let before = hold(&rooms[0].0).save();
+        beat(&rooms[0].0);
+        hold(&rooms[0].0).msg(1, &json!({"t":"opt","nightmare":true}));
+        assert_eq!(hold(&rooms[0].0).save(), before);
+        assert!(!hold(&rooms[0].0).save_dirty);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migrate_v15_keeps_gear_modes_and_exact_previous_save() {
+        let root = std::env::temp_dir().join(format!("dungeon-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("123456.json");
+        for invalid in [json!({}), json!({"gen":-1}), json!({"gen":"16"}), json!({"gen":0,"seed":"3"}),
+            json!({"gen":GEN+1,"seed":"3","players":[]}), json!({"gen":GEN,"players":[]}),
+            json!({"gen":GEN,"seed":"-1","players":[]}), json!({"gen":GEN,"seed":3,"players":[]}),
+            json!({"gen":GEN,"seed":"18446744073709551616","players":[]}),
+            json!({"gen":GEN,"seed":"3","players":false})] {
+            let original = invalid.to_string();
+            std::fs::write(&path, &original).unwrap();
+            assert!(revive(&path, u64::MAX, |_| panic!("unexpected regeneration")).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        let old = json!({"gen":15,"seed":"3","taken":[999],"doors":["obsolete"],"won":true,
+            "turns":true,"pvp":true,"nightmare":true,"players":[{"key":"n:zo","name":"Zo",
+            "lvl":2,"unlocked":4,"gold":19,"abil":7,"ammo":[1,2,3,4],"guns":[true,false,true,false],
+            "fine":[0,1,2,3],"armor":12.0,"maxhp":135.0}]}).to_string();
+        std::fs::write(&path, old.as_bytes()).unwrap();
+        let held = path.with_extension("layout-15-0.backup");
+        std::fs::write(&held, b"earlier").unwrap();
+        let migrated = revive(&path, u64::MAX, |_| 4).unwrap().save();
+        let p = &migrated["players"][0];
+        let source: Value = serde_json::from_str(&old).unwrap();
+        for field in ["key","name","lvl","unlocked","gold","abil","ammo","guns","fine","armor","maxhp"] {
+            assert_eq!(p[field], source["players"][0][field]);
+        }
+        assert_eq!(migrated["gen"], GEN);
+        for key in ["pvp","turns","nightmare"] { assert_eq!(migrated[key], true); }
+        assert_eq!(migrated["won"], false);
+        assert_ne!(migrated["taken"], source["taken"]);
+        assert_ne!(migrated["doors"], source["doors"]);
+        let backup = path.with_extension("layout-15-1.backup");
+        assert_eq!(std::fs::read(&backup).unwrap(), old.as_bytes());
+        assert_eq!(std::fs::read(&held).unwrap(), b"earlier");
+        assert_eq!(keep_layout(&path, old.as_bytes(), 15).unwrap(), backup);
+        std::fs::write(&path, migrated.to_string()).unwrap();
+        std::fs::copy(&backup, &path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), old.as_bytes());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dream_pauses_monsters_preserves_boss_and_ignores_falls() {
+        let mut game = Game::new(4);
+        let player = game.fresh(1, "n:zo", "Zo", "#0066ff");
+        let pid = player.pid;
+        game.players.push(player);
+        let mode = |enabled: bool| json!({"t":"opt","nightmare":enabled});
+        assert!(!game.nightmare && game.mobs.is_empty());
+        game.msg(2, &mode(true));
+        assert!(!game.nightmare);
+        game.msg(1, &mode(true));
+        assert!(game.nightmare);
+        game.dark[0] = true;
+        game.mob('c', [0.0; 3], true);
+        game.shoot('s', [0.0; 3], [0.0; 3], 1.0, 0, 1.0);
+        let roster = game.save()["mobs"].clone();
+        game.msg(1, &mode(false));
+        assert!(game.mobs.is_empty() && game.shots.is_empty());
+        assert_eq!(game.world()["dark"], json!([false, false, false]));
+        assert!(!game.night());
+        assert_eq!(game.snap(1)["mo"], json!([]));
+        assert_eq!(game.save()["mobs"], roster);
+        let id = game.bosses[0].id;
+        game.hit_boss(id, 1_000_000.0);
+        assert!(game.doors.contains(&format!("boss{id}")));
+        let hp = game.players[0].hp;
+        game.msg(1, &json!({"t":"burn","pid":pid,"why":"fall"}));
+        assert_eq!((game.players[0].hp, game.players[0].deaths), (hp, 0));
+        let mut legacy = game.save();
+        legacy.as_object_mut().unwrap().remove("nightmare");
+        game.load(&legacy);
+        assert!(game.mobs.is_empty() && !game.nightmare);
+        game.set_nightmare(true);
+        assert!(game.night());
+        assert_eq!(game.save()["mobs"], roster);
+        let saved = game.save();
+        game.load(&saved);
+        assert!(game.nightmare && game.night());
+        assert_eq!(game.mobs.len(), roster.as_array().unwrap().len());
+    }
 
     #[test]
     fn death_replay_and_new_round_preserve_each_character() {

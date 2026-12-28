@@ -225,14 +225,23 @@ function setAmbBase(base) {
 // ready() sets everything up in silence behind the start screen; start() only opens the door
 export function start() {
   ready();
-  A?.resume();
+  resumeAudio();
+}
+function resumeAudio() {
+  if (!A || muted || A.state === 'running' || A.state === 'closed') return;
+  A.resume().catch(() => {}); // iOS may require another gesture after interruption.
 }
 
 export function ready() {
   if (A) return;
   const C = window.AudioContext || window.webkitAudioContext;
   if (!C) return;
-  A = new C({ latencyHint: 'interactive' });
+  try { A = new C({ latencyHint: 'interactive' }); }
+  catch { try { A = new C(); } catch { return; } }
+  addEventListener('pageshow', resumeAudio);
+  addEventListener('pointerdown', resumeAudio, { passive: true });
+  addEventListener('keydown', resumeAudio);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeAudio(); });
 
   // Master chain: master gain -> 22 Hz DC/subsonic filter -> gentle limiter -> transparent safety ceiling
   master = A.createGain();
@@ -289,6 +298,7 @@ async function needMusic() {
 
 export const mute = () => {
   muted = !muted;
+  if (!muted) resumeAudio();
   if (master) master.gain.setTargetAtTime(muted ? 0 : 0.84, A.currentTime, 0.05);
   return muted;
 };

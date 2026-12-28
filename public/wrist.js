@@ -2,32 +2,31 @@
 // letters stand up from the glass, and keys that really go down. It takes its light from the room you stand in; the screen has its own.
 // The page's own menu, shop and prompt lie unseen over its glass, so fingers, keys and screen readers still find them.
 import * as T from './three.module.js';
-import { Panel, mount, h, Dev, Row, Col, Cap, Screen, Grille, Jewel, Antenna, FONT, environment, LAY } from './3d-ui/index.js';
-let room = null; export const surround = ren => room ||= environment(ren); // what the metal mirrors, made once for everybody
-// how many real points to a drawn one: sharp when small, never more than about 1.6 million in all
-export const dots = (w, h, weak) => Math.min(weak ? 1.25 : 2, Math.max(1, devicePixelRatio || 1)*(weak ? 1 : 1.25), Math.sqrt((weak ? .8e6 : 1.6e6)/(w*h)));
-const INK = '#7dffc0', DIM = '#3f9f78', LOW = '#1c5a42', HOT = '#ffb347', BAD = '#ff5a48', SW = 292, SH = 219, LOWH = 96; // the glass is tall for a list, and only three lines high while you walk
+import { h, Row, Col, MachinedKey, Grille, Jewel, Antenna, FONT } from '3d-ui/components';
+import { instrumentSurface, Instrument, Readout } from './instruments.js';
+export { surround } from './instruments.js';
+const INK = '#d7eff1', DIM = '#7baaba', LOW = '#244254', HOT = '#ffa454', BAD = '#ff5a48', SW = 292, SH = 219, LOWH = 96; // the glass is tall for a list, and only three lines high while you walk
 const DW = 434, DH = 260, DL = 137, TOP = 84, SIDE = 30; // about the size of the case, and the room it needs round it for the mast and its shadow
 const ref = () => ({ toJSON: () => 0 }); // a place for a part to leave itself in; it says nothing when the tree is compared
-const ease = t => t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t), NOISE = { down: ['key', .9], up: ['keyup', .6], touch: ['tick', .5], dead: ['no', .5] };
-
-export const free = p => { p.rt.dispose(); p.out.dispose(); p.lamp.shadow.map?.dispose(); for (const m of [p.mat, p.fine, p.clean, p.lit, p.glass, p.pane, p.under.material]) m.dispose(); p.under.geometry.dispose(); };
+const ease = t => t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
 export class Wrist {
   constructor(snd, ren, weak) { this.weak = weak; this.snd = snd; this.ren = ren; this.g = new T.Group(); this.g.visible = false; this.up = 0; this.on = 0; this.job = null; this.said = []; this.typed = 0; this.line = ''; this.next = 0; this.quiet = 0; this.out = 1; this.key = {}; for (const k of ['use', 'up', 'down']) this.key[k] = ref(); this.scr = ref(); this.lamp = ref(); this.box = [0, 0, 1, 1]; this.k = 0; this.mood = ''; this.mv = NaN; this.mc0 = NaN; this.mc1 = NaN; this.mc2 = NaN; this.scrKey = ''; if (!ren) return;
-    this.time = { value: 0 }; this.panel = new Panel({ env: surround(ren), time: this.time, quality: weak ? .5 : .8, sound: { play: (k, v = 1) => { const q = NOISE[k]; if (q) snd.sfx(q[0], q[1]*v); } } });
-    this.panel.lit.userData.u.uDim.value = .05; // dark glass, also under a strong lamp
-    this.mat = new T.ShaderMaterial({ glslVersion: T.GLSL3, depthTest: false, depthWrite: false, transparent: true, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor, uniforms: { t: { value: null } },
-      vertexShader: 'out vec2 v; void main(){ v=uv; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: `precision highp float; in vec2 v; out vec4 o_; uniform sampler2D t; void main(){ vec4 q=texture(t,v); if(q.a<.002) discard; ${LAY} o_=vec4(u,q.a); }` });
-    this.scene = new T.Scene(); const m = this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), this.mat); m.frustumCulled = false; this.scene.add(m); this.cam = new T.Camera(); }
-  drop(parent) { parent.remove(this.g); if (!this.panel) return; for (const d of [...this.panel.devs]) this.panel.drop(d); free(this.panel); this.mat.dispose(); this.quad.geometry.dispose(); this.panel = null; }
-  build(k, flat) { const w = Math.ceil(DW*k+SIDE*2*k), H = Math.ceil(((flat ? DH : DL)+TOP+SIDE)*k); this.k = k; this.w = w; this.h = H; this.panel.dpr = dots(w, H, this.weak); this.panel.resize(w, H);
-    const small = (id, icon, name) => h(Cap, { key: id, ref: this.key[id], icon, name, w: 72, h: 32, tall: 15, size: 11, col: 'gun' });
-    const t = h(Dev, { key: 'wrist', skin: 'warning', lean: false, deep: 46, fit: false, scale: k, pad: [20, 18, 18, 20], row: true, align: 'start', gap: 16, turn: flat ? [0, 0, 0] : [-7, 13, 1.5], from: [0, 0], at: (W, H_, x, y) => [(W-x)/2, H_-y-SIDE*k*.8] },
+    this.ui = instrumentSurface(ren, snd, weak, { down: .9, up: .6 });
+    this.panel = this.ui.panel;
+  }
+  drop(parent) {
+    parent.remove(this.g);
+    this.ui?.dispose();
+    this.panel = null;
+  }
+  build(k, flat) { const w = Math.ceil(DW*k+SIDE*2*k), H = Math.ceil(((flat ? DH : DL)+TOP+SIDE)*k); this.k = k; this.w = w; this.h = H; this.ui.resize(w, H);
+    const small = (id, icon, name) => h(MachinedKey, { key: id, ref: this.key[id], icon, name, w: 72, h: 32, tall: 12, size: 11 });
+    const t = h(Instrument, { key: 'wrist', skin: 'rescue', still: true, lean: false, deep: 46, fit: false, scale: k, pad: [20, 18, 18, 20], row: true, align: 'start', gap: 16, turn: flat ? [0, 0, 0] : [16, 22, 2], from: [0, 0], at: (W, H_, x, y) => [(W-x)/2, H_-y-SIDE*k*.8] },
       h(Antenna, { h: 92, x: 0, dx: 30, dy: 2, z: -14, lean: 3 }),
-      h(Screen, { key: 'scr', ref: this.scr, w: SW, h: flat ? SH : LOWH, r: 9, glow: 2.6, trim: [.055, .05, .045], floor: '#04130d', draw: (c, w, H_) => this.draw(c, w, H_) }),
+      h(Readout, { key: 'scr', ref: this.scr, w: SW, h: flat ? SH : LOWH, r: 9, floor: '#051015', draw: (c, w, H_) => this.draw(c, w, H_) }),
       h(Col, { gap: 9, align: 'center' }, h(Row, { gap: 8 }, h(Jewel, { key: 'lamp', ref: this.lamp, r: 10, col: [1, .38, .05], value: 0 }), h(Grille, { w: 36, h: 26 })), flat && small('up', 'up'), flat && small('down', 'down'),
-        h(Cap, { key: 'use', ref: this.key.use, name: 'USE', w: 72, h: 62, tall: 19, size: 17, col: 'or' })));
-    this.root ? this.root.update(t) : this.root = mount(this.panel, t); for (const d of this.panel.devs) { d.slide = 0; d.place(); } this.mood = ''; this.mv = NaN; this.scrKey = ''; }
+        h(MachinedKey, { key: 'use', ref: this.key.use, name: 'USE', w: 72, h: 62, tall: 16, size: 14, primary: true })));
+    this.ui.update(t); this.lit = undefined; this.mood = ''; this.mv = NaN; this.scrKey = ''; }
   // the key goes down first, and only when it has reached the bottom does it happen
   press(key, then) { if (this.job) return false; this.job = { key, then, t: 0, hit: false, off: false }; return true; }
   tap(k) { this.job || (this.job = { key: k, then: null, t: .05, hit: false, off: false, short: true }); }
@@ -55,17 +54,24 @@ export class Wrist {
   // the room's light falls on the case. In small steps, so that it is only drawn again when it matters
   light() { const t = this.s.tint, l = Math.max(.02, (t[0]+t[1]+t[2])/3), v = Math.round(Math.log2(l)*3)/3, c0 = Math.round(Math.min(1.5, t[0]/l)*8)/8, c1 = Math.round(Math.min(1.5, t[1]/l)*8)/8, c2 = Math.round(Math.min(1.5, t[2]/l)*8)/8; if (v === this.mv && c0 === this.mc0 && c1 === this.mc1 && c2 === this.mc2) return; this.mv = v; this.mc0 = c0; this.mc1 = c1; this.mc2 = c2; const a = Math.min(1.25, Math.max(.16, 2.3*2**v)), P = this.panel; P.lamp.intensity = 3.7*a; P.lamp.color.setRGB(c0, c1, c2); P.scene.environmentIntensity = .7*Math.min(1, a); for (const q of P.scene.children) if (q.isHemisphereLight) q.intensity = .62*a; P.wake(1); }
   // over the picture that has just been drawn. canvas points, from the top left
-  render(now) { if (!this.panel || !this.s || !this.on || this.on <= .01 || (this.out < .01 && this.up < .02) || !this.k) return; const r = this.ren, [x, y, w, hh] = this.box, v = this.s.view; this.time.value = now/1000; this.light(); r.setScissorTest(false); this.panel.render(r); this.mat.uniforms.t.value = this.panel.picture; r.setRenderTarget(null); const H = innerHeight; r.setViewport(x, H-y-hh, w, hh); r.setScissor(v[0], H-v[1]-v[3], v[2], v[3]); r.setScissorTest(true); const a = r.autoClear; r.autoClear = false; r.render(this.scene, this.cam); r.autoClear = a; r.setScissorTest(false); r.setViewport(0, 0, innerWidth, innerHeight); }
+  render(now) { if (!this.panel || !this.s || !this.on || this.on <= .01 || (this.out < .01 && this.up < .02) || !this.k) return;
+    const [x, y, w, height] = this.box, [left, top, width, h] = this.s.view;
+    this.light();
+    this.ui.render(now / 1000, {
+      rect: [x, innerHeight - y - height, w, height],
+      clip: [left, innerHeight - top - h, width, h],
+    });
+  }
   text(c, t, x, y, px, col, al = 'left', room = 1e3) { c.font = `700 ${px}px ${FONT}`; const w = c.measureText(t).width; if (w > room) c.font = `700 ${px*room/w}px ${FONT}`; c.textAlign = al; c.textBaseline = 'middle'; c.fillStyle = col; c.fillText(t, x, y); return Math.min(w, room); }
   draw(c, W, H) { const s = this.s, now = this.now || 0; if (!s) return; if (s.menu || s.shop) return this.list(c, s.menu || s.shop, W, H); 
-    c.fillStyle = '#0a2a1e'; c.fillRect(0, 0, W, 21); this.text(c, `${Math.round(s.p[1]) < 0 ? '-' : ''}${Math.abs(Math.round(s.p[1]))} M`, 9, 11, 13, INK); this.text(c, `${s.gold} G`, W-9, 11, 13, HOT, 'right', W*.28-10); if (s.ammo) this.text(c, s.ammo, W/2, 11, 13, s.warning === 'empty' ? BAD : s.warning === 'low' ? HOT : INK, 'center', W*.42); const last = this.said.at(-1), small = last ? last.text : s.hint || ''; this.wrap(c, small, 10, 34, 11.5, last ? last.col : INK, W-20, 2);
-    if (s.boss) { c.fillStyle = '#04130d'; c.fillRect(0, 22, W, H-22); this.text(c, s.boss.name, W/2, 38, 12.5, BAD, 'center', W-16); const n = 26, on = Math.ceil(s.boss.hp*n); for (let i = 0; i < n; i++) { c.fillStyle = i < on ? BAD : '#3a1512'; c.fillRect(11+i*(W-22)/n, 50, (W-22)/n-2, 13); } }
+    c.fillStyle = '#162832'; c.fillRect(0, 0, W, 21); this.text(c, `${Math.round(s.p[1]) < 0 ? '-' : ''}${Math.abs(Math.round(s.p[1]))} M`, 9, 11, 13, INK); this.text(c, `${s.gold} G`, W-9, 11, 13, HOT, 'right', W*.28-10); if (s.ammo) this.text(c, s.ammo, W/2, 11, 13, s.warning === 'empty' ? BAD : s.warning === 'low' ? HOT : INK, 'center', W*.42); const last = this.said.at(-1), small = last ? last.text : s.hint || ''; this.wrap(c, small, 10, 34, 11.5, last ? last.col : INK, W-20, 2);
+    if (s.boss) { c.fillStyle = '#051015'; c.fillRect(0, 22, W, H-22); this.text(c, s.boss.name, W/2, 38, 12.5, BAD, 'center', W-16); const n = 26, on = Math.ceil(s.boss.hp*n); for (let i = 0; i < n; i++) { c.fillStyle = i < on ? BAD : '#3a1512'; c.fillRect(11+i*(W-22)/n, 50, (W-22)/n-2, 13); } }
     const line = this.line.slice(0, Math.floor(this.typed)).toUpperCase(), col = s.sealed ? BAD : HOT, y = H-18; this.text(c, '>', 10, y, 19, DIM); const w = line ? this.text(c, line, 27, y, 19, col, 'left', W-52) : 0; if (now%900 < 540) { c.fillStyle = line ? col : DIM; c.fillRect(30+w, y-8, 9, 16); }
     if (s.wait > 0) { c.fillStyle = LOW; c.fillRect(10, H-6, W-20, 3); c.fillStyle = HOT; c.fillRect(10, H-6, (W-20)*Math.min(1, s.wait), 3); } }
   wrap(c, t, x, y, px, col, room, most) { if (!t) return; c.font = `700 ${px}px ${FONT}`; const out = ['']; for (const w of t.split(' ')) { const q = out.at(-1), n = q ? q+' '+w : w; if (c.measureText(n).width > room && q) out.push(w); else out[out.length-1] = n; } out.slice(0, most).forEach((l, i) => this.text(c, l, x, y+i*(px+2.5), px, col)); }
   // a menu or a shop on the glass. rows: [{ y, h, text, on, off, red, bar, tick, right }], in shares of the height
-  list(c, rows, W, H) { for (const r of rows) { const y = r.y*H, hh = r.h*H, col = r.red ? BAD : r.off ? DIM : INK, px = Math.min(14, hh*.62); if (r.on) { c.fillStyle = r.red ? '#4a1712' : '#0f4a34'; c.fillRect(4, y+1, W-8, hh-2); c.fillStyle = col; c.fillRect(4, y+1, 4, hh-2); } let room = W-26; if (r.bar !== undefined) { room = 112; c.fillStyle = LOW; c.fillRect(138, y+hh/2-2.5, 138, 5); c.fillStyle = HOT; c.fillRect(138, y+hh/2-2.5, Math.max(1, 138*r.bar), 5); c.fillRect(135+138*r.bar, y+hh/2-6, 6, 12); } if (r.right) { this.text(c, r.right, W-11, y+hh/2, px, r.off ? DIM : HOT, 'right'); room = 196; }
+  list(c, rows, W, H) { for (const r of rows) { const y = r.y*H, hh = r.h*H, col = r.red ? BAD : r.off ? DIM : INK, px = Math.min(14, hh*.62); if (r.on) { c.fillStyle = r.red ? '#4a1712' : '#194459'; c.fillRect(4, y+1, W-8, hh-2); c.fillStyle = col; c.fillRect(4, y+1, 4, hh-2); } let room = W-26; if (r.bar !== undefined) { room = 112; c.fillStyle = LOW; c.fillRect(138, y+hh/2-2.5, 138, 5); c.fillStyle = HOT; c.fillRect(138, y+hh/2-2.5, Math.max(1, 138*r.bar), 5); c.fillRect(135+138*r.bar, y+hh/2-6, 6, 12); } if (r.right) { this.text(c, r.right, W-11, y+hh/2, px, r.off ? DIM : HOT, 'right'); room = 196; }
       if (r.tick !== undefined) { c.strokeStyle = col; c.lineWidth = 1.4; c.strokeRect(15, y+hh/2-5, 10, 10); if (r.tick) { c.fillStyle = HOT; c.fillRect(17.5, y+hh/2-2.5, 5, 5); } } this.text(c, r.text, r.tick === undefined ? 15 : 33, y+hh/2, px, col, 'left', room); } }
   // where the glass, or a key, is on the page: for the page's own things that lie over it
-  rect(what = 'glass') { const q = (what === 'glass' ? this.scr : this.key[what])?.current, [bx, by, bw, bh] = this.box; if (!q) return { left: bx, top: by, width: bw, height: bh }; const d = q.dev, P = this.panel; d.group.updateWorldMatrix(true, false); P.eye.updateMatrixWorld(); let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const i of [0, 1]) for (const j of [0, 1]) { const v = new T.Vector3(q.x+q.w*i, -(q.y+q.h*j), 11).applyMatrix4(d.group.matrixWorld).project(P.eye); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); } return { left: bx+(x0+1)/2*bw, top: by+(1-y1)/2*bh, width: (x1-x0)/2*bw, height: (y1-y0)/2*bh }; }
+  rect(what = 'glass') { const q = (what === 'glass' ? this.scr : this.key[what])?.current, [bx, by, bw, bh] = this.box; if (!q) return { left: bx, top: by, width: bw, height: bh }; const d = q.dev, P = this.panel; d.group.updateWorldMatrix(true, false); P.eye.updateMatrixWorld(); let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const i of [0, 1]) for (const j of [0, 1]) { const v = new T.Vector3(q.x+q.w*i, -(q.y+q.h*j), q.z ?? 11).applyMatrix4(d.group.matrixWorld).project(P.eye); x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); } return { left: bx+(x0+1)/2*bw, top: by+(1-y1)/2*bh, width: (x1-x0)/2*bw, height: (y1-y0)/2*bh }; }
 }

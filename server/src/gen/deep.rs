@@ -172,5 +172,5 @@ impl Gen {
         for s in [-1.0f32, 1.0] { let px = if s < 0.0 { x.0+3.0 } else { x.1-3.0 }; self.relic((px, cz-4.2), y+8.0, 1.5, a.boss as usize+(s > 0.0) as usize*2); self.points.push(json!([px-s*2.4,y+12.4,cz+1.0,13.0,2.6,0])) }
         self.item("e", cx, y+8.0, cz+3.5, 14, true); for (u, v) in [(-13.2f32, 21.0f32), (13.2, 21.0), (13.2, -21.5), (-13.2, -21.5)] { self.item("e", cx+u, y, cz+v, 8, true) }
         self.points.push(json!([cx,y+14.5,cz-3.0,30.0,2.6,3])); self.points.push(json!([cx,y+12.0,cz-9.0,18.0,1.7,0])); for (u, v) in [(-15.0f32, 0.0f32), (15.0, 0.0), (0.0, 21.0), (-9.0, -21.5), (9.0, -21.5)] { self.points.push(json!([cx+u,y+if u.abs() == 15.0 { 10.5 } else { 3.4 },cz+v,20.0,2.5,3])) } self.points.push(json!([cx,top-3.0,cz,48.0,1.3,3]));
-        self.bosses.push(json!({"id":a.boss,"name":"","p":[cx,y+8.0,cz+1.0],"home":[[x.0,x.1],[z.0,z.1]],"floor":y,"hp":a.hp})); }
+        self.bosses.push(json!({"id":a.boss,"scale":if a.boss == 1 { 5 } else { 1 },"name":"","p":[cx,y+8.0,cz+1.0],"home":[[x.0,x.1],[z.0,z.1]],"floor":y,"hp":a.hp})); }
 }

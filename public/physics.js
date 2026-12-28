@@ -3,7 +3,7 @@ import { R, obsAngle } from './slide.js';
 const CELL = .5; export let slides = []; export const setSlides = s => slides = s;
 // A grown person of 1.7 m, and a weaker pull than at home: 6.2 m/s² (the earth has 9.8). A trot of 3.4 m/s, a run of 6.4, and a jump
 // that leaves the ground at 4.45 m/s, as an athlete's does, which here is 1.6 m high and a second and a half long
-export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, RIDE = R - 0.12;
+export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, CRAWL = .44, RIDE = R - 0.12;
 export class World {
   constructor(layout) { this.l = layout; this.dyn = []; }
   cell(x, y, z) { return this.l.cell(x, y, z); }
@@ -16,9 +16,31 @@ export class World {
   }
   // deep water at the bottom of a shaft: a long fall ends in it and you walk away
   soft(p) { for (const s of this.l.w?.soft || []) if (p[0] > s[0] && p[0] < s[1] && p[2] > s[2] && p[2] < s[3] && Math.abs(p[1]-s[4]) < 4) return true; return false; }
-  // below this there is nothing
+  // The foot of a deep shaft leads to another pool on this floor.
   gone(p) { for (const v of this.l.w?.voids || []) { const b = v.b; if (p[1] < v.y && p[1] > v.y-60 && p[0] > b[0] && p[0] < b[1] && p[2] > b[2] && p[2] < b[3]) return true; } return false; }
-  hit(p, h) { return this.box(p[0]-HW, p[1], p[2]-HW, p[0]+HW, p[1]+h, p[2]+HW); }
+  hit(p, h) {
+    const r = h <= CRAWL ? .17 : h === DUCK ? .20 : HW;
+    return this.box(p[0]-r, p[1], p[2]-r, p[0]+r, p[1]+h, p[2]+r);
+  }
+  poolExit(p, level) {
+    const data = this.l.w, water = data.water || [], zones = data.zones || [];
+    const start = Math.abs(Math.floor(p[0]*29 + p[2]*43));
+    const preferred = level === 1 ? water.find(v => v.pitExit && v.k === 0) : null;
+    let tries = 0;
+    for (let j = preferred ? -1 : 0; j < water.length && tries < 6; j++) {
+      const { b, y, k } = j < 0 ? preferred : water[(start+j)%water.length];
+      if (k !== 0 || (j >= 0 && zones.length && (y > zones[0] ? 1 : y > zones[1] ? 2 : 3) !== level)) continue;
+      const x = (b[0]+b[1])/2, z = (b[2]+b[3])/2;
+      if (Math.hypot(x-p[0],z-p[2]) < 12 || b[1]-b[0] < 2 || b[3]-b[2] < 2) continue;
+      const q = [x, y+.25, z];
+      tries++;
+      if (this.gone(q) || this.hit(q,TALL) || !this.box(x-.1,y-3,z-.1,x+.1,q[1],z+.1)) continue;
+      if (water.some(w => w.k === 1 && x > w.b[0] && x < w.b[1] && z > w.b[2] && z < w.b[3] && Math.abs(y-w.y) < 4)) continue;
+      return q;
+    }
+    const spawn = data.spawns?.[level-1]?.p || data.spawns?.[0]?.p;
+    return spawn && !this.hit(spawn,TALL) ? [...spawn] : null;
+  }
   // distance along a ray to the first wall
   ray(o, d, max = 120) {
     let t = 0, x = Math.floor(o[0]/CELL), y = Math.floor(o[1]/CELL), z = Math.floor(o[2]/CELL);
@@ -83,15 +105,41 @@ export function step(b, inp, dt, w) {
     if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += .5; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
     return;
   }
+  // Crouch before moving, then unfold in stages only when the wider box fits.
+  if (inp.duck && !b.duck) { b.duck = true; b.h = DUCK; }
   // walking and falling
   const l = Math.hypot(inp.mx, inp.mz), k = l > 1 ? 1/l : 1, sp = SPEED*(b.duck ? 0.55 : inp.run ? RUN : 1);
   const tx = (sn*inp.mz - cs*inp.mx)*k*sp, tz = (cs*inp.mz + sn*inp.mx)*k*sp, acc = b.ground ? (w.cell(Math.floor(b.p[0]*2), Math.floor((b.p[1]-.3)*2), Math.floor(b.p[2]*2)) === 17 ? 1.1 : 8.5) : (l > 0.1 ? 1.9 : 0.25), f = 1 - Math.exp(-acc*dt);
   b.v[0] += (tx - b.v[0])*f; b.v[2] += (tz - b.v[2])*f;
-  if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) { b.v[1] = JUMP; b.ground = false; b.hop = true; }
-  // what you have found on the way (inp.abil): 1 a second jump in the air, 2 up a bare wall, 8 a pack that lifts you. The strength for them comes back on the ground
-  const can = inp.abil || 0; if (b.ground) { b.again = 1; b.grip = 2.6; b.fuel = Math.min(2.4, (b.fuel ?? 2.4)+dt*1.6); } b.fly = b.wall = false;
-  if (!b.ground && !b.hop && inp.jump && can & 1 && b.again > 0) { b.again = 0; b.v[1] = JUMP*1.02; b.hop = true; b.twice = true; }
-  if (can & 2 && inp.hold && inp.mz > .3 && (b.grip ?? 0) > 0) { const e = .30, ux = Math.abs(sn) > Math.abs(cs) ? Math.sign(sn) : 0, uz = ux ? 0 : Math.sign(cs); if (w.hit([b.p[0]+ux*e, b.p[1]+.5, b.p[2]+uz*e], .6) && !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) { b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9); } }
+  const can = inp.abil || 0;
+  if (b.ground) {
+    b.again = 1;
+    b.kicks = can & 1 ? 2 : 1;
+    b.grip = can & 2 ? 2.6 : .48;
+    b.fuel = Math.min(2.4, (b.fuel ?? 2.4)+dt*1.6);
+  }
+  b.fly = b.wall = b.kicked = false;
+  if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
+    b.v[1] = JUMP; b.ground = false; b.hop = true;
+  }
+  // A second jump takes priority over a kick. Push off a wall, or dash forward in open air.
+  if (!b.ground && !b.hop && inp.jump && !b.duck) {
+    if ((can & 1) && b.again > 0) {
+      b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true;
+    } else if (b.kicks > 0) {
+      const near = w.hit([b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32], .8);
+      const power = near ? -5.8 : 8.5;
+      b.v[0] = sn*power; b.v[2] = cs*power;
+      b.v[1] = Math.max(b.v[1], near ? JUMP : 1.5);
+      b.kicks--; b.hop = b.kicked = true;
+    }
+  }
+  // Hold jump into a wall for a short scramble. A climbing pickup extends reach.
+  if (!b.duck && !b.kicked && inp.hold && inp.mz > .3 && b.grip > 0 &&
+      w.hit([b.p[0]+sn*.30, b.p[1]+.5, b.p[2]+cs*.30], .6) &&
+      !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) {
+    b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9);
+  }
   if (!b.wall && can & 8 && inp.hold && !b.ground && (b.fuel ?? 0) > 0 && b.v[1] < 4.2 && !b.hop) { b.fly = true; b.fuel -= dt; b.v[1] += (G+9)*dt; }
   b.v[1] = Math.max(-28, b.v[1] - G*dt);
   // a ladder: walk at it and you go up, back off and you come down, stand still and you hang on
@@ -105,17 +153,53 @@ export function step(b, inp, dt, w) {
       let ok = false; const wantDown = l > 0.1;
       for (const up of [0.26, 0.52]) { const u = [q[0], b.p[1]+up, q[2]]; if ((b.ground || b.v[1] < 0.5) && !w.hit(u, b.h) && !w.hit([b.p[0], b.p[1]+up, b.p[2]], b.h)) { b.p = u; ok = true; break; } }
       if (ok) continue;
-      if (!b.duck && wantDown && !w.hit(q, DUCK)) { b.duck = true; b.h = DUCK; b.p = q; continue; }       // duck by itself in tight gaps
+      const through = [...q];
+      through[ax] += Math.sign(d[ax])*.22;
+      if (wantDown && b.h > CRAWL && !w.hit(q, CRAWL) && !w.hit(through, CRAWL)) {
+        b.duck = true; b.h = w.hit(through, DUCK) || w.hit(q, DUCK) ? CRAWL : DUCK; b.p = q; continue;
+      }
+      // Only grab solid voxel ledges in the direction of travel. Doors and lifts cannot be climbed over.
+      if (!b.duck && inp.mz > .3 && d[ax]*(ax === 0 ? sn : cs) > 0 &&
+          ((b.ground && inp.run) || (!b.ground && b.v[1] > -6))) {
+        const reach = [...q];
+        reach[ax] += Math.sign(d[ax])*.28;
+        const top = Math.floor((b.p[1]+1.85)/CELL)*CELL;
+        if (!w.hit([reach[0],top,reach[2]], TALL)) {
+          for (let y = top; y > b.p[1]+.45; y -= CELL) {
+            if (!w.at(reach[0],y-.02,reach[2])) continue;
+            const up = y-b.p[1];
+            if (w.hit(b.p,TALL+up) || w.hit([reach[0],y,reach[2]],TALL) || w.hit([q[0],y,q[2]],TALL)) break;
+            if (b.ground && up <= 1.5) {
+              b.v[1] = JUMP; d[1] = JUMP*dt/n; b.hop = true; b.ground = false;
+            } else if (!b.ground) {
+              // Lift at arm speed. Normal substeps still resolve the ceiling and the lip.
+              b.v[1] = Math.max(b.v[1], Math.min(5.5, 1.4+up*4));
+              b.wall = true;
+            }
+            break;
+          }
+        }
+      }
       // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
-      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { if (Math.abs(d[o]) > .002 && e*d[o] < 0) continue; /* never back against the way you are going */ const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.duck ? DUCK : b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
+      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { if (Math.abs(d[o]) > .002 && e*d[o] < 0) continue; /* never back against the way you are going */ const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
       if (!slip) { b.v[ax] = 0; d[ax] = 0; }
     }
     const q = [b.p[0], b.p[1]+d[1], b.p[2]];
-    if (!w.hit(q, b.h)) { b.p = q; b.ground = false; }
-    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -4.6) b.land = -b.v[1]*1.36; if (b.v[1] < -14.3 && !w.soft(b.p)) b.die = 'fall'; b.v[1] = 0; d[1] = 0; b.ground = true; }
+    if (!w.hit(q, b.h)) { b.p = q; if (d[1] !== 0) b.ground = false; }
+    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -4.6) b.land = -b.v[1]*1.36; b.v[1] = 0; d[1] = 0; b.ground = true; }
     else { b.v[1] = 0; d[1] = 0; }
     if (b.cool <= 0 && capture(b)) return;
   }
-  if (!b.ground && b.v[1] < -6 && w.gone(b.p)) { b.die = 'void'; return; }
-  if (b.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
+  if (!b.ground && b.v[1] < 0 && w.gone(b.p) && !b.crossing) {
+    b.crossing = true;
+    const dest = w.poolExit(b.p, inp.level || 1);
+    if (dest) {
+      b.p = dest; b.v = [0,-1.5,0]; b.cool = .8; b.transferred = true;
+    }
+  }
+  if (b.ground) b.crossing = false;
+  if (b.duck) {
+    if (!inp.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
+    else if (b.h === CRAWL && !w.hit(b.p, DUCK)) b.h = DUCK;
+  }
 }

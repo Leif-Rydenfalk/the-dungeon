@@ -15,6 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/cache@v4
         with:
           path: |
@@ -30,7 +31,22 @@ jobs:
       - run: |
           cp server/target/x86_64-unknown-linux-gnu/release/dream-dungeon . && objdump -T dream-dungeon | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
           docker run -d --name old --network host -v "$PWD:/g" -w /tmp -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ debian:11 /g/dream-dungeon /g/public 8667 save.json
-          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'; curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'; test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/; curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1; curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'; curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js; curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js; curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js; test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$GITHUB_SHA"; docker rm -f old; rm dream-dungeon
+          for i in $(seq 10); do sleep 1; curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break; done; docker logs old; echo "after $i s"; curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"; curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'; curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'; test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/; curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1; curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'; curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js; curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js; curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js; test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$GITHUB_SHA"
+          # The production service manager sends SIGTERM to the room server.
+          # Exercise it against this disposable Debian container only.
+          trap 'docker rm -f old >/dev/null 2>&1 || true' EXIT
+          local_game=http://127.0.0.1:8667/dungeon
+          code=$(curl -fsS --max-time 10 "$local_game/new?make=1")
+          [[ "$code" =~ ^[0-9]{6}$ ]]
+          curl -fsS --max-time 180 "$local_game/$code/" | cmp - public/index.html
+          docker stop --time 60 old
+          test "$(docker inspect -f '{{.State.ExitCode}}' old)" = 0
+          docker logs old 2>&1 | grep -Fx 'Shutdown processed 1 dungeon saves, 0 failed'
+          docker cp "old:/tmp/games/$code.json" "$RUNNER_TEMP/room.json"
+          jq -e '.gen == 16 and (.seed | type == "string") and (.players | type == "array")' "$RUNNER_TEMP/room.json"
+          docker rm old
+          trap - EXIT
+          rm dream-dungeon
       - uses: actions/upload-artifact@v4
         with: { name: server-linux, path: server/target/x86_64-unknown-linux-gnu/release/dream-dungeon }
       - uses: actions/upload-artifact@v4
@@ -49,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/download-artifact@v4
         with: { name: server-arm, path: bin }
       - run: |
@@ -65,6 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
@@ -78,6 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
@@ -166,6 +185,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
@@ -186,7 +206,7 @@ jobs:
             sleep 2
           done
           curl -fsS --max-time 5 localhost:8666/ >/dev/null
-          STRICT_BROWSER=1 CHROME="$chrome" SIZE=1280,720 OUT=scenes timeout -k 10s 1500 node tools/look.mjs 8666 tools/scenes.mjs
+          HASH='#shaders,full' STRICT_BROWSER=1 CHROME="$chrome" SIZE=1280,720 OUT=scenes timeout -k 10s 1500 node tools/look.mjs 8666 tools/scenes.mjs
           kill -0 "$server"
           shopt -s nullglob
           lit=(scenes/*-1lit.jpg)
@@ -208,6 +228,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { submodules: true }
+      - run: npm run setup:ui
       - uses: actions/download-artifact@v4
         with: { name: server-linux, path: bin }
       - uses: actions/download-artifact@v4
@@ -220,6 +241,11 @@ jobs:
           test -s out/dream-dungeon
           test -s out/dream-dungeon.aarch64
           cp -r public out/public
+          # Dereference only the UI package for the standalone release.
+          unlink out/public/3d-ui
+          cp -RL public/3d-ui out/public/3d-ui
+          cp node_modules/3d-ui/LICENSE-* out/public/3d-ui/
+          test -s out/public/3d-ui/finish.js
           rm -rf out/public/*/.git
           test -s out/public/index.html
           test -s out/public/room-sound/index.js

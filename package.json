@@ -1,1 +1,11 @@
-{"type":"module"}
+{
+  "name": "the-dungeon",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup:ui": "npm ci --offline --ignore-scripts --no-audit --no-fund && (test \"$(readlink public/3d-ui)\" = ../node_modules/3d-ui/src || (test ! -e public/3d-ui && ln -s ../node_modules/3d-ui/src public/3d-ui)) && test -f public/3d-ui/index.js"
+  },
+  "dependencies": {
+    "3d-ui": "file:deps/3d-ui-0.5.0.tgz"
+  }
+}

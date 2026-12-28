@@ -10,3 +10,6 @@ rooms-*
 sound/
 dist/
 public/complex/designs/
+
+/node_modules/
+/public/3d-ui

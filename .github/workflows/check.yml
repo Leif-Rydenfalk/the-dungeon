@@ -333,13 +333,19 @@ jobs:
           test -s out/dream-dungeon
           test -s out/dream-dungeon.aarch64
           cp -r public out/public
-          # Dereference only the UI package for the standalone release.
+          # Dereference only the UI and Harmony audio packages for the standalone release.
           rm -rf out/public/3d-ui
           cp -RL public/3d-ui out/public/3d-ui
           cp node_modules/3d-ui/LICENSE-* out/public/3d-ui/
           test ! -L out/public/3d-ui
           test -s out/public/3d-ui/index.js
           test -s out/public/3d-ui/finish.js
+          rm -rf out/public/harmony-audio
+          cp -RL public/harmony-audio out/public/harmony-audio
+          cp node_modules/harmony-audio/LICENSE out/public/harmony-audio/
+          test ! -L out/public/harmony-audio
+          test -s out/public/harmony-audio/game-sfx.js
+          test -s out/public/harmony-audio/game-ambience.js
           rm -rf out/public/*/.git
           test -s out/public/index.html
           test -s out/public/room-sound/index.js

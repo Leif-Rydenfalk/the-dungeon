@@ -1,12 +1,12 @@
-// The sound of the place: building beds in ambience.js, physical SFX in tones.js, arena/tower music in music.js,
-// space-driven 3-IR room reverb, ducking buses, and a transparent master limiter + safety ceiling here.
-import { makeAmbience, maker } from './ambience.js';
-import { makeTones } from './tones.js';
+// The sound of the place: Harmony procedural SFX & ambience (harmony-audio, music.ce-net.com),
+// arena/tower music in music.js, space-driven 3D room-sound reverb, ducking buses, and master ceiling.
+import { createGameSfx, createMasterCeiling } from 'harmony-audio/game-sfx';
+import { createGameAmbience, createBufferMaker } from 'harmony-audio/game-ambience';
 import { Room } from './room-sound/index.js';
 
 const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
 
-let A, master, roomSpace, amb, ambDuck, tones, music, musicDuck;
+let A, master, ceiling, roomSpace, amb, ambDuck, tones, music, musicDuck;
 let moodNow = {};
 let manualSpace = false, wantedSpace = [10, 0];
 
@@ -35,10 +35,10 @@ const getIRs = (ctx, make, isDefault) => {
   return ps;
 };
 
-// Equal-power 3-IR room reverb that glides smoothly with room size (3..90 m) and surface softness (0..1) without clicks.
+// Equal-power 3-IR room reverb + 3D ray-traced room-sound Room that glides smoothly without clicks.
 export function makeSpace(ctx, make) {
   const isDefault = !make;
-  const build = make || maker(ctx);
+  const build = make || createBufferMaker(ctx);
   const input = ctx.createGain();
   const output = ctx.createGain();
   // the room as the rays measured it: the sound itself, the first echoes from the walls, and a tail that fits
@@ -86,9 +86,7 @@ export function makeSpace(ctx, make) {
     curSize = sz;
     curSoft = sf;
 
-    // Logarithmic size mapping: 3 m -> 0 (small), ~16.4 m -> 0.5 (hall), 90 m -> 1 (shaft)
     const u = Math.log(sz / 3) / Math.log(30);
-    // Soft surfaces (carpet, hay, grass) shorten effective decay and damp wet energy + high frequencies
     const uEff = clamp(u * (1 - 0.55 * sf));
     const absorb = 1 - 0.72 * sf;
 
@@ -119,7 +117,6 @@ export function makeSpace(ctx, make) {
   };
 
   set(10, 0, true);
-  // as measured. The three kept rooms are for where nothing can be measured: the menu and the hall
   const hear = (p, right) => { if (!real) return false; const now = ctx.currentTime; for (const q of taps) q.g.gain.setTargetAtTime(0, now, 0.45); curSize = NaN; real.set(p, { right }); return true; };
   const guess = (...a) => { if (real) { const n = ctx.currentTime; real.wet.gain.setTargetAtTime(0, n, 0.45); for (const q of real.taps) q.g.gain.setTargetAtTime(0, n, 0.45); } set(...a); };
   return { input, output, set: guess, hear };
@@ -139,48 +136,38 @@ export function space(size, soft = 0) {
   roomSpace?.set(sz, sf);
 }
 
-// Transparent C1-smooth safety ceiling: exact linear identity up to 0.88 (-1.1 dBFS), tanh ceiling at 0.985.
-let ceilingCurve = null;
-function makeCeilingCurve() {
-  if (ceilingCurve) return ceilingCurve;
-  const n = 2048;
-  const curve = new Float32Array(n);
-  const thresh = 0.88, ceil = 0.985, span = ceil - thresh;
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / (n - 1) - 1;
-    const ax = Math.abs(x);
-    curve[i] = ax <= thresh ? x : Math.sign(x) * (thresh + span * Math.tanh((ax - thresh) / span));
-  }
-  return (ceilingCurve = curve);
-}
-
 // Ducking rules: [ambienceDip, musicDip, holdSec, releaseTau, sqrtCurveForQuietCues]
 const DUCK = {
-  boom:    [0.54, 0.44, 0.28, 0.55, 0],
-  slam:    [0.50, 0.40, 0.24, 0.52, 0],
-  dark:    [0.62, 0.48, 0.55, 0.85, 0],
-  roar:    [0.48, 0.38, 0.45, 0.65, 0],
-  hscream: [0.58, 0.48, 0.50, 0.70, 0],
-  die:     [0.54, 0.44, 0.40, 0.70, 0],
-  won:     [0.42, 0.24, 0.40, 0.70, 0],
-  gun1:    [0.36, 0.28, 0.14, 0.38, 0],
-  gun3:    [0.40, 0.32, 0.16, 0.40, 0],
-  gun0:    [0.20, 0.15, 0.08, 0.28, 0],
-  gun2:    [0.22, 0.16, 0.08, 0.28, 0],
-  splash:  [0.36, 0.22, 0.18, 0.42, 0],
-  hurt:    [0.26, 0.20, 0.12, 0.34, 0],
-  sizzle:  [0.26, 0.18, 0.16, 0.36, 0],
-  mdie:    [0.22, 0.16, 0.12, 0.32, 0],
-  growl:   [0.28, 0.22, 0.22, 0.40, 0],
-  saw:     [0.24, 0.18, 0.14, 0.32, 0],
-  land:    [0.18, 0.12, 0.08, 0.26, 0],
-  // Quiet horror cues gently part the room tone so you hear them before you see them
-  hbreath: [0.34, 0.30, 0.65, 0.55, 1],
-  hstep:   [0.26, 0.22, 0.18, 0.35, 1],
-  beat:    [0.18, 0.16, 0.14, 0.28, 1],
-  creak:   [0.18, 0.14, 0.22, 0.35, 1],
-  chest:   [0.18, 0.14, 0.22, 0.35, 1],
-  door:    [0.20, 0.14, 0.20, 0.35, 1],
+  boom:           [0.54, 0.44, 0.28, 0.55, 0],
+  slam:           [0.50, 0.40, 0.24, 0.52, 0],
+  dark:           [0.62, 0.48, 0.55, 0.85, 0],
+  roar:           [0.48, 0.38, 0.45, 0.65, 0],
+  boss_telegraph: [0.36, 0.28, 0.40, 0.50, 0],
+  hscream:        [0.58, 0.48, 0.50, 0.70, 0],
+  die:            [0.54, 0.44, 0.40, 0.70, 0],
+  won:            [0.42, 0.24, 0.40, 0.70, 0],
+  gun1:           [0.36, 0.28, 0.14, 0.38, 0],
+  gun3:           [0.40, 0.32, 0.16, 0.40, 0],
+  gun0:           [0.20, 0.15, 0.08, 0.28, 0],
+  gun2:           [0.22, 0.16, 0.08, 0.28, 0],
+  splash:         [0.36, 0.22, 0.18, 0.42, 0],
+  slide_enter:    [0.32, 0.20, 0.18, 0.38, 0],
+  slide_exit:     [0.42, 0.26, 0.24, 0.48, 0],
+  submerge:       [0.34, 0.24, 0.22, 0.42, 0],
+  melee_hit:      [0.24, 0.18, 0.10, 0.30, 0],
+  crit:           [0.22, 0.16, 0.10, 0.28, 0],
+  hurt:           [0.26, 0.20, 0.12, 0.34, 0],
+  sizzle:         [0.26, 0.18, 0.16, 0.36, 0],
+  mdie:           [0.22, 0.16, 0.12, 0.32, 0],
+  growl:          [0.28, 0.22, 0.22, 0.40, 0],
+  saw:            [0.24, 0.18, 0.14, 0.32, 0],
+  land:           [0.18, 0.12, 0.08, 0.26, 0],
+  hbreath:        [0.34, 0.30, 0.65, 0.55, 1],
+  hstep:          [0.26, 0.22, 0.18, 0.35, 1],
+  beat:           [0.18, 0.16, 0.14, 0.28, 1],
+  creak:          [0.18, 0.14, 0.22, 0.35, 1],
+  chest:          [0.18, 0.14, 0.22, 0.35, 1],
+  door:           [0.20, 0.14, 0.20, 0.35, 1],
 };
 
 const ambDuckState = { target: 1, until: 0, base: 1 };
@@ -222,6 +209,13 @@ function setAmbBase(base) {
   }
 }
 
+function isMobileOrWeak() {
+  if (typeof navigator === 'undefined') return false;
+  const touch = typeof matchMedia === 'function' && (matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 1);
+  const cores = navigator.hardwareConcurrency || 4;
+  return touch || cores <= 4;
+}
+
 // ready() sets everything up in silence behind the start screen; start() only opens the door
 export function start() {
   ready();
@@ -229,43 +223,30 @@ export function start() {
 }
 function resumeAudio() {
   if (!A || muted || A.state === 'running' || A.state === 'closed') return;
-  A.resume().catch(() => {}); // iOS may require another gesture after interruption.
+  A.resume().catch(() => {}); // iOS / Safari may require another gesture after interruption.
 }
 
 export function ready() {
   if (A) return;
-  const C = window.AudioContext || window.webkitAudioContext;
+  const C = globalThis.AudioContext || globalThis.webkitAudioContext;
   if (!C) return;
   try { A = new C({ latencyHint: 'interactive' }); }
   catch { try { A = new C(); } catch { return; } }
-  addEventListener('pageshow', resumeAudio);
-  addEventListener('pointerdown', resumeAudio, { passive: true });
-  addEventListener('keydown', resumeAudio);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeAudio(); });
+  if (typeof addEventListener === 'function') {
+    addEventListener('pageshow', resumeAudio);
+    addEventListener('pointerdown', resumeAudio, { passive: true });
+    addEventListener('keydown', resumeAudio);
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeAudio(); });
+  }
 
-  // Master chain: master gain -> 22 Hz DC/subsonic filter -> gentle limiter -> transparent safety ceiling
-  master = A.createGain();
-  master.gain.value = muted ? 0 : 0.84;
+  // Harmony master ceiling chain (DC highpass + gentle limiter + transparent C1 tanh ceiling)
+  ceiling = createMasterCeiling(A, { gain: muted ? 0 : 0.84 });
+  master = ceiling.input;
+  ceiling.output.connect(A.destination);
 
-  const dc = A.createBiquadFilter();
-  dc.type = 'highpass';
-  dc.frequency.value = 22;
-  dc.Q.value = 0.707;
-
-  const lim = A.createDynamicsCompressor();
-  lim.threshold.value = -3.0;
-  lim.knee.value = 6.0;
-  lim.ratio.value = 12;
-  lim.attack.value = 0.002;
-  lim.release.value = 0.16;
-
-  const clip = A.createWaveShaper();
-  clip.curve = makeCeilingCurve();
-  clip.oversample = 'none';
-
-  master.connect(dc).connect(lim).connect(clip).connect(A.destination);
-
-  // Room reverb bus (SFX + spatial drips): never ducked by ambience or music
+  // Room reverb bus (SFX + spatial drips): routed through 3D ray-traced room-sound Room
   roomSpace = makeSpace(A);
   if (manualSpace) roomSpace.set(wantedSpace[0], wantedSpace[1], true);
   roomSpace.output.connect(master);
@@ -275,8 +256,12 @@ export function ready() {
   ambDuck.gain.value = 1;
   ambDuck.connect(master);
 
-  try { amb = makeAmbience(A, ambDuck, roomSpace.input); } catch (e) { console.warn('ambience', e); }
-  try { tones = makeTones(A, roomSpace.input, master); } catch (e) { console.warn('tones', e); }
+  try { amb = createGameAmbience(A, ambDuck, roomSpace.input); } catch (e) { console.warn('ambience', e); }
+  try {
+    tones = createGameSfx(A, roomSpace.input, master, {
+      maxVoices: isMobileOrWeak() ? 14 : 24,
+    });
+  } catch (e) { console.warn('tones', e); }
 }
 
 // Music only where something happens: the arenas and the top of the tower. Everywhere else the building is the music.
@@ -299,7 +284,7 @@ async function needMusic() {
 export const mute = () => {
   muted = !muted;
   if (!muted) resumeAudio();
-  if (master) master.gain.setTargetAtTime(muted ? 0 : 0.84, A.currentTime, 0.05);
+  if (master && A) master.gain.setTargetAtTime(muted ? 0 : 0.84, A.currentTime, 0.05);
   return muted;
 };
 
@@ -323,6 +308,7 @@ export function ambience(s) {
     const inDark = s.dark !== undefined ? Math.max(clamp(s.dark), levelDark * (1 - clamp(s.lit))) : levelDark;
     const state = inDark !== s.dark ? { ...s, dark: inDark } : s;
     amb?.set(state);
+    tones?.setUnderwater?.(state.submerged ? 1 : 0);
 
     if (!manualSpace && roomSpace) {
       const slideSpeed = Math.max(0, Number(s.slide) || 0);
@@ -337,7 +323,7 @@ export function ambience(s) {
               : clamp(s.wind);
 
       if (s.probe && roomSpace.hear(s.probe, s.right)) {
-        // measured
+        // measured by 3D room-sound rays
       } else if (s.size !== undefined) {
         roomSpace.set(s.size, s.soft ?? 0);
       } else if (slideSpeed > 0.02 && isOpen < 0.5) {

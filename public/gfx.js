@@ -310,8 +310,9 @@ export const settle = s => { for (const c of s.children) { if (!c.visible) conti
 // ================================================================ the picture: solid things, then water, then glow and grading
 export class Post { constructor(ren) { this.ren = ren;
   // Sampling half floats does not guarantee a renderable color attachment.
+  // Compact/2019-iPad tier stays in 8-bit RGBA to cut framebuffer VRAM in half.
   const gl = ren.getContext();
-  const hdr = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+  const hdr = !compactSurfaces && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
   const o = { type: hdr ? T.HalfFloatType : T.UnsignedByteType, format: T.RGBAFormat, generateMipmaps: false, minFilter: T.LinearFilter, magFilter: T.LinearFilter, depthBuffer: true }; this.css = [4, 4]; this.A = new T.WebGLRenderTarget(4, 4, o); this.A.depthTexture = new T.DepthTexture(4, 4, T.UnsignedIntType); this.A.depthTexture.minFilter = this.A.depthTexture.magFilter = T.NearestFilter; this.B = new T.WebGLRenderTarget(4, 4, o); this.D = [0,1].map(() => new T.WebGLRenderTarget(4, 4, { ...o, depthBuffer: false }));
     this.cam = new T.OrthographicCamera(-1,1,1,-1,0,1); this.s = new T.Scene(); this.q = new T.Mesh(new T.PlaneGeometry(2,2)); this.q.frustumCulled = false; this.s.add(this.q); const f = (fs, u) => new T.ShaderMaterial({ defines: LD, depthTest: false, depthWrite: false, uniforms: u, vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: 'varying vec2 u; uniform sampler2D t; uniform vec2 px;' + fs });
     this.copy = f('void main(){ gl_FragColor=texture2D(t,u); }', { t: { value: null }, px: { value: new T.Vector2() } });

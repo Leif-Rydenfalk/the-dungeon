@@ -3,6 +3,7 @@
 <meta charset="utf-8"><title>The Dungeon</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#050808">
+<script type="importmap">{"imports":{"3d-ui/components":"./3d-ui/view.js","3d-ui/environment":"./3d-ui/environment.js","3d-ui/surface":"./3d-ui/surface.js","3d-ui/tier":"./3d-ui/tier.js","3d-ui/cache":"./3d-ui/cache.js","three":"./three.module.js"}}</script>
 <style>
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
@@ -11,9 +12,9 @@ html{background:#050808;color:#eef6f1;font:400 clamp(16px,2.1vh,22px)/1.4 Optima
 .bg{background:url(join.jpg) center/cover;animation:drift 40s ease-in-out infinite alternate}
 @keyframes drift{from{transform:scale(1.02)}to{transform:scale(1.14) translateY(-2%)}}
 .sh{background:radial-gradient(ellipse at center,#040b0bd4,#03060696 72%),linear-gradient(transparent 65%,#030606be)}
-body{display:flex;min-height:100vh;min-height:100svh;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
-main{position:relative;width:min(23em,100%);margin:auto;text-align:center;text-shadow:0 1px 5px #000}
-h1{font-weight:400;font-size:clamp(35px,min(7.7vh,12vw),78px);letter-spacing:.015em;line-height:1.1;margin-bottom:clamp(16px,4vh,44px)}
+body{display:flex;min-height:100vh;min-height:100svh;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(26px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{position:relative;z-index:2;width:min(24em,100%);margin:auto;text-align:center;text-shadow:0 1px 5px #000}
+h1{font-weight:400;font-size:clamp(34px,min(7.2vh,11vw),74px);letter-spacing:.015em;line-height:1.1;margin-bottom:clamp(14px,3.2vh,34px)}
 button,input{font:inherit;color:inherit}
 button{border:0;background:none;cursor:pointer;min-height:44px}
 button:focus-visible,.code:focus-within{outline:2px solid #ffc874;outline-offset:3px}
@@ -27,7 +28,18 @@ button:focus-visible,.code:focus-within{outline:2px solid #ffc874;outline-offset
 #choices #host{border-color:#e6b670aa}
 #host svg,#host strong{color:#ffcb80}
 #choices button:active{background:#255345}
-label{display:flex;align-items:center;gap:.8em;margin:1.25em 0 .58em;color:#d4e5e0;font-size:.92em}
+#modeBar{margin-top:10px}
+#nightmareToggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:.58em .92em;border-radius:6px;border:1px solid #5ee8b566;background:#071917e6;text-align:left}
+#nightmareToggle strong{display:block;font-size:.94em;font-weight:600;color:#9cf5d5}
+#nightmareToggle small{display:block;font-size:.76em;color:#b8d4cc}
+#nightmareToggle .pill{flex:none;font:700 12px/1 ui-monospace,monospace;letter-spacing:.06em;padding:6px 10px;border-radius:999px;background:#103a2f;color:#7ff5cb;border:1px solid #5ee8b588}
+#nightmareToggle[aria-pressed="true"]{border-color:#ff6b52aa;background:#261010eb}
+#nightmareToggle[aria-pressed="true"] strong{color:#ffb3a3}
+#nightmareToggle[aria-pressed="true"] .pill{background:#521812;color:#ff947d;border-color:#ff6b52bb}
+#pbrDock{position:relative;margin:12px auto 4px;width:100%;height:152px;border-radius:10px;overflow:hidden}
+#pbrDock[hidden]{display:none}
+#pbrCanvas{width:100%;height:100%;display:block;cursor:pointer;touch-action:manipulation}
+label{display:flex;align-items:center;gap:.8em;margin:1.05em 0 .52em;color:#d4e5e0;font-size:.92em}
 label::before,label::after{content:'';height:1px;background:#cae4dc4d;flex:1}
 .code{position:relative;display:flex;gap:.24em;justify-content:center;font:500 clamp(26px,min(4.4vh,8vw),42px)/1.4 ui-monospace,monospace;border-radius:4px}
 .code b{width:1.22em;min-height:max(44px,1.52em);background:#071112bf;border-bottom:2px solid #dbe6e46b;border-radius:3px;font-weight:400;display:grid;place-items:center}
@@ -35,18 +47,20 @@ label::before,label::after{content:'';height:1px;background:#cae4dc4d;flex:1}
 .code b.on{border-color:#ffc874;color:#ffcb80}
 .code.bad b{border-color:#ff8c76}
 .code input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:20px;border:0;cursor:text}
-#say{font-size:.84em;color:#c5d5d1;min-height:1.4em;margin:.75em 0}
+#say{font-size:.84em;color:#c5d5d1;min-height:1.4em;margin:.68em 0}
 .code.bad+#say{color:#ffb8a8}
 #last{display:flex;justify-content:center;flex-wrap:wrap;gap:0 .8em}
 #last button{font-size:.85em;text-decoration:underline;text-underline-offset:.25em;text-decoration-color:#cfe6dd70}
 #last button:hover{color:#ffcb80}
-footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1.3em}
+footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1em}
+#build{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(10px + env(safe-area-inset-bottom));font:11px ui-monospace,monospace;letter-spacing:.04em;opacity:.42;color:#d7e9ed;pointer-events:none;z-index:6;text-shadow:none}
 @media(prefers-reduced-motion:reduce){.bg{animation:none}}
 @media(max-height:500px) and (min-width:680px){
-  main{width:min(50em,98%);display:grid;align-items:center;grid-template-columns:1fr 1fr;column-gap:2em}
-  h1,footer{grid-column:1/-1}
+  main{width:min(52em,98%);display:grid;align-items:center;grid-template-columns:1fr 1fr;column-gap:2em}
+  h1,footer,#pbrDock{grid-column:1/-1}
   label{margin-top:0}
 }
+@media(max-width:480px){#pbrDock{height:128px}}
 </style></head>
 <body><div class="bg"></div><div class="sh"></div>
 <main>
@@ -65,6 +79,13 @@ footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1.3em}
     <span><strong>Split screen</strong><small>Up to four players with controllers</small></span>
   </button>
 </div>
+<div id="modeBar">
+  <button id="nightmareToggle" type="button" aria-pressed="false">
+    <span><strong>Nightmare mode (off — turn on if you dare)</strong><small id="nightmareSub">Dream mode · No roaming monsters</small></span>
+    <span class="pill" id="nightmarePill">OFF</span>
+  </button>
+</div>
+<div id="pbrDock" hidden aria-label="3D tactile launch console"><canvas id="pbrCanvas"></canvas></div>
 <section aria-label="Join a game">
   <label for="in">Join with a game code</label>
   <div class="code" id="code">
@@ -74,12 +95,12 @@ footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1.3em}
   <p id="say" role="status">Enter all six digits to join automatically.</p>
   <div id="last" aria-label="Recent games"></div>
 </section>
-<footer>Use the same code and name to keep your gear, gold and skills.<br>v0.2.0<span id="revision"></span></footer>
+<footer>Use the same code and name to keep your gear, gold and skills.</footer>
 </main>
+<small id="build">v0.2.0<span id="revision"></span></small>
 <script>
 const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')];
 const here = location.pathname.replace(/\/?$/, '/'), valid = c => typeof c === 'string' && /^\d{6}$/.test(c);
-// A missing build marker must never prevent starting or joining a room.
 fetch(here+'release.txt', { cache: 'no-store', redirect: 'error' })
   .then(r => r.ok ? r.text() : '')
   .then(text => {
@@ -91,7 +112,22 @@ const mem = {
   add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} },
   drop(c) { try { localStorage.setItem('dd.codes', JSON.stringify(mem.get().filter(x => x !== c))); } catch {} }
 };
-let busy = false, dial = null, at = 0, held = '';
+// Nightmare mode is OFF by default (safe Dream mode with no monsters).
+let busy = false, dial = null, at = 0, held = '', nightmare = false;
+const nmBtn = $('#nightmareToggle'), nmSub = $('#nightmareSub'), nmPill = $('#nightmarePill');
+function setNightmare(on) {
+  nightmare = !!on;
+  nmBtn.setAttribute('aria-pressed', String(nightmare));
+  nmBtn.querySelector('strong').textContent = nightmare
+    ? 'Nightmare mode · Active'
+    : 'Nightmare mode (off — turn on if you dare)';
+  nmSub.textContent = nightmare
+    ? 'Darkness & monsters enabled for this room'
+    : 'Dream mode · No roaming monsters';
+  nmPill.textContent = nightmare ? 'ON' : 'OFF';
+  window.__joinConsoleSync?.();
+}
+nmBtn.onclick = () => setNightmare(!nightmare);
 const hint = 'Enter all six digits to join automatically.';
 function say(t, error = false) {
   $('#say').textContent = t;
@@ -110,6 +146,8 @@ function enter(c, mode) {
   try {
     sessionStorage.removeItem('dd.setup');
     if (mode === 'host' || mode === 'split') sessionStorage.setItem('dd.setup', mode+':'+c);
+    if (mode && nightmare) sessionStorage.setItem('dd.nightmare', '1:'+c);
+    else sessionStorage.removeItem('dd.nightmare');
   } catch {}
   location.href = here+c+'/';
 }
@@ -136,6 +174,22 @@ async function openGame(c, mode) {
     : 'Could not reach the game. Check your connection and try again.', true);
 }
 for (const b of $('#choices').children) b.onclick = () => openGame(null, b.id);
+window.__joinAPI = {
+  playSolo: () => openGame(null, 'new'),
+  host: () => openGame(null, 'host'),
+  split: () => openGame(null, 'split'),
+  toggleNightmare: () => setNightmare(!nightmare),
+  getNightmare: () => nightmare,
+  digit: d => {
+    if (busy) return;
+    if (d === 'C') { inp.value = ''; draw(); say(hint); return; }
+    if (d === 'E') { if (valid(inp.value)) openGame(inp.value); else inp.focus(); return; }
+    if (/^\d$/.test(d) && inp.value.length < 6) {
+      inp.value += d;
+      inp.oninput();
+    }
+  },
+};
 function last() {
   $('#last').replaceChildren(...mem.get().slice(0, 2).map(c => {
     const b = document.createElement('button');
@@ -156,8 +210,6 @@ addEventListener('keydown', e => {
   if (busy || e.target === inp || e.ctrlKey || e.metaKey || e.altKey || !/^\d$/.test(e.key)) return;
   e.preventDefault(); inp.focus(); inp.value = e.key; inp.oninput();
 });
-// D-pad navigates every start option, recent room and code entry. A second
-// confirmation is needed to submit a dialled code, including leading zeroes.
 setInterval(() => {
   let g;
   try { g = Array.from(navigator.getGamepads?.() || []).find(Boolean); } catch { return; }
@@ -169,7 +221,7 @@ setInterval(() => {
   if (k === held) return;
   held = k;
   if (!k || busy) return;
-  const options = [...document.querySelectorAll('#choices button,#in,#last button')];
+  const options = [...document.querySelectorAll('#choices button,#nightmareToggle,#in,#last button')];
   const i = options.indexOf(document.activeElement);
   if (dial) {
     if (k === 'ok') return openGame(dial.join(''));
@@ -190,6 +242,83 @@ setInterval(() => {
 }, 60);
 addEventListener('pageshow', () => {
   busy = inp.readOnly = false;
-  inp.value = ''; dial = null; say(hint); last(); draw();
+  inp.value = ''; dial = null; setNightmare(false); say(hint); last(); draw();
 });
+</script>
+<script type="module">
+// Optional on-demand PBR 3d-ui@0.6.0 hardware strip (0% idle GPU via onDemand: true).
+// Native buttons above remain 100% instant and unobstructed if WebGL is unavailable.
+try {
+  const [{ WebGLRenderer }, { h, Dev, Row, Col, MachinedKey, SafetyRocker, Jewel, Text }, { environment }, { createSurface }, { detectTier, resolveDpr }] = await Promise.all([
+    import('three'),
+    import('3d-ui/components'),
+    import('3d-ui/environment'),
+    import('3d-ui/surface'),
+    import('3d-ui/tier'),
+  ]);
+  const dock = document.querySelector('#pbrDock'), canvas = document.querySelector('#pbrCanvas');
+  const tier = detectTier();
+  const ren = new WebGLRenderer({ canvas, alpha: true, antialias: tier !== 'compact', powerPreference: 'low-power' });
+  ren.setClearColor(0, 0);
+  dock.hidden = false;
+  const ui = createSurface(ren, {
+    tier,
+    env: environment(ren, { compact: tier === 'compact' }),
+    direct: true,
+    onDemand: true,
+    shadows: tier === 'high',
+    motion: true,
+  });
+  const api = window.__joinAPI;
+  const buildTree = () => {
+    const nm = api.getNightmare();
+    const w = dock.clientWidth || 380, H = dock.clientHeight || 140;
+    const want = Math.min(1.02, (w - 14) / 486, (H - 12) / 128);
+    const k = want / Math.min(1, H / 800, w / 1180);
+    return h(Dev, {
+      key: 'join-bar', skin: 'orbital', still: true, lean: false, deep: 40, scale: k, pad: [14, 16, 14, 16],
+      at: (W, HH, x, y) => [(W - x) / 2, (HH - y) / 2],
+    },
+    h(Row, { gap: 10, align: 'center' },
+      h(MachinedKey, { key: 'solo', name: 'PLAY', sub: 'SOLO', w: 106, h: 66, tall: 18, size: 13, primary: true, onPress: api.playSolo }),
+      h(MachinedKey, { key: 'host', name: 'HOST', sub: 'CO-OP', w: 94, h: 66, tall: 14, size: 12, onPress: api.host }),
+      h(MachinedKey, { key: 'split', name: 'SPLIT', sub: 'PADS', w: 90, h: 66, tall: 14, size: 12, onPress: api.split }),
+      h(Col, { gap: 4, align: 'center' },
+        h(Row, { gap: 5, align: 'center' },
+          h(SafetyRocker, { key: 'nm', w: 46, h: 64, value: nm, accent: nm ? [1, .2, .08] : [.18, .75, .58], onChange: api.toggleNightmare }),
+          h(Jewel, { key: 'led', r: 7.5, col: nm ? [1, .2, .08] : [.22, .9, .62], value: 1 })),
+        h(Text, { text: nm ? 'NIGHTMARE' : 'DREAM', w: 72, size: 9, col: nm ? '#ff8b78' : '#7ff5cb', align: 'center' }))));
+  };
+  let dirty = true;
+  const fit = () => {
+    const w = Math.max(120, dock.clientWidth), H = Math.max(80, dock.clientHeight);
+    const dpr = resolveDpr(w, H, tier);
+    ren.setPixelRatio(dpr);
+    ren.setSize(w, H, false);
+    ui.resize(w, H, dpr);
+    ui.update(buildTree());
+    dirty = true;
+  };
+  window.__joinConsoleSync = () => { ui.update(buildTree()); dirty = true; };
+  fit();
+  addEventListener('resize', fit);
+  const pt = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener('pointermove', e => { const [x, y] = pt(e); ui.panel.move(x, y); });
+  canvas.addEventListener('pointerdown', e => { const [x, y] = pt(e); ui.panel.move(x, y); ui.panel.down(x, y, e.button); dirty = true; });
+  addEventListener('pointerup', () => ui.panel.up());
+  addEventListener('pointercancel', () => ui.panel.up());
+  const tick = t => {
+    requestAnimationFrame(tick);
+    if (document.hidden) return;
+    if (dirty || !ui.panel.isIdle) {
+      if (dirty) { ren.clear(); ui.render(t / 1000, { force: true }); dirty = false; }
+      else {
+        const live = ui.panel.advance();
+        if (live || ui.panel.dirty > 0) { ren.clear(); ui.render(t / 1000, { force: true }); }
+      }
+    }
+  };
+  requestAnimationFrame(tick);
+  addEventListener('pagehide', () => { ui.dispose(); ren.dispose(); }, { once: true });
+} catch {}
 </script></body></html>

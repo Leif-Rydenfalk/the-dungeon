@@ -83,14 +83,72 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: server-linux, path: bin }
       - run: |
-          chmod +x bin/dream-dungeon; mkdir -p shots-out save; (bin/dream-dungeon public 8666 save/save.json 5 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
-          CHROME=$(which google-chrome) SIZE=960,540 OUT=shots-out timeout 900 node tools/look.mjs 8666 tools/tour.mjs || true
-          tail -5 server.log
-      # a restart goes on with the rooms that were lit, also after a crash in the middle of writing one
-      - run: |
-          pkill -9 dream-dungeon; sleep 1; f=$(ls save/rooms-*.v*); a=$(stat -c %s "$f"); head -c 9000 /dev/urandom >> "$f"
-          (bin/dream-dungeon public 8666 save/save.json > again.log 2>&1 &); for i in $(seq 60); do curl -sf localhost:8666/map.bin > /dev/null && break; sleep 1; done
-          curl -sf localhost:8666/map.bin | wc -c; sleep 3; b=$(stat -c %s "$f"); cat again.log; echo "$a -> $b"; [ "$b" -ge "$a" ] && [ "$a" -gt 50000000 ]; grep -q "continuing the saved dungeon" again.log; ps -o rss= -C dream-dungeon
+          set -euo pipefail
+          chrome=$(command -v google-chrome)
+          chmod +x bin/dream-dungeon
+          mkdir -p save
+          mkdir shots-out
+          bin/dream-dungeon public 8666 save/save.json 5 > server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 server.log' EXIT
+          for i in $(seq 90); do
+            kill -0 "$server"
+            if curl -sf --max-time 2 localhost:8666/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS --max-time 5 localhost:8666/ >/dev/null
+          STRICT_BROWSER=1 CHROME="$chrome" SIZE=960,540 OUT=shots-out timeout -k 10s 900 node tools/look.mjs 8666 tools/tour.mjs
+          kill -0 "$server"
+          test -n "$(find shots-out -name '*bracelet rest.jpg' -type f -size +0c -print -quit)"
+          # Simulate a crash in this job only, then check recovery of a torn room cache.
+          kill -KILL "$server"
+          wait "$server" || true
+          trap - EXIT
+          rooms=(save/rooms-*.v*)
+          test "${#rooms[@]}" -eq 1
+          f=${rooms[0]}
+          # Mirror Shop::index. A crash may already have left a partial final record.
+          a=$(python3 - "$f" <<'PYEND'
+          import os, struct, sys
+          with open(sys.argv[1], 'rb') as cache:
+              size = os.fstat(cache.fileno()).st_size
+              count, = struct.unpack('<I', cache.read(4))
+              end = 4 + count
+              if not 0 < count < size - 4:
+                  raise ValueError('invalid room table')
+              while end + 16 <= size:
+                  cache.seek(end + 12)
+                  length, = struct.unpack('<i', cache.read(4))
+                  if length <= 0 or end + 16 + length > size:
+                      break
+                  end += 16 + length
+              print(end)
+          PYEND
+          )
+          test "$a" -gt 50000000
+          prefix=$(head -c "$a" "$f" | sha256sum)
+          truncate -s "$a" "$f"
+          head -c 16 /dev/zero >> "$f"
+          bin/dream-dungeon public 8666 save/save.json > again.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 again.log' EXIT
+          for i in $(seq 60); do
+            kill -0 "$server"
+            if curl -sf --max-time 3 localhost:8666/map.bin >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS --max-time 30 localhost:8666/map.bin | wc -c
+          sleep 3
+          b=$(stat -c %s "$f")
+          echo "$a -> $b"
+          test "$b" -ge "$a"
+          test "$(head -c "$a" "$f" | sha256sum)" = "$prefix"
+          if (( b > a )); then
+            test "$b" -ge "$((a+16))"
+            test "$(od -An -tu4 -j "$((a+12))" -N4 "$f")" -gt 0
+          fi
+          grep -q "continuing the saved dungeon" again.log
+          ps -o rss= -p "$server"
       # what the first start would spend a minute on, for trying this build on a slow machine
       - if: ${{ !cancelled() }}
         run: ls -la save; mkdir -p dug; cp save/world-* save/rooms-* dug/ || true
@@ -113,9 +171,29 @@ jobs:
         with: { name: server-linux, path: bin }
       # every room that is drawn as one place, lit and dark, large enough to judge
       - run: |
-          chmod +x bin/dream-dungeon; mkdir -p scenes save; (DUNGEON_PEACE=1 bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &); for i in $(seq 90); do curl -sf localhost:8666/ > /dev/null && break; sleep 2; done
-          CHROME=$(which google-chrome) SIZE=1280,720 OUT=scenes timeout 1500 node tools/look.mjs 8666 tools/scenes.mjs || true
-          tail -3 server.log; ls scenes
+          set -euo pipefail
+          chrome=$(command -v google-chrome)
+          chmod +x bin/dream-dungeon
+          mkdir -p save
+          mkdir scenes
+          DUNGEON_PEACE=1 bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 server.log' EXIT
+          for i in $(seq 90); do
+            kill -0 "$server"
+            if curl -sf --max-time 2 localhost:8666/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS --max-time 5 localhost:8666/ >/dev/null
+          STRICT_BROWSER=1 CHROME="$chrome" SIZE=1280,720 OUT=scenes timeout -k 10s 1500 node tools/look.mjs 8666 tools/scenes.mjs
+          kill -0 "$server"
+          shopt -s nullglob
+          lit=(scenes/*-1lit.jpg)
+          test "${#lit[@]}" -gt 0
+          for f in "${lit[@]}"; do
+            test -s "$f"
+            test -s "${f%-1lit.jpg}-2dark.jpg"
+          done
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: scenes, path: scenes }

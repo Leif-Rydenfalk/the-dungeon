@@ -1,0 +1,21 @@
+name: Verify Vitruvian
+description: Check the browser modules against the exact engine Cargo resolved
+runs:
+  using: composite
+  steps:
+      - name: Verify the browser renderer against the locked Vitruvian dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev=$(cat tools/vitruvian/at)
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+          test "$(cat tools/vitruvian/branch)" = main
+          source="git+https://github.com/Leif-Rydenfalk/vitruvian?rev=$rev#$rev"
+          manifest=$(cargo metadata --locked --format-version 1 --manifest-path server/Cargo.toml |
+            jq -er --arg src "$source" '[.packages[] | select(.name == "vitruvian" and .source == $src) | .manifest_path] | if length == 1 then .[0] else error("Vitruvian revision mismatch") end')
+          upstream=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+          test "$(git -C "$upstream" rev-parse HEAD)" = "$rev"
+          for file in materials.js painter.js textures.js; do
+            git -C "$upstream" show "$rev:viewer/src/$file" | cmp - "public/complex/vit/$file"
+          done
+          git -C "$upstream" show "$rev:LICENSE" | cmp - public/complex/vit/LICENSE

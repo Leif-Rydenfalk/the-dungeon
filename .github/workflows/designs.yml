@@ -3,7 +3,7 @@ name: Designs
 on:
   push:
     branches: [main]
-    paths: ['server/Cargo.toml', 'server/Cargo.lock', 'tools/vitruvian/**', '.github/workflows/designs.yml']
+    paths: ['.github/actions/verify-vitruvian/**', 'public/complex/vit/**', 'server/Cargo.toml', 'server/Cargo.lock', 'tools/vitruvian/**', '.github/workflows/designs.yml']
 permissions: { contents: write }
 concurrency: { group: designs, cancel-in-progress: true }
 jobs:
@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: ./.github/actions/verify-vitruvian
       - run: |
           set -euo pipefail
           while read -r name seeds ask; do

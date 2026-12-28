@@ -109,12 +109,28 @@ const ripple = shader => {
       }`)
 }
 
+/**
+ * Light that the model worked out itself, at every corner of every triangle.
+ * A model without it has no such attribute, which then reads as nothing.
+ */
+const baked = shader => {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec3 lit;\nvarying vec3 vLit;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = lit * lit * 4.0;')
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vLit;')
+    // The grain of a surface still catches the light.
+    .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      totalEmissiveRadiance += diffuseColor.rgb * vLit * (0.45 + 0.55 * pow(clamp(dot(normal, normalize(vNormal) * faceDirection), 0.0, 1.0), 3.0));`)
+}
+
 /** Two sets: `live` for the quick view and `photo` for the path tracer. */
 export function makeMaterials(table) {
   const live = table.map(([name, rgb]) => {
     const { glow, ...look } = LOOK[name] ?? { roughness: 0.85 }
     const m = new (look.clearcoat ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ name, color: rgb, vertexColors: true, side: THREE.DoubleSide, ...look })
     m.userData.rgb = rgb
+    m.onBeforeCompile = baked
     if (glow) (m.emissive = new THREE.Color(rgb)), (m.emissiveIntensity = glow * 0.5)
     if (name === 'glass') Object.assign(m, { color: new THREE.Color(0x9fb4b4), roughness: 0.02, metalness: 0.1, transparent: true, opacity: 0.24, depthWrite: false, envMapIntensity: 1.5 })
     if (name === 'coated glass') Object.assign(m, { roughness: 0.06, metalness: 0.85, transparent: true, opacity: 0.88, envMapIntensity: 1.9 })
@@ -122,13 +138,13 @@ export function makeMaterials(table) {
     // than a little of the sky on top.
     if (name === 'pool water') {
       const w = new THREE.MeshPhysicalMaterial({ name, color: rgb, vertexColors: true, side: THREE.DoubleSide, roughness: 0.07, metalness: 0, specularIntensity: 0.55, transparent: true, opacity: 0.6, depthWrite: false })
-      w.onBeforeCompile = ripple
+      w.onBeforeCompile = s => (ripple(s), baked(s))
       w.userData.rgb = rgb
       return w
     }
     // Leaded lights are dark from without and alight from within, so they
     // carry a little of their own colour whichever side you stand on.
-    if (name === 'stained glass') Object.assign(m, { roughness: 0.14, metalness: 0, transparent: true, opacity: 0.78, emissive: new THREE.Color(rgb), emissiveIntensity: 0.55, envMapIntensity: 2.4 })
+    if (name === 'stained glass') Object.assign(m, { roughness: 0.14, metalness: 0, transparent: true, opacity: 0.78, emissive: new THREE.Color(rgb), emissiveIntensity: 1.7, envMapIntensity: 1.2 })
     return m
   })
   const photo = live.map(m => {

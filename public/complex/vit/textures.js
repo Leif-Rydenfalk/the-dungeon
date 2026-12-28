@@ -208,6 +208,36 @@ const RECIPES = {
     const [a, , id] = cells(x, y, 60, 60, 1)
     return [0.004 * (1 - a), tone(c, 0.66 + 0.26 * (1 - a) + 0.2 * id), 1]
   }],
+  // Cloth with a pile, brushed one way here and another way there.
+  velvet: [0.8, 0.8, 512, (x, y, c) => {
+    const n = fbm(x, y, 5, 3, 1, 4), k = noise(x, y, 240, 240, 2)
+    return [0.0008 * k, tone(c, 0.55 + 0.75 * n + 0.14 * k), 0.92 - 0.2 * n]
+  }],
+  // A knotted carpet: diamonds in a lattice, a rosette in each, and vines
+  // with buds between them, all drawn in knots.
+  carpet: [1.6, 1.6, 1024, (x, y, c) => {
+    const K = 200, i = Math.floor(x * K), j = Math.floor(y * K), px = (i + 0.5) / K, py = (j + 0.5) / K
+    const navy = [26, 34, 66], cream = [206, 184, 142], gold = [178, 128, 56], rust = [146, 66, 36], green = [58, 78, 58]
+    // Everything is mirrored, as on a loom.
+    const u = Math.abs(wrap(px * 2, 1) - 0.5) * 2, v = Math.abs(wrap(py * 2, 1) - 0.5) * 2
+    const d = u + v, away = d > 1, p = away ? 1 - u : u, q = away ? 1 - v : v, r = Math.hypot(p, q), t = Math.atan2(q, p)
+    let hue = away ? navy : c
+    const rose = 0.3 + 0.07 * Math.cos(t * 8)
+    if (r < 0.09) hue = gold
+    else if (r < 0.15) hue = away ? c : navy
+    else if (r < rose - 0.05) hue = cream
+    else if (r < rose) hue = away ? gold : rust
+    else {
+      const vine = Math.abs(r - 0.52 - 0.05 * Math.sin(t * 12))
+      if (vine < 0.014) hue = away ? cream : gold
+      const bud = Math.hypot(wrap(t * 12 / Math.PI, 1) - 0.5, (r - 0.62) * 7)
+      if (bud < 0.32) hue = bud < 0.16 ? cream : away ? rust : green
+    }
+    const edge = Math.abs(d - 1)
+    if (edge < 0.05) hue = edge < 0.018 ? cream : gold
+    const id = seedless(i, j), pile = Math.sin(wrap(x * K, 1) * Math.PI) * Math.sin(wrap(y * K, 1) * Math.PI)
+    return [0.0022 * pile, tone(hue, 0.7 + 0.22 * id + 0.16 * pile + 0.12 * fbm(x, y, 4, 9, 3)), 1]
+  }],
   leather: [0.4, 0.4, 512, (x, y, c) => {
     const [a, b] = cells(x, y, 60, 60, 1), n = fbm(x, y, 4, 4, 2)
     return [0.0005 * step(0, 0.3, b - a), tone(c, 0.74 + 0.36 * n), 0.46]
@@ -259,7 +289,7 @@ const RECIPES = {
   'red clay': [1.6, 1.6, 1024, (x, y, c) => { const n = fbm(x, y, 4, 4, 2, 6), k = fbm(x, y, 18, 18, 9, 3); return [0.0016 * k, tone(c, 0.6 + 0.62 * n + 0.14 * k), 0.42 + 0.35 * n] }],
   baize: [0.3, 0.3, 256, plain(0.94, 0.0003, 0.05)],
   jute: [0.12, 0.12, 256, weave(9, 9, 0.002)],
-  carpet: [0.6, 0.6, 512, (x, y, c) => { const [a, , id] = cells(x, y, 90, 90, 6, 1), n = fbm(x, y, 4, 4, 8); return [0.003 * (1 - a), tone(c, 0.62 + 0.24 * (1 - a) + 0.12 * id + 0.18 * n), 1] }],
+  'woven carpet': [0.6, 0.6, 512, (x, y, c) => { const [a, , id] = cells(x, y, 90, 90, 6, 1), n = fbm(x, y, 4, 4, 8); return [0.003 * (1 - a), tone(c, 0.62 + 0.24 * (1 - a) + 0.12 * id + 0.18 * n), 1] }],
   'rough stone': [0.9, 0.9, 1024, (x, y, c) => { const n = fbm(x, y, 5, 5, 4, 6), k = fbm(x, y, 22, 22, 6, 4); return [0.016 * n + 0.004 * k, blend(tone(c, 0.5 + 0.85 * n), [134, 112, 84], 0.45 * step(0.5, 0.75, k)), 0.92] }],
   'plant leaf': [0.12, 0.12, 256, (x, y, c) => { const v = Math.abs(wrap(y * 9 + Math.abs(x - 0.5) * 5, 1) - 0.5); return [0.0004 * v, tone(c, 0.78 + 0.3 * fbm(x, y, 5, 5, 1) + 0.12 * step(0.44, 0.5, v)), 0.42] }],
   // A crust of cooled plates, drawn out along the flow, with the fire still

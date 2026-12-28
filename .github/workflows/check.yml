@@ -130,6 +130,7 @@ jobs:
           code=$(curl -fsS --max-time 10 "$local_game/new?make=1")
           [[ "$code" =~ ^[0-9]{6}$ ]]
           curl -fsS --max-time 180 "$local_game/$code/" | cmp - public/index.html
+          curl -fsS --max-time 10 "$local_game/$code/3d-ui/index.js" | cmp - public/3d-ui/index.js
           docker stop --time 60 old
           test "$(docker inspect -f '{{.State.ExitCode}}' old)" = 0
           docker logs old 2>&1 | grep -Fx 'Shutdown processed 1 dungeon saves, 0 failed'
@@ -333,9 +334,11 @@ jobs:
           test -s out/dream-dungeon.aarch64
           cp -r public out/public
           # Dereference only the UI package for the standalone release.
-          unlink out/public/3d-ui
+          rm -rf out/public/3d-ui
           cp -RL public/3d-ui out/public/3d-ui
           cp node_modules/3d-ui/LICENSE-* out/public/3d-ui/
+          test ! -L out/public/3d-ui
+          test -s out/public/3d-ui/index.js
           test -s out/public/3d-ui/finish.js
           rm -rf out/public/*/.git
           test -s out/public/index.html

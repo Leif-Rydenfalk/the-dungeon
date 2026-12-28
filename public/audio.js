@@ -1,17 +1,17 @@
-// The sound of the place: Harmony procedural SFX & ambience (harmony-audio, music.ce-net.com),
-// arena/tower music in music.js, space-driven 3D room-sound reverb, ducking buses, and master ceiling.
+// The sound of the place: Harmony procedural adaptive music, spatial SFX & ambience (harmony-audio@0.4.0, music.ce-net.com),
+// space-driven 3D room-sound reverb, ducking buses, and master ceiling.
 import { createGameSfx, createMasterCeiling } from 'harmony-audio/game-sfx';
 import { createGameAmbience, createBufferMaker } from 'harmony-audio/game-ambience';
 import { Room } from './room-sound/index.js';
 
 const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
 
-let A, master, ceiling, roomSpace, amb, ambDuck, tones, music, musicDuck;
+let A, master, ceiling, roomSpace, amb, ambDuck, tones, music, musicDuck, musicGain;
 let moodNow = {};
 let manualSpace = false, wantedSpace = [10, 0];
 
 export let muted = false;
-export const mood = { boss: 0, dark: 0, sky: 0 };
+export const mood = { boss: 0, bossRage: 0, dark: 0, sky: 0 };
 
 // Three pre-rendered room impulse responses: small dry room (3 m), tiled hall (~16 m), endless shaft (90 m).
 const SPACES = [
@@ -158,6 +158,13 @@ const DUCK = {
   crit:           [0.22, 0.16, 0.10, 0.28, 0],
   hurt:           [0.26, 0.20, 0.12, 0.34, 0],
   sizzle:         [0.26, 0.18, 0.16, 0.36, 0],
+  lava_hiss:      [0.20, 0.14, 0.18, 0.36, 0],
+  steam_burst:    [0.26, 0.18, 0.22, 0.42, 0],
+  ricochet:       [0.14, 0.10, 0.08, 0.24, 0],
+  bullet_water:   [0.18, 0.12, 0.10, 0.26, 0],
+  dash:           [0.16, 0.12, 0.08, 0.24, 0],
+  portal_hum:     [0.24, 0.18, 0.30, 0.48, 0],
+  ability_unlock: [0.34, 0.26, 0.35, 0.55, 0],
   mdie:           [0.22, 0.16, 0.12, 0.32, 0],
   growl:          [0.28, 0.22, 0.22, 0.40, 0],
   saw:            [0.24, 0.18, 0.14, 0.32, 0],
@@ -264,27 +271,40 @@ export function ready() {
   } catch (e) { console.warn('tones', e); }
 }
 
-// Music only where something happens: the arenas and the top of the tower. Everywhere else the building is the music.
+// Adaptive Harmony procedural music (Dream, Deep, Nightmare, Boss rage, and Sky).
 let asked = false;
 async function needMusic() {
-  if (asked) return;
+  if (asked || !A) return;
   asked = true;
   try {
     const m = await import('./music.js');
     musicDuck = A.createGain();
     musicDuck.gain.value = 1;
-    const g = A.createGain();
-    g.gain.value = 0.28;
-    g.connect(musicDuck).connect(master);
-    music = m.makeMusic(A, g);
+    musicGain = A.createGain();
+    musicGain.gain.value = 0.22;
+    musicGain.connect(musicDuck).connect(master);
+    music = m.createGameMusic(A, musicGain, {
+      maxVoices: isMobileOrWeak() ? 10 : 18,
+    });
+    if (muted) music.setMuted?.(true);
     moodNow = {};
   } catch (e) { console.warn('music', e); }
+}
+
+export function setListener(pos, right) {
+  tones?.setListener?.(pos, right);
+}
+
+export function stinger(kind, opts) {
+  if (A?.state !== 'running' || muted) return false;
+  return music?.triggerStinger?.(kind, opts) || false;
 }
 
 export const mute = () => {
   muted = !muted;
   if (!muted) resumeAudio();
   if (master && A) master.gain.setTargetAtTime(muted ? 0 : 0.84, A.currentTime, 0.05);
+  music?.setMuted?.(muted);
   return muted;
 };
 
@@ -297,6 +317,9 @@ export const sfx = (n, v = 1, from) => {
     applyDuck(ambDuck, ambDuckState, d[0] * scale, d[2], d[3]);
     applyDuck(musicDuck, musDuckState, d[1] * scale, d[2], d[3]);
   }
+  if (n === 'won') music?.triggerStinger?.('victory', { volume: vol });
+  else if (n === 'lvl') music?.triggerStinger?.('level_unlock', { volume: vol });
+  else if (n === 'relic' || n === 'ability_unlock') music?.triggerStinger?.('discovery', { volume: vol * 0.85 });
   try { tones?.play(n, vol, from); } catch {}
 };
 
@@ -304,6 +327,9 @@ export const sfx = (n, v = 1, from) => {
 export function ambience(s) {
   if (A?.state !== 'running' || !s || typeof s !== 'object') return;
   try {
+    if (s.listenerPos) {
+      tones?.setListener?.(s.listenerPos, s.listenerRight || s.right);
+    }
     const levelDark = clamp(mood.dark);
     const inDark = s.dark !== undefined ? Math.max(clamp(s.dark), levelDark * (1 - clamp(s.lit))) : levelDark;
     const state = inDark !== s.dark ? { ...s, dark: inDark } : s;
@@ -335,14 +361,29 @@ export function ambience(s) {
       }
     }
 
-    const musicActive = mood.boss > 0.05 || mood.sky > 0.05;
-    setAmbBase(musicActive ? 0.78 : 1.0);
-    if (musicActive) needMusic();
-    const m = { lit: 0.5, dark: 0, ice: 0, lava: 0, boss: mood.boss, sky: mood.sky };
+    const dramatic = mood.boss > 0.05 || mood.sky > 0.05;
+    setAmbBase(dramatic ? 0.78 : 0.94);
+    needMusic();
+    if (musicGain && A) {
+      const targetMusicGain = mood.boss > 0.05 ? 0.30 : mood.sky > 0.05 ? 0.28 : 0.19;
+      musicGain.gain.setTargetAtTime(targetMusicGain, A.currentTime, 0.9);
+    }
+    const m = {
+      lit: Math.round(clamp(s.lit ?? 0.5) * 20) / 20,
+      dark: Math.round(clamp(inDark) * 20) / 20,
+      ice: Math.round(clamp(s.ice ?? 0) * 20) / 20,
+      lava: Math.round(clamp(s.lava ?? 0) * 20) / 20,
+      boss: Math.round(clamp(mood.boss) * 20) / 20,
+      bossRage: Math.round(clamp(mood.bossRage ?? mood.boss) * 20) / 20,
+      sky: Math.round(clamp(mood.sky) * 20) / 20,
+      nightmare: s.nightmare ? 1 : 0,
+      roomSize: Math.round(clamp(s.big ?? 0.5) * 20) / 20,
+      depth: Math.round(clamp(s.depth ?? 0) * 20) / 20,
+    };
     const k = JSON.stringify(m);
     if (music && moodNow.k !== k) {
       moodNow.k = k;
-      music.set(m);
+      music.setMood(m);
     }
   } catch {}
 }

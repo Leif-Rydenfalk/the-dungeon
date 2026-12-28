@@ -20,6 +20,7 @@ test -s public/3d-ui/finish.js
 test ! -L public/harmony-audio
 test -s public/harmony-audio/game-sfx.js
 test -s public/harmony-audio/game-ambience.js
+test -s public/harmony-audio/game-music.js
 test -s public/room-sound/index.js
 grep -Eq '^[0-9a-f]{40}$' public/release.txt
 test "$(cut -c1-12 public/release.txt)" = "$c"

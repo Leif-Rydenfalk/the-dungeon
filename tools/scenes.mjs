@@ -11,9 +11,17 @@ export default async ({ ev, shot, wait, lit, send }) => { const O = process.env.
   if (!point) throw Error('Solo start button is unavailable or covered');
   for (const type of ['mousePressed','mouseReleased'])
     await send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
+  let joined = false;
+  for (let i = 0; i < 120; i++) {
+    joined = await ev(`
+      const players = window.__dd.locals, player = players[0];
+      return players.length === 1 && player?.pid && player.body && player.name === 'Tess' && document.querySelector('#title').hidden;
+    `);
+    if (joined) break;
+    await wait(250);
+  }
+  if (!joined) throw Error('One click did not join the server as Tess');
   await wait(5000);
-  if (!await ev("return window.__dd.locals.length === 1 && document.querySelector('#title').hidden"))
-    throw Error('One click did not start a new solo game');
   const put=(p,y,x,t)=>ev(`clearInterval(window.__h); window.__h=setInterval(()=>{const l=window.__dd.locals[0]; if(!l) return; l.body.p=[${p}]; l.body.v=[0,0,0]; l.body.sl=null; l.dead=false; l.yaw=${y}; l.pitch=${x}; l.torch=${t};},4); return 1`);
   const want=(process.env.TH||'hotel-pool,pool-hall,infinity-pool,pool-palace,metro-vault,bunker-metro,endless-frames,enfilade,hotel-corridor,school-corridor,subway-flooded,mall-atrium,hotel-lobby,motel-court,sky-lobby,columbarium,platform,tram-depot').split(',');
   const all=await ev(`const c={}; for (const r of window.__dd.L.w.rooms) c[r.th]=(c[r.th]||0)+1; return c`); console.log('rooms', JSON.stringify(all));

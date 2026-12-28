@@ -347,6 +347,7 @@ jobs:
           test -s out/public/harmony-audio/game-sfx.js
           test -s out/public/harmony-audio/game-ambience.js
           test -s out/public/harmony-audio/game-music.js
+          test -s out/public/harmony-audio/emberwild-acoustics.js
           rm -rf out/public/*/.git
           test -s out/public/index.html
           test -s out/public/room-sound/index.js

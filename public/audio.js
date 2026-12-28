@@ -1,7 +1,8 @@
-// The sound of the place: Harmony procedural adaptive music, spatial SFX & ambience (harmony-audio@0.4.0, music.ce-net.com),
-// space-driven 3D room-sound reverb, ducking buses, and master ceiling.
+// The sound of the place: Harmony procedural adaptive music, spatial SFX & ambience (harmony-audio@0.5.0, music.ce-net.com),
+// physically based PBR wall ray-traced 3D room-sound reverb, ducking buses, and console mastering ceiling.
 import { createGameSfx, createMasterCeiling } from 'harmony-audio/game-sfx';
 import { createGameAmbience, createBufferMaker } from 'harmony-audio/game-ambience';
+import { analyzeRaytracedProbe } from 'harmony-audio/acoustics';
 import { Room } from './room-sound/index.js';
 
 const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
@@ -116,9 +117,56 @@ export function makeSpace(ctx, make) {
     else wetLP.frequency.setTargetAtTime(cut, now, tau);
   };
 
+  // 6-tap physically based PBR early-reflection bank (per-wall ray-traced delay d/343, stereo pan, PBR HF cutoff & metallic Q)
+  const pbrScratch = { roomSize: 16, absorb: 0.1, enclosure: 0.7, open: 0, hfCutHz: 6200, metalRing: 0, brightness: 0.7, taps: [] };
+  const pbrTaps = [];
+  if (ctx.createDelay) {
+    for (let i = 0; i < 6; i++) {
+      const d = ctx.createDelay(0.25);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 6000;
+      lp.Q.value = 0.7;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      input.connect(d).connect(lp).connect(g);
+      if (pan) { g.connect(pan); pan.connect(output); }
+      else g.connect(output);
+      pbrTaps.push({ d, lp, g, pan });
+    }
+  }
+
   set(10, 0, true);
-  const hear = (p, right) => { if (!real) return false; const now = ctx.currentTime; for (const q of taps) q.g.gain.setTargetAtTime(0, now, 0.45); curSize = NaN; real.set(p, { right }); return true; };
-  const guess = (...a) => { if (real) { const n = ctx.currentTime; real.wet.gain.setTargetAtTime(0, n, 0.45); for (const q of real.taps) q.g.gain.setTargetAtTime(0, n, 0.45); } set(...a); };
+  const hear = (p, right) => {
+    if (!real) return false;
+    const now = ctx.currentTime;
+    for (const q of taps) q.g.gain.setTargetAtTime(0, now, 0.45);
+    curSize = NaN;
+    real.set(p, { right });
+    // Drive per-wall PBR material early reflections from Harmony's ray-traced acoustics analyzer
+    const prof = analyzeRaytracedProbe(p, right, pbrScratch);
+    for (let i = 0; i < pbrTaps.length; i++) {
+      const q = pbrTaps[i];
+      const tap = prof.taps[i];
+      if (tap && tap.gain > 0.01) {
+        q.d.delayTime.setTargetAtTime(clamp(tap.dt, 0.004, 0.24), now, 0.18);
+        q.lp.frequency.setTargetAtTime(clamp(tap.hfCut, 800, 12500), now, 0.20);
+        q.lp.Q.setTargetAtTime(tap.metal > 0.25 ? 0.7 + tap.metal * 2.0 : 0.7, now, 0.20);
+        q.g.gain.setTargetAtTime(clamp(tap.gain * 0.30, 0, 0.42), now, 0.22);
+        if (q.pan) q.pan.pan.setTargetAtTime(clamp(tap.pan, -0.92, 0.92), now, 0.20);
+      } else {
+        q.g.gain.setTargetAtTime(0, now, 0.25);
+      }
+    }
+    return true;
+  };
+  const guess = (...a) => {
+    const n = ctx.currentTime;
+    if (real) { real.wet.gain.setTargetAtTime(0, n, 0.45); for (const q of real.taps) q.g.gain.setTargetAtTime(0, n, 0.45); }
+    for (const q of pbrTaps) q.g.gain.setTargetAtTime(0, n, 0.35);
+    set(...a);
+  };
   return { input, output, set: guess, hear };
 }
 
@@ -138,43 +186,48 @@ export function space(size, soft = 0) {
 
 // Ducking rules: [ambienceDip, musicDip, holdSec, releaseTau, sqrtCurveForQuietCues]
 const DUCK = {
-  boom:           [0.54, 0.44, 0.28, 0.55, 0],
-  slam:           [0.50, 0.40, 0.24, 0.52, 0],
-  dark:           [0.62, 0.48, 0.55, 0.85, 0],
-  roar:           [0.48, 0.38, 0.45, 0.65, 0],
-  boss_telegraph: [0.36, 0.28, 0.40, 0.50, 0],
-  hscream:        [0.58, 0.48, 0.50, 0.70, 0],
-  die:            [0.54, 0.44, 0.40, 0.70, 0],
+  boom:           [0.68, 0.56, 0.36, 0.65, 0],
+  slam:           [0.58, 0.46, 0.28, 0.56, 0],
+  dark:           [0.64, 0.50, 0.55, 0.85, 0],
+  roar:           [0.54, 0.42, 0.48, 0.68, 0],
+  boss_telegraph: [0.38, 0.30, 0.42, 0.52, 0],
+  hscream:        [0.62, 0.50, 0.52, 0.72, 0],
+  die:            [0.56, 0.46, 0.40, 0.70, 0],
   won:            [0.42, 0.24, 0.40, 0.70, 0],
-  gun1:           [0.36, 0.28, 0.14, 0.38, 0],
-  gun3:           [0.40, 0.32, 0.16, 0.40, 0],
-  gun0:           [0.20, 0.15, 0.08, 0.28, 0],
-  gun2:           [0.22, 0.16, 0.08, 0.28, 0],
-  splash:         [0.36, 0.22, 0.18, 0.42, 0],
-  slide_enter:    [0.32, 0.20, 0.18, 0.38, 0],
-  slide_exit:     [0.42, 0.26, 0.24, 0.48, 0],
-  submerge:       [0.34, 0.24, 0.22, 0.42, 0],
-  melee_hit:      [0.24, 0.18, 0.10, 0.30, 0],
-  crit:           [0.22, 0.16, 0.10, 0.28, 0],
-  hurt:           [0.26, 0.20, 0.12, 0.34, 0],
+  gun1:           [0.54, 0.40, 0.20, 0.46, 0],
+  gun3:           [0.56, 0.42, 0.22, 0.48, 0],
+  gun0:           [0.36, 0.26, 0.14, 0.36, 0],
+  gun2:           [0.34, 0.24, 0.12, 0.32, 0],
+  splash:         [0.38, 0.24, 0.18, 0.42, 0],
+  slide_enter:    [0.34, 0.22, 0.18, 0.38, 0],
+  slide_exit:     [0.44, 0.28, 0.24, 0.48, 0],
+  submerge:       [0.36, 0.24, 0.22, 0.42, 0],
+  swim_stroke:    [0.14, 0.08, 0.10, 0.26, 0],
+  swim_breath:    [0.24, 0.14, 0.16, 0.32, 0],
+  melee_hit:      [0.32, 0.22, 0.12, 0.32, 0],
+  crit:           [0.26, 0.18, 0.10, 0.28, 0],
+  hurt:           [0.28, 0.20, 0.12, 0.34, 0],
   sizzle:         [0.26, 0.18, 0.16, 0.36, 0],
   lava_hiss:      [0.20, 0.14, 0.18, 0.36, 0],
   steam_burst:    [0.26, 0.18, 0.22, 0.42, 0],
-  ricochet:       [0.14, 0.10, 0.08, 0.24, 0],
+  ricochet:       [0.16, 0.10, 0.08, 0.24, 0],
   bullet_water:   [0.18, 0.12, 0.10, 0.26, 0],
   dash:           [0.16, 0.12, 0.08, 0.24, 0],
   portal_hum:     [0.24, 0.18, 0.30, 0.48, 0],
   ability_unlock: [0.34, 0.26, 0.35, 0.55, 0],
-  mdie:           [0.22, 0.16, 0.12, 0.32, 0],
-  growl:          [0.28, 0.22, 0.22, 0.40, 0],
+  mdie:           [0.24, 0.16, 0.12, 0.32, 0],
+  growl:          [0.30, 0.22, 0.22, 0.40, 0],
   saw:            [0.24, 0.18, 0.14, 0.32, 0],
   land:           [0.18, 0.12, 0.08, 0.26, 0],
   hbreath:        [0.34, 0.30, 0.65, 0.55, 1],
-  hstep:          [0.26, 0.22, 0.18, 0.35, 1],
+  hstep:          [0.28, 0.22, 0.18, 0.35, 1],
   beat:           [0.18, 0.16, 0.14, 0.28, 1],
-  creak:          [0.18, 0.14, 0.22, 0.35, 1],
+  creak:          [0.22, 0.16, 0.24, 0.38, 1],
+  door_open:      [0.22, 0.16, 0.24, 0.38, 1],
+  door_close:     [0.26, 0.18, 0.24, 0.40, 1],
+  distant_door_thud: [0.18, 0.12, 0.18, 0.36, 1],
   chest:          [0.18, 0.14, 0.22, 0.35, 1],
-  door:           [0.20, 0.14, 0.20, 0.35, 1],
+  door:           [0.22, 0.16, 0.24, 0.38, 1],
 };
 
 const ambDuckState = { target: 1, until: 0, base: 1 };
@@ -248,8 +301,8 @@ export function ready() {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeAudio(); });
   }
 
-  // Harmony master ceiling chain (DC highpass + gentle limiter + transparent C1 tanh ceiling)
-  ceiling = createMasterCeiling(A, { gain: muted ? 0 : 0.84 });
+  // Harmony studio console mastering + safety ceiling chain
+  ceiling = createMasterCeiling(A, { gain: muted ? 0 : 0.88 });
   master = ceiling.input;
   ceiling.output.connect(A.destination);
 
@@ -303,7 +356,7 @@ export function stinger(kind, opts) {
 export const mute = () => {
   muted = !muted;
   if (!muted) resumeAudio();
-  if (master && A) master.gain.setTargetAtTime(muted ? 0 : 0.84, A.currentTime, 0.05);
+  if (master && A) master.gain.setTargetAtTime(muted ? 0 : 0.88, A.currentTime, 0.05);
   music?.setMuted?.(muted);
   return muted;
 };
@@ -349,15 +402,22 @@ export function ambience(s) {
               : clamp(s.wind);
 
       if (s.probe && roomSpace.hear(s.probe, s.right)) {
-        // measured by 3D room-sound rays
+        // physically based PBR wall ray-traced acoustics fed to both room-sound Room & Harmony SFX chamber echoes!
+        tones?.setAcousticProfile?.(s.probe, s.right);
       } else if (s.size !== undefined) {
         roomSpace.set(s.size, s.soft ?? 0);
+        tones?.setAcousticProfile?.(null);
+        tones?.setRoomSize?.(s.size, s.soft ?? 0);
       } else if (slideSpeed > 0.02 && isOpen < 0.5) {
         roomSpace.set(4, 0);
+        tones?.setAcousticProfile?.(null);
+        tones?.setRoomSize?.(4, 0);
       } else {
         const sz = 3 * Math.pow(30, clamp(s.big));
         const sf = s.soft !== undefined ? clamp(s.soft) : clamp(s.wind) * 0.65;
         roomSpace.set(sz, sf);
+        tones?.setAcousticProfile?.(null);
+        tones?.setRoomSize?.(sz, sf);
       }
     }
 

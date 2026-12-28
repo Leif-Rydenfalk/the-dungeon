@@ -1,8 +1,14 @@
 // The start screen is the place itself. This file only keeps the few words on top of it; the picture is made in main.js (dream()).
+const suits = ['#50baff','#ff933f','#64e3bb','#d29cff','#ff7186','#ffdb62'];
+export function suit(name) {
+  let n = 0;
+  for (const c of name.toLowerCase()) n = (n*31+c.codePointAt(0)) >>> 0;
+  return suits[n % suits.length];
+}
 export class Menu {
   constructor(root) { this.scr = 'title'; this.page = 0; this.key = ''; this.root = root; this.q = k => root.querySelector(k); this.marks = [0,1,2,3].map(() => this.q('#marks').appendChild(document.createElement('i'))); this.tags = []; this.multiplayer = multiplayer(root); }
   // d: {max, best, people:[{n,l,on,me}], ready, sound}
-  draw(d) { const k = JSON.stringify([d, this.scr, this.page]); if (k === this.key) return; this.key = k; this.multiplayer(d); const open = this.page < d.max; this.root.className = (this.root.classList.contains('decked') ? 'decked ' : '')+'s-'+this.scr+(d.ready ? '' : ' wait')+(open ? '' : ' shut'); this.q('#go').textContent = this.scr === 'title' ? 'press start' : 'level '+(this.page+1); this.marks.forEach((m, i) => m.className = (i === this.page ? 'on ' : '')+(i < d.max ? '' : 'no')); this.q('#snd').textContent = d.sound ? 'sound off' : 'sound on'; }
+  draw(d) { const k = JSON.stringify([d, this.scr, this.page]); if (k === this.key) return; this.key = k; this.multiplayer(d); const open = this.page < d.max; this.root.className = (this.root.classList.contains('decked') ? 'decked ' : '')+'s-'+this.scr+(d.ready ? '' : ' wait')+(open ? '' : ' shut'); this.q('#go').textContent = !d.ready ? 'Loading dungeon…' : this.scr === 'title' ? (d.max > 1 ? 'Choose level' : 'Play') : 'Enter level '+(this.page+1); this.marks.forEach((m, i) => m.className = (i === this.page ? 'on ' : '')+(i < d.max ? '' : 'no')); this.q('#snd').textContent = d.sound ? 'sound off' : 'sound on'; }
   // names under the figures: [{n, x, y, a}] in 0..1 of the screen
   names(list) { while (this.tags.length < list.length) { const e = document.createElement('span'); this.q('#names').append(e); this.tags.push(e); } this.tags.forEach((e, i) => { const t = list[i]; e.hidden = !t; if (!t) return; if (e.textContent !== t.n) e.textContent = t.n; e.style.transform = `translate(${(t.x*innerWidth).toFixed(1)}px,${(t.y*innerHeight).toFixed(1)}px) translateX(-50%)`; e.style.opacity = t.a.toFixed(2); }); }
 }
@@ -158,6 +164,14 @@ function multiplayer(root) {
       } else how.textContent = 'Scan the QR code or open this address on another screen.';
     }
     const people = d.people.filter(p => p.on);
+    const roster = root.querySelector('#roster');
+    roster.textContent = '';
+    for (const p of people) {
+      const row = document.createElement('span'), avatar = document.createElement('i');
+      avatar.style.color = suit(p.n);
+      row.append(avatar, p.n+(p.me ? ' (you)' : ''));
+      roster.append(row);
+    }
     const pads = d.pads ?? 0;
     if (pads > previousPads && !panel.hidden) close();
     previousPads = pads;

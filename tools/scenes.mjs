@@ -1,6 +1,19 @@
 // every composed room there is: from the corner that sees most, lit, dark, and with the lamp
-export default async ({ ev, shot, wait, lit }) => { const O = process.env.OUT; for (let i = 0; i < 240 && !await ev('return !!window.__dd?.enter'); i++) await wait(250);
-  await ev(`document.querySelector('#name').value='Tess'; document.querySelector('#name').oninput(); window.__dd.enter(true)`); await wait(5000);
+export default async ({ ev, shot, wait, lit, send }) => { const O = process.env.OUT; for (let i = 0; i < 240 && !await ev('return !!window.__dd?.enter'); i++) await wait(250);
+  const point = await ev(`
+    const name = document.querySelector('#name'), go = document.querySelector('#go');
+    name.value = 'Tess';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    name.blur();
+    const rect = go.getBoundingClientRect(), x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+    return !go.disabled && document.elementFromPoint(x,y) === go ? { x, y } : null;
+  `);
+  if (!point) throw Error('Solo start button is unavailable or covered');
+  for (const type of ['mousePressed','mouseReleased'])
+    await send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
+  await wait(5000);
+  if (!await ev("return window.__dd.locals.length === 1 && document.querySelector('#title').hidden"))
+    throw Error('One click did not start a new solo game');
   const put=(p,y,x,t)=>ev(`clearInterval(window.__h); window.__h=setInterval(()=>{const l=window.__dd.locals[0]; if(!l) return; l.body.p=[${p}]; l.body.v=[0,0,0]; l.body.sl=null; l.dead=false; l.yaw=${y}; l.pitch=${x}; l.torch=${t};},4); return 1`);
   const want=(process.env.TH||'hotel-pool,pool-hall,infinity-pool,pool-palace,metro-vault,bunker-metro,endless-frames,enfilade,hotel-corridor,school-corridor,subway-flooded,mall-atrium,hotel-lobby,motel-court,sky-lobby,columbarium,platform,tram-depot').split(',');
   const all=await ev(`const c={}; for (const r of window.__dd.L.w.rooms) c[r.th]=(c[r.th]||0)+1; return c`); console.log('rooms', JSON.stringify(all));

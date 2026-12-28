@@ -37,7 +37,40 @@ html,body{height:100%;background:#050808;color:#dfe6e8;font:400 15px/1.5 Optima,
 .am[data-state=empty]{color:#ff8171;background:#2c1110eb}
 #hud:has(.v:nth-child(2)) .am{font-size:12px;gap:.35em;padding:.28em .45em}
 @media(max-width:480px){#hud:has(.v:nth-child(3)) .am{flex-wrap:wrap;max-width:84px;left:6px;top:6px}#hud:has(.v:nth-child(3)) .am span{width:100%}}
+/* Real controls remain available while the world and optional console load. */
+#title.s-title #word{opacity:1!important;pointer-events:auto!important;bottom:auto;top:max(72px,23vh);z-index:2;left:50%;right:auto;transform:translateX(-50%);width:min(90vw,340px);padding:16px;background:#061418ee;border:1px solid #89cddb66;border-radius:12px}
+#title #word #name,#title #word #go{width:100%;border-radius:7px;min-height:46px;font-size:19px;opacity:1;animation:none}
+#title #word #name{background:#010a10;border:1px solid #84bcda;touch-action:manipulation}
+#title #word #name:focus{outline:2px solid #75ceff}
+#title #word #go{background:#ffb260;color:#231708;font-weight:bold;cursor:pointer}
+#title #go:disabled{opacity:.65;cursor:progress}
+#title.s-levels #go{padding:0 20px}
+#roster{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 12px;max-height:18vh;overflow:auto;touch-action:pan-y;font-size:15px}
+#roster span{display:inline-flex;align-items:center;gap:5px}
+#roster i{display:inline-block;width:20px;height:24px;background:linear-gradient(125deg,#fff7,transparent 55%),currentColor;clip-path:polygon(25% 0,75% 0,82% 32%,100% 44%,100% 75%,83% 75%,83% 100%,56% 100%,50% 77%,44% 100%,17% 100%,17% 75%,0 75%,0 44%,18% 32%)}
+#roster i:before{content:'';display:block;margin:6px auto;width:10px;height:4px;background:#051922;border-radius:6px}
+.s-levels #roster{display:none}
+#build,#retry{position:fixed;z-index:9;background:#071317e8;color:#d7e9ed;border-radius:5px}
+#build{bottom:max(4px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);font:11px monospace;padding:3px 7px;pointer-events:none}
+#retry{bottom:8vh;left:50%;transform:translateX(-50%);border:1px solid #ffa756;padding:12px;min-width:16em}
+@media(max-height:500px){#title.s-title #word{top:64px;gap:5px;padding:8px}#roster{max-height:34px}}
 </style></head><body><canvas id="c"></canvas><div id="wait"><i><b></b></i></div><div id="hud"></div><div id="t" hidden><button class="f">fire</button><button class="j">jump</button><button class="d">duck</button><button class="w">gun</button><button class="m">≡</button><div id="k"><i></i></div></div>
-<div id="title" class="s-title wait"><div id="names"></div><div id="word"><input type="text" id="name" maxlength="9" placeholder="your name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your name"><button id="go">press start</button></div><div id="marks"></div><button id="back" class="w">back</button><button id="phn" class="w">join from another screen</button><button id="snd" class="w">sound off</button>
+<div id="title" class="s-title wait"><div id="names"></div><div id="word"><input type="text" id="name" enterkeyhint="go" autocorrect="off" maxlength="9" placeholder="your name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your name"><button id="go" disabled>Loading dungeon…</button><div id="roster" aria-label="Players here"></div></div><div id="marks"></div><button id="back" class="w">back</button><button id="phn" class="w">join from another screen</button><button id="snd" class="w">sound off</button>
 <div id="others" hidden><img class="qr" alt="Code to join from a phone" src="qr.svg"><div class="url"></div><div id="how"></div><div>controllers: press ✕ or A (Switch Pro &amp; Joy-Con supported)</div><input type="text" class="pn" maxlength="12" placeholder="first controller's name" autocomplete="off"><input type="text" class="pn" maxlength="12" placeholder="second" autocomplete="off"><input type="text" class="pn" maxlength="12" placeholder="third" autocomplete="off"><input type="text" class="pn" maxlength="12" placeholder="fourth" autocomplete="off"></div></div>
-<div id="menu" hidden><button id="res">Continue</button><button id="leave">Back to the levels</button><button id="stuck">Give up this round</button><button id="full">Full screen</button><button id="report">Report something (Ctrl B)</button><button id="mut">Sound off</button><hr><label>Look speed <input type="range" id="sens" min="0.3" max="2.5" step="0.1"></label><label><input type="checkbox" id="inv"> Flip up and down</label><label><input type="checkbox" id="auto"> Shoot by itself when aimed</label><hr><button id="pvp"></button><button id="turns"></button><button class="r" id="reset">Mega reset</button><small style="text-align:center;color:#acbeba">The Dungeon v0.2.0</small></div><div id="won" hidden></div><script type="module" src="main.js"></script></body></html>
+<div id="menu" hidden><button id="res">Continue</button><button id="leave">Back to the levels</button><button id="stuck">Give up this round</button><button id="full">Full screen</button><button id="report">Report something (Ctrl B)</button><button id="mut">Sound off</button><hr><label>Look speed <input type="range" id="sens" min="0.3" max="2.5" step="0.1"></label><label><input type="checkbox" id="inv"> Flip up and down</label><label><input type="checkbox" id="auto"> Shoot by itself when aimed</label><hr><button id="pvp"></button><button id="turns"></button><button class="r" id="reset">Mega reset</button><small style="text-align:center;color:#acbeba">The Dungeon v0.2.0</small></div><div id="won" hidden></div><small id="build">v0.2.0</small><button id="retry" hidden>Still loading? Retry in light mode</button>
+<script>
+(() => {
+  const name = document.querySelector('#name'), retry = document.querySelector('#retry');
+  try { name.value = localStorage.getItem('dd.name') || ''; } catch {}
+  retry.onclick = () => { location.hash = 'lite'; location.reload(); };
+  const timer = setTimeout(() => { retry.hidden = false; }, 35000);
+  window.dungeonLoaded = ok => {
+    clearTimeout(timer);
+    retry.hidden = ok;
+    if (!ok) retry.textContent = 'Could not start. Retry in light mode';
+  };
+  fetch('../release.txt', {cache:'no-store'}).then(r => r.ok ? r.text() : '').then(id => {
+    if (/^[a-f0-9]{40}$/.test(id.trim())) document.querySelector('#build').textContent += ' · '+id.slice(0,8);
+  }).catch(() => {});
+})();
+</script><script type="module" src="main.js" onerror="dungeonLoaded(false)"></script></body></html>

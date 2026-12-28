@@ -110,15 +110,17 @@ async function openGame(c, mode) {
   if (busy || (c != null && !valid(c))) return;
   busy = inp.readOnly = true;
   say(c ? 'Looking for the game…' : 'Making a new game…');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
   let status = 0;
   try {
-    const r = await fetch(here+(c ? 'find/'+c : 'new?make=1'), { cache: 'no-store', redirect: 'error' });
+    const r = await fetch(here+(c ? 'find/'+c : 'new?make=1'), { cache: 'no-store', redirect: 'error', signal: controller.signal });
     status = r.status;
     if (status === 200) {
       const room = c || (await r.text()).trim();
       if (valid(room)) return enter(room, mode);
     }
-  } catch {}
+  } catch {} finally { clearTimeout(timeout); }
   busy = inp.readOnly = false;
   if (c && status === 404) { mem.drop(c); last(); }
   if (c) { inp.value = ''; draw(); }
@@ -150,7 +152,8 @@ addEventListener('keydown', e => {
 // D-pad navigates every start option, recent room and code entry. A second
 // confirmation is needed to submit a dialled code, including leading zeroes.
 setInterval(() => {
-  const g = [...(navigator.getGamepads?.() || [])].find(Boolean);
+  let g;
+  try { g = Array.from(navigator.getGamepads?.() || []).find(Boolean); } catch { return; }
   if (!g) { held = ''; return; }
   const sw = /nintendo|pro controller|joy-con|057e/i.test(g.id || ''), b = i => g.buttons[i]?.pressed;
   const k = b(0) || sw && b(1) ? 'ok' : b(2) || b(8) || !sw && b(1) ? 'back'

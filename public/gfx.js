@@ -285,7 +285,11 @@ export function buildSky(scene, water, at) {
 // Most of the place never moves. Those things get their position worked out once; only what moves and can be seen is worked out again
 export const settle = s => { for (const c of s.children) { if (!c.visible) continue; const u = c.userData; if (u.still) { if (u.still === 1) { c.updateMatrixWorld(true); u.still = 2; } } else c.updateMatrixWorld(); } };
 // ================================================================ the picture: solid things, then water, then glow and grading
-export class Post { constructor(ren) { this.ren = ren; const o = { type: T.HalfFloatType, format: T.RGBAFormat, generateMipmaps: false, minFilter: T.LinearFilter, magFilter: T.LinearFilter, depthBuffer: true }; this.css = [4, 4]; this.A = new T.WebGLRenderTarget(4, 4, o); this.A.depthTexture = new T.DepthTexture(4, 4, T.UnsignedIntType); this.A.depthTexture.minFilter = this.A.depthTexture.magFilter = T.NearestFilter; this.B = new T.WebGLRenderTarget(4, 4, o); this.D = [0,1].map(() => new T.WebGLRenderTarget(4, 4, { ...o, depthBuffer: false }));
+export class Post { constructor(ren) { this.ren = ren;
+  // Sampling half floats does not guarantee a renderable color attachment.
+  const gl = ren.getContext();
+  const hdr = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+  const o = { type: hdr ? T.HalfFloatType : T.UnsignedByteType, format: T.RGBAFormat, generateMipmaps: false, minFilter: T.LinearFilter, magFilter: T.LinearFilter, depthBuffer: true }; this.css = [4, 4]; this.A = new T.WebGLRenderTarget(4, 4, o); this.A.depthTexture = new T.DepthTexture(4, 4, T.UnsignedIntType); this.A.depthTexture.minFilter = this.A.depthTexture.magFilter = T.NearestFilter; this.B = new T.WebGLRenderTarget(4, 4, o); this.D = [0,1].map(() => new T.WebGLRenderTarget(4, 4, { ...o, depthBuffer: false }));
     this.cam = new T.OrthographicCamera(-1,1,1,-1,0,1); this.s = new T.Scene(); this.q = new T.Mesh(new T.PlaneGeometry(2,2)); this.q.frustumCulled = false; this.s.add(this.q); const f = (fs, u) => new T.ShaderMaterial({ defines: LD, depthTest: false, depthWrite: false, uniforms: u, vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=vec4(position.xy,0.,1.); }', fragmentShader: 'varying vec2 u; uniform sampler2D t; uniform vec2 px;' + fs });
     this.copy = f('void main(){ gl_FragColor=texture2D(t,u); }', { t: { value: null }, px: { value: new T.Vector2() } });
     // what smooth floors and wet tiles mirror, and the lamp's beam in the damp air

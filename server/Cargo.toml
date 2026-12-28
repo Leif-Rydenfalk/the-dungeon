@@ -12,7 +12,7 @@ futures-util = "0.3"
 flate2 = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # One upstream engine for floor plans, venues, stairs and interiors.
-vitruvian = { git = "https://github.com/Leif-Rydenfalk/vitruvian", rev = "baa8dca51c5c41db5715cebbc0af0b687b74dae6" }
+vitruvian = { git = "https://github.com/Leif-Rydenfalk/vitruvian", rev = "741f01bdbfafabff47353b49ce3a65a67634b2b0" }
 
 # The room packer uses the exact same engine as the game.
 [[example]]

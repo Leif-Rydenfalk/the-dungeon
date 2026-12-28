@@ -225,12 +225,54 @@ impl Gen {
     fn spawn(&mut self, l: i64, id: usize) { let r = self.rooms[id].clone(); let (x, z, y) = (r.x(), r.z(), r.y()); let (cx, cz) = r.mid(); self.spawns.push(json!({"lvl":l,"p":[cx,y+0.02,cz],"yaw":0.0,"box":[[x.0,x.1],[y-0.6,y+r.h],[z.0,z.1]]})); if l > 1 { self.uses.push({ let q = (x.1-1.0, y+1.2, z.0+2.2); json!({"id":format!("shop{l}"),"kind":"shop","p":[q.0,q.1,q.2]}) }); } }
 
     pub fn build(seed: u64) -> Value {
-        if let Some(v) = known(seed) { return v }
-        // several layouts are tried at the same time; the first number that holds is the one that counts, so a seed always gives the same dungeon
-        let one = |t: u64| { let mut g = Gen { r: Rng((seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(t*7919) | 1), rooms: vec![], occ: HashMap::new(), o_rooms: vec![], solids: vec![], decor: vec![], mass: vec![], gates: vec![], near: vec![], cuts: vec![], water: vec![], slides: vec![], panels: vec![], points: vec![], loot: vec![], mobs: vec![], doors: vec![], uses: vec![], spawns: vec![], bosses: vec![], dark: vec![], lifts: vec![], holes: vec![], props: vec![], voids: vec![], soft: vec![], climb: vec![], panes: vec![], keep: vec![], wells: vec![], halls: vec![], towers: vec![], chests: 0, huge: [0; 5] }; for _ in 0..9 { g.r.f(); } g.run(seed % 5 == 4) };
-        let k = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4) as u64; let mut t = 0;
-        while t < 60 { let all: Vec<Option<Value>> = std::thread::scope(|s| { let hs: Vec<_> = (t..t+k).map(|t| { let one = &one; s.spawn(move || one(t)) }).collect(); hs.into_iter().map(|h| h.join().unwrap()).collect() }); if let Some(mut v) = all.into_iter().flatten().next() { v["seed"] = json!(seed.to_string()); v["by"] = json!(BY); remember(seed, &v); return v } t += k }
-        panic!("no layout for seed {seed}")
+        let map = BUILDING.get_or_init(Default::default);
+        loop {
+            if let Some(v) = known(seed) { return v }
+            let (slot, leader) = {
+                let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(v) = known(seed) { return v }
+                if let Some(s) = m.get(&seed) { (s.clone(), false) }
+                else {
+                    let s = std::sync::Arc::new((std::sync::Mutex::new(BuildState::Pending), std::sync::Condvar::new()));
+                    m.insert(seed, s.clone());
+                    (s, true)
+                }
+            };
+            if !leader {
+                let mut st = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                while matches!(*st, BuildState::Pending) { st = slot.1.wait(st).unwrap_or_else(|e| e.into_inner()); }
+                if let BuildState::Done(Some(v)) = &*st { return v.clone() }
+                continue;
+            }
+            struct Guard<'a> { map: &'a std::sync::Mutex<HashMap<u64, BuildSlot>>, seed: u64, slot: BuildSlot, done: bool }
+            impl Drop for Guard<'_> {
+                fn drop(&mut self) {
+                    if !self.done {
+                        self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.seed);
+                        *self.slot.0.lock().unwrap_or_else(|e| e.into_inner()) = BuildState::Done(None);
+                        self.slot.1.notify_all();
+                    }
+                }
+            }
+            let mut guard = Guard { map, seed, slot: slot.clone(), done: false };
+            // several layouts are tried at the same time; the first number that holds is the one that counts, so a seed always gives the same dungeon
+            let one = |t: u64| { let mut g = Gen { r: Rng((seed ^ 0x9E37_79B9_7F4A_7C15).wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(t*7919) | 1), rooms: vec![], occ: HashMap::new(), o_rooms: vec![], solids: vec![], decor: vec![], mass: vec![], gates: vec![], near: vec![], cuts: vec![], water: vec![], slides: vec![], panels: vec![], points: vec![], loot: vec![], mobs: vec![], doors: vec![], uses: vec![], spawns: vec![], bosses: vec![], dark: vec![], lifts: vec![], holes: vec![], props: vec![], voids: vec![], soft: vec![], climb: vec![], panes: vec![], keep: vec![], wells: vec![], halls: vec![], towers: vec![], chests: 0, huge: [0; 5] }; for _ in 0..9 { g.r.f(); } g.run(seed % 5 == 4) };
+            let k = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4) as u64; let mut t = 0;
+            while t < 60 {
+                let all: Vec<Option<Value>> = std::thread::scope(|s| { let hs: Vec<_> = (t..t+k).map(|t| { let one = &one; s.spawn(move || one(t)) }).collect(); hs.into_iter().map(|h| h.join().unwrap()).collect() });
+                if let Some(mut v) = all.into_iter().flatten().next() {
+                    v["seed"] = json!(seed.to_string()); v["by"] = json!(BY);
+                    remember(seed, &v);
+                    map.lock().unwrap_or_else(|e| e.into_inner()).remove(&seed);
+                    *slot.0.lock().unwrap_or_else(|e| e.into_inner()) = BuildState::Done(Some(v.clone()));
+                    guard.done = true;
+                    slot.1.notify_all();
+                    return v
+                }
+                t += k
+            }
+            panic!("no layout for seed {seed}")
+        }
     }
     fn run(&mut self, garden: bool) -> Option<Value> {
         // ---- LEVEL I. The first room, then the great hall: a long slide straight ahead, and another one below it on the right
@@ -326,8 +368,11 @@ const BY: Option<&str> = option_env!("GITHUB_SHA");
 pub static KEEP: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LAST: std::sync::Mutex<Vec<(u64, Value)>> = std::sync::Mutex::new(vec![]);
 fn file(seed: u64) -> Option<std::path::PathBuf> { BY?; Some(KEEP.get()?.join(format!("world-{seed}.json"))) }
-/// a dungeon that was dug before: the last two are in memory, others on disk
+enum BuildState { Pending, Done(Option<Value>) }
+type BuildSlot = std::sync::Arc<(std::sync::Mutex<BuildState>, std::sync::Condvar)>;
+static BUILDING: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, BuildSlot>>> = std::sync::OnceLock::new();
+/// a dungeon that was dug before: the last three are in memory, others on disk
 fn known(seed: u64) -> Option<Value> { if let Some(v) = LAST.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == seed) { return Some(v.1.clone()) } let v: Value = serde_json::from_slice(&std::fs::read(file(seed)?).ok()?).ok()?; if v["by"].as_str() != BY || v["seed"] != json!(seed.to_string()) { return None } remember(seed, &v); Some(v) }
-fn remember(seed: u64, v: &Value) { { let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); if !l.iter().any(|q| q.0 == seed) { if l.len() > 1 { l.remove(0); } l.push((seed, v.clone())); } }
+fn remember(seed: u64, v: &Value) { { let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); if !l.iter().any(|q| q.0 == seed) { if l.len() >= 3 { l.remove(0); } l.push((seed, v.clone())); } }
     if let Some(f) = file(seed) { if !f.exists() || std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_none_or(|o| o["by"].as_str() != BY) { let t = f.with_extension("part"); if std::fs::write(&t, v.to_string()).is_ok() { let _ = std::fs::rename(&t, &f); } } } }
 pub fn good_seed(mut s: u64) -> u64 { loop { if Grid::new(Gen::build(s)).walkable() { return s } s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 32 } }

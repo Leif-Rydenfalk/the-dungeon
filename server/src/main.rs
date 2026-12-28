@@ -655,16 +655,131 @@ impl Shop {
         let _mine = Mine(self, b); let v = Arc::new(e.block(b.0, b.1, b.2)); self.store(b, &v); v }
 }
 /// the lit rooms of every dungeon in use. Games with the same dungeon share them.
-pub struct Shops { dir: PathBuf, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, dug: std::sync::atomic::AtomicBool }
+pub struct Shops { dir: PathBuf, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, warm: Mutex<Vec<u64>>, warming: Mutex<Option<u64>>, dug: std::sync::atomic::AtomicBool, stopping: std::sync::atomic::AtomicBool }
 const POOL: usize = 3; // whole dungeons ready to walk into, some 350 MB of packed light each
 impl Shops {
+    fn new(dir: PathBuf) -> Arc<Self> {
+        Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), warm: Default::default(), warming: Default::default(), dug: Default::default(), stopping: Default::default() })
+    }
+    fn stop(&self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::Release);
+        for s in self.open.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    /// Pre-warm 1-2 dungeon layouts immediately on startup so the first `/new` -> `/<code>/` after restart
+    /// does not block on cold world generation, then finish lighting all kept dungeons into `pool`.
+    pub(crate) fn spawn_prewarm(self: &Arc<Self>) {
+        let sh = self.clone();
+        std::thread::spawn(move || {
+            let kept = sh.kept();
+            for &s in kept.iter().take(2) {
+                if sh.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+                *sh.warming.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+                let lvl = Gen::build(s);
+                {
+                    let mut w = sh.warm.lock().unwrap_or_else(|e| e.into_inner());
+                    if !w.contains(&s) { w.push(s) }
+                    while w.len() > POOL { w.remove(0); }
+                }
+                *sh.warming.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                sh.open_level(lvl);
+            }
+            for s in kept {
+                if sh.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+                sh.light(s);
+            }
+        });
+    }
     /// a dungeon that is ready and is not the one they had. Taking one starts the digging of a fresh one
-    fn fresh(self: &Arc<Self>, was: Option<u64>) -> u64 { let n = || { use std::hash::{BuildHasher, Hasher}; std::collections::hash_map::RandomState::new().build_hasher().finish() }; let l: Vec<u64> = self.pool.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|s| Some(*s) != was).collect(); let s = if l.is_empty() { WALKED[(n()%WALKED.len() as u64) as usize] } else { l[(n()%l.len() as u64) as usize] };
-        if !self.dug.swap(true, std::sync::atomic::Ordering::Relaxed) { let me = self.clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(120)); let s = gen::good_seed(n() & 0xFFFF_FFFF); me.light(s); std::thread::sleep(Duration::from_secs(1200)); me.dug.store(false, std::sync::atomic::Ordering::Relaxed); }); } s }
+    fn fresh(self: &Arc<Self>, was: Option<u64>) -> u64 {
+        let n = || { use std::hash::{BuildHasher, Hasher}; std::collections::hash_map::RandomState::new().build_hasher().finish() };
+        let pick = |src: &[u64]| -> Option<u64> {
+            let l: Vec<u64> = src.iter().copied().filter(|s| Some(*s) != was).collect();
+            if l.is_empty() { None } else { Some(l[(n() % l.len() as u64) as usize]) }
+        };
+        let s = {
+            let p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            pick(&p)
+        }.or_else(|| {
+            let w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
+            pick(&w)
+        }).or_else(|| {
+            let cur = *self.warming.lock().unwrap_or_else(|e| e.into_inner());
+            cur.filter(|s| Some(*s) != was)
+        }).or_else(|| pick(&WALKED))
+          .unwrap_or(WALKED[0]);
+        if !self.stopping.load(std::sync::atomic::Ordering::Acquire) && !self.dug.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let me = self.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(120));
+                if me.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+                let s = gen::good_seed(n() & 0xFFFF_FFFF);
+                me.light(s);
+                std::thread::sleep(Duration::from_secs(1200));
+                me.dug.store(false, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+        s
+    }
     /// the dungeons whose rooms are already lit on disk, and the walked ones to fill up. Lit rooms beyond that, or from an older digger, are thrown out
     fn kept(&self) -> Vec<u64> { let end = format!(".v{GEN}"); let mut l: Vec<(std::time::SystemTime, u64)> = vec![]; let files: Vec<PathBuf> = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rooms-") && n.contains(".v") })).collect(); for p in &files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if let Some(s) = n.strip_prefix("rooms-").and_then(|n| n.strip_suffix(&end)).and_then(|s| s.parse().ok()) { l.push((p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), s)) } } l.sort(); l.reverse(); let mut o: Vec<u64> = l.into_iter().map(|e| e.1).take(POOL).collect(); for s in WALKED { if o.len() < POOL && !o.contains(&s) { o.push(s) } } o.reverse(); for p in files { let n = p.file_name().unwrap().to_string_lossy().to_string(); if n.ends_with(&end) && !o.iter().any(|s| n == format!("rooms-{s}{end}")) { let _ = std::fs::remove_file(p); } } o }
-    fn light(&self, s: u64) { let shop = self.get(&Arc::new(Mutex::new(Game::new(s)))); while !shop.ready() { std::thread::sleep(Duration::from_secs(1)) } let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner()); if !p.contains(&s) { p.push(s) } while p.len() > POOL { let old = p.remove(0); if let Some(o) = self.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.to_string()) { let _ = std::fs::remove_file(&o.file); } } }
-    fn get(&self, g: &App) -> Arc<Shop> { let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner()); let w = { let g = hold(g); let s = g.lvl["seed"].as_str().unwrap_or(""); if let Some(s) = o.get(s) { return s.clone() } g.lvl.clone() }; if !coded() { for (_, s) in o.drain() { s.stop.store(true, std::sync::atomic::Ordering::Relaxed) } } let s = Shop::open(&w, &self.dir); o.insert(s.seed.clone(), s.clone()); s } }
+    fn light(&self, s: u64) {
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+        let lvl = Gen::build(s);
+        {
+            let mut w = self.warm.lock().unwrap_or_else(|e| e.into_inner());
+            if !w.contains(&s) { w.push(s) }
+            while w.len() > POOL { w.remove(0); }
+        }
+        let shop = self.open_level(lvl);
+        while !shop.ready() {
+            if self.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+            std::thread::sleep(Duration::from_secs(1))
+        }
+        let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.contains(&s) { p.push(s) }
+        while p.len() > POOL {
+            let old = p.remove(0);
+            if let Some(o) = self.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.to_string()) {
+                o.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::fs::remove_file(&o.file);
+            }
+        }
+    }
+    fn open_level(&self, w: Value) -> Arc<Shop> {
+        let seed = w["seed"].as_str().unwrap_or("").to_string();
+        if let Some(s) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(&seed) { return s.clone() }
+        let s = Shop::open(&w, &self.dir);
+        let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = o.get(&s.seed) {
+            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            return existing.clone();
+        }
+        if !coded() { for (_, old) in o.drain() { old.stop.store(true, std::sync::atomic::Ordering::Relaxed) } }
+        o.insert(s.seed.clone(), s.clone());
+        s
+    }
+    fn get(&self, g: &App) -> Arc<Shop> {
+        let w = {
+            let g = hold(g);
+            let s = g.lvl["seed"].as_str().unwrap_or("");
+            if let Some(shop) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(s) { return shop.clone() }
+            g.lvl.clone()
+        };
+        self.open_level(w)
+    }
+    async fn get_async(self: &Arc<Self>, g: &App) -> Arc<Shop> {
+        let w = {
+            let g = hold(g);
+            let s = g.lvl["seed"].as_str().unwrap_or("");
+            if let Some(shop) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(s) { return shop.clone() }
+            g.lvl.clone()
+        };
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.open_level(w)).await.expect("open shop")
+    }
+}
 /// the world a request is about, and the address its join code shows
 #[derive(Clone)] pub struct Here { g: App, shops: Arc<Shops>, link: String, dead: Arc<std::sync::atomic::AtomicBool> }
 async fn ws(up: WebSocketUpgrade, Extension(h): Extension<Here>) -> Response { up.max_message_size(16*1024).on_upgrade(move |s| conn(s, h)) }
@@ -682,9 +797,9 @@ async fn static_cache(req: axum::extract::Request, next: axum::middleware::Next)
 }
 /// everything one world serves; which world is in the request (Here)
 fn pages(root: PathBuf) -> Router {
-    Router::new().route("/ws", get(ws)).route("/map.bin", get(|Extension(h): Extension<Here>| async move { let s = h.shops.get(&h.g); let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } bytes(o) }))
-        .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list_set.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
-        .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get(&h.g); let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list_set.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
+    Router::new().route("/ws", get(ws)).route("/map.bin", get(|Extension(h): Extension<Here>| async move { let s = h.shops.get_async(&h.g).await; let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } bytes(o) }))
+        .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get_async(&h.g).await; let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list_set.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
+        .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get_async(&h.g).await; let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list_set.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
         .route("/world.json", get(|Extension(h): Extension<Here>| async move { let w = hold(&h.g).lvl.to_string(); ([(header::CONTENT_TYPE, "application/json")], w) })).route("/url", get(|Extension(h): Extension<Here>| async move { h.link }))
         .route("/qr.svg", get(|Extension(h): Extension<Here>| async move { let s = qrcode::QrCode::new(h.link.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s) }))
         .route("/report", axum::routing::post(|Extension(h): Extension<Here>, b: axum::body::Bytes| async move { let g = h.g.clone(); let dir = h.shops.dir.join("reports"); match tokio::task::spawn_blocking(move || reports::store(&dir, &b, &g)).await.unwrap_or(Err(500)) { Ok(id) => (StatusCode::OK, id), Err(c) => (StatusCode::from_u16(c).unwrap(), String::new()) } }).layer(axum::extract::DefaultBodyLimit::max(reports::MOST)))
@@ -712,7 +827,7 @@ fn lan() -> String {
 async fn main() {
     let a: Vec<String> = std::env::args().collect(); if a.get(1).map(|s| s == "--gen").unwrap_or(false) { println!("{}", Gen::build(gen::good_seed(a[2].parse().unwrap()))); return } let home = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.ancestors().skip(1).take(3).find(|d| d.join("public/main.js").exists()).map(|d| d.to_path_buf())).unwrap_or(".".into());
     let root = a.get(1).map(PathBuf::from).unwrap_or(home.join("public")); let port: u16 = a.get(2).and_then(|p| p.parse().ok()).unwrap_or(8666); let save = PathBuf::from(a.get(3).cloned().unwrap_or(home.join("save.json").to_string_lossy().into()));
-    let dir = save.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); let _ = gen::KEEP.set(dir.clone()); let shops = Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), dug: Default::default() });
+    let dir = save.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); let _ = gen::KEEP.set(dir.clone()); let shops = Shops::new(dir); let shops_stop = shops.clone();
     let mut u2 = format!("http://{}:{port}", lan()); let mut last = None; let mut hall = None;
     let app = if let Some(d) = std::env::var_os("DUNGEON_ROOMS") { u2 = std::env::var("DUNGEON_HOME").unwrap_or(format!("{u2}/")); let (router, rooms) = codes::hall(d.into(), u2.clone(), shops, root); hall = Some(rooms); router } else {
         let g: App = Arc::new(Mutex::new(revive(&save, u64::MAX, |_| a.get(4).and_then(|s| s.parse().ok()).unwrap_or_else(|| { println!("digging a new dungeon..."); gen::good_seed(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF) })).expect("could not restore dungeon safely"))); shops.get(&g); let save = Arc::new(Mutex::new(save)); last = Some((g.clone(), save.clone())); let (l, sv) = (g.clone(), save.clone());
@@ -731,6 +846,7 @@ async fn main() {
     let stopping = async move {
         stop_signal().await;
         tokio::task::spawn_blocking(move || {
+            shops_stop.stop();
             let rooms = hall.map(|h| h.freeze()).unwrap_or_else(|| last.into_iter().collect());
             let mut failed = flush_rooms(&rooms);
             for delay in [100, 400] {
@@ -929,5 +1045,23 @@ mod progression_tests {
         assert_eq!(p.ammo, [0, 3, 67, 1]);
         assert_eq!(p.fine, [1, 2, 3, 4]);
         assert_eq!(next.players[1].gold, 12);
+    }
+
+    #[test]
+    fn shops_fresh_prefers_pool_then_warm_then_warming_and_avoids_previous_seed() {
+        let shops = Shops::new(std::env::temp_dir());
+        shops.dug.store(true, std::sync::atomic::Ordering::Relaxed);
+        // 1. When pool and warm are empty, picks actively warming seed (unless equal to `was`).
+        *shops.warming.lock().unwrap() = Some(11);
+        assert_eq!(shops.fresh(None), 11);
+        assert_ne!(shops.fresh(Some(11)), 11);
+        // 2. When warm has seeds, prefers warm over warming and avoids `was`.
+        *shops.warm.lock().unwrap() = vec![4, 2];
+        assert_eq!(shops.fresh(Some(4)), 2);
+        assert_eq!(shops.fresh(Some(2)), 4);
+        // 3. When pool has seeds, prefers pool over warm and avoids `was`.
+        *shops.pool.lock().unwrap() = vec![5];
+        assert_eq!(shops.fresh(None), 5);
+        assert!(matches!(shops.fresh(Some(5)), 4 | 2));
     }
 }

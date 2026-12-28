@@ -23,8 +23,11 @@ fn range(v: &Value, p: V3, pad: f32) -> bool { (0..3).all(|i| { let r = &v[i]; p
 
 use gen::{Gen, Grid, Rng};
 
+const MAG_CAP: [i64; 4] = [12, 8, 24, 0];
+const RELOAD_SEC: [f64; 4] = [1.05, 1.45, 1.25, 0.0];
+
 #[derive(Clone)]
-struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], fine: [i64; 4], unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
+struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], mag: [i64; 4], fine: [i64; 4], reload_end: f64, reload_w: usize, unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
 struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
@@ -72,6 +75,8 @@ impl Game {
     fn populate(&mut self) {
         let l = self.lvl.clone(); let f = |v: &Value| v.as_f64().unwrap_or(0.0) as f32; self.zones = [f(&l["zones"][0]), f(&l["zones"][1])]; self.voids = l["voids"].as_array().into_iter().flatten().map(|v| [f(&v["b"][0]), f(&v["b"][1]), f(&v["b"][2]), f(&v["b"][3]), f(&v["y"])]).collect();
         for d in l["doors"].as_array().unwrap() { let b = [f(&d["x"][0]), f(&d["x"][1]), f(&d["y"][0]), f(&d["y"][1]), f(&d["z"][0]), f(&d["z"][1])]; let c = |v: f32| (v/4.0).floor() as i32; for x in c(b[0])..=c(b[1]) { for y in c(b[2])..=c(b[3]) { for z in c(b[4])..=c(b[5]) { self.leaf.entry((x, y, z)).or_default().push((b, d["id"].as_str().unwrap().into())) } } } }
+        // Regular openable doors start OPEN by default; locked puzzle/boss gates remain closed until unlocked.
+        for u in l["uses"].as_array().into_iter().flatten() { if u["kind"] == "door" { if let Some(id) = u["id"].as_str() { self.doors.insert(id.into()); } } }
         for (i, m) in l["monsters"].as_array().unwrap().iter().enumerate() { if i%5 > 1 { continue } /* few, and every one of them a danger */ let k = m["k"].as_str().unwrap().chars().next().unwrap(); self.mob(k, v3(&m["p"]), false); }
         for b in l["bosses"].as_array().unwrap() { let p = v3(&b["p"]); let hp = b["hp"].as_f64().unwrap() as f32; let id = b["id"].as_i64().unwrap(); let name = b["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(["", "THE WARDEN OF THE FIRST DARK", "THE ONE THEY BUILT IT FOR", "THE LAST GOD"][id.clamp(1, 3) as usize]); self.bosses.push(Boss { scale: b["scale"].as_f64().unwrap_or(1.0).clamp(1.0, 5.0) as f32, id, name: name.into(), p, home: b["home"].clone(), start: p, floor: b["floor"].as_f64().unwrap() as f32, hp, max: hp, st: 0, yaw: std::f32::consts::PI, t: 0.0, atk: 0, n: 0, to: p, vy: 0.0, dead: false }); }
         for f in l["lifts"].as_array().unwrap() { let q = |k: &str, i: usize| f[k][i].as_f64().unwrap() as f32; let y0 = f["y0"].as_f64().unwrap() as f32; self.lifts.push(Lift { id: f["id"].as_str().unwrap().into(), x: [q("x",0), q("x",1)], z: [q("z",0), q("z",1)], y0, y1: f["y1"].as_f64().unwrap() as f32, y: y0, speed: f["speed"].as_f64().unwrap() as f32, dir: 0.0, wait: 0.0 }); }
@@ -110,12 +115,12 @@ impl Game {
     fn save(&self) -> Value { json!({"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"nightmare":self.nightmare,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
         "mobs":self.mobs.iter().chain(&self.sleeping).filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
         "drops":self.drops.iter().map(|d| json!([d.k.to_string(),jp(d.p),d.n])).collect::<Vec<_>>(),
-        "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"fine":p.fine,"abil":p.abil,"lvl":p.lvl,"unlocked":p.unlocked,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
+        "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"mag":p.mag,"fine":p.fine,"abil":p.abil,"lvl":p.lvl,"unlocked":p.unlocked,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
     fn load(&mut self, s: &Value) {
         let us = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect::<Vec<_>>()).unwrap_or_default();
         self.turns_at.room = Turns::back(&s["tr"]); self.taken = us(&s["taken"]).into_iter().map(|x| x as usize).collect();
         for v in s["veins"].as_array().into_iter().flatten() { self.veins.insert(v[0].as_u64().unwrap_or(0) as usize, v[1].as_i64().unwrap_or(0)); }
-        self.doors = s["doors"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        if let Some(arr) = s["doors"].as_array() { self.doors = arr.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
         for i in 0..3 { self.lamps[i] = s["lamps"][i].as_bool().unwrap_or(i != 1); }
         for i in 0..3 { self.dark[i] = s["dark"][i] == true; } self.won = s["won"] == true; self.pvp = s["pvp"] == true; self.turns = s["turns"] == true; self.time = s["time"].as_f64().unwrap_or(0.0);
         if self.won { self.lifts[0].y = self.lifts[0].y1; self.elev = -1.0; }
@@ -124,7 +129,7 @@ impl Game {
         if !self.nightmare { self.sleeping = std::mem::take(&mut self.mobs); }
         for (i, b) in self.bosses.iter_mut().enumerate() { b.dead = s["bosses"][i] == true; }
         for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { ready: 0.0, id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
-        for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); q.fine[i] = p["fine"][i].as_i64().unwrap_or(0).clamp(0, 12); } q.abil = p["abil"].as_i64().unwrap_or(0) & 31; q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.unlocked = p["unlocked"].as_i64().unwrap_or(q.lvl).clamp(q.lvl, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
+        for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); let has_mag = p["mag"].is_array(); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); q.mag[i] = if has_mag { p["mag"][i].as_i64().unwrap_or(0).clamp(0, MAG_CAP[i]) } else if i == 0 { MAG_CAP[0] } else if i < 3 && q.guns[i] { q.ammo[i].min(MAG_CAP[i]).max(0) } else { 0 }; q.fine[i] = p["fine"][i].as_i64().unwrap_or(0).clamp(0, 12); } q.abil = p["abil"].as_i64().unwrap_or(0) & 31; q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.unlocked = p["unlocked"].as_i64().unwrap_or(q.lvl).clamp(q.lvl, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
     }
     /// the lights of a level go out, and they do not come back on
     fn dusk(&mut self, l: usize, p: V3, who: &str, how: &str) { if !self.nightmare || self.dark[l] { return } self.dark[l] = true; self.dark_cd = 6.0; self.hunt_cd = 14.0; self.dirty = true; self.save_dirty = true; self.all(json!({"t":"dark","p":jp(p),"l":l+1})); self.say(&format!("{who} {how}. Something opened its eyes.")); }
@@ -142,7 +147,23 @@ impl Game {
             self.drop_at('u', from, g as i64 * 100 + rank);
         }
         self.save_dirty = true; }
-    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], fine: [0; 4], unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
+    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], mag: [MAG_CAP[0], 0, 0, 0], fine: [0; 4], reload_end: 0.0, reload_w: 0, unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
+    fn finish_reload(&mut self, i: usize) {
+        let p = &mut self.players[i];
+        if p.reload_end <= 0.0 || self.t < p.reload_end { return; }
+        let rw = p.reload_w;
+        p.reload_end = 0.0;
+        if rw == 0 {
+            p.mag[0] = MAG_CAP[0];
+            self.save_dirty = true;
+        } else if rw < 3 {
+            let need = (MAG_CAP[rw] - p.mag[rw]).max(0);
+            let take = need.min(p.ammo[rw].max(0));
+            p.mag[rw] += take;
+            p.ammo[rw] -= take;
+            self.save_dirty = true;
+        }
+    }
     fn spawn_at(&mut self, i: usize) { let s = &self.lvl["spawns"][(self.players[i].lvl-1) as usize]; let mut p = v3(&s["p"]); let yaw = s["yaw"].as_f64().unwrap() as f32; p[0] += self.rng.r(-1.5, 1.5); p[2] += self.rng.r(-1.0, 1.0); let q = &mut self.players[i]; q.p = p; q.v = [0.0; 3]; q.yaw = yaw; q.hp = q.maxhp; q.dead = 0.0; q.safe = 2.5; q.hold = self.t+1.0; let (c, m) = (q.conn, json!({"t":"tp","pid":q.pid,"p":jp(p),"yaw":yaw})); self.to(c, m); }
     fn pass_turn(&mut self, from: u32) { if !self.turns { return } let on: Vec<u32> = self.players.iter().filter(|p| p.on).map(|p| p.pid).collect(); if on.is_empty() { self.turn = 0; return } let i = on.iter().position(|p| *p == from).map(|i| (i+1)%on.len()).unwrap_or(0); self.turn = on[i]; self.dirty = true; if let Some(i) = self.pi(self.turn) { let n = self.players[i].name.clone(); self.say(&format!("{n}'s turn")); } }
 
@@ -198,7 +219,7 @@ impl Game {
                     what = format!("+{} {label}", (*stat - before).ceil() as i64);
                 }
             }
-            'a' => { p.ammo[1] += 8; p.ammo[2] += 50; p.ammo[3] += 3; what = "+ammo".into(); }
+            'a' => { p.ammo[1] += 12; p.ammo[2] += 72; p.ammo[3] += 4; what = "+ammo".into(); }
             'k' => {
                 let gain = (400.0 - p.maxhp).clamp(0.0, n as f32);
                 if gain > 0.0 {
@@ -211,10 +232,10 @@ impl Game {
                 }
             }
             // a weapon better than the one you have, or it is melted down
-            'u' => { let (g, f) = ((n/100).clamp(0, 3) as usize, n%100); if p.guns[g] && f <= p.fine[g] { let c = 15+f*12; p.gold += c; p.total += c; what = format!("+{c} (melted down)"); } else { if !p.guns[g] { p.w = g; hand = g as i64; p.ammo[g] += [0, 16, 100, 8][g]; } p.guns[g] = true; p.fine[g] = f; what = format!("{} {}{}", ["WORN", "SOUND", "FINE", "CURSED", "GILDED", "UNHOLY"][(f/2).clamp(0, 5) as usize], ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g], if f > 0 { format!(" +{f}") } else { String::new() }); } }
+            'u' => { let (g, f) = ((n/100).clamp(0, 3) as usize, n%100); if p.guns[g] && f <= p.fine[g] { let c = 15+f*12; p.gold += c; p.total += c; what = format!("+{c} (melted down)"); } else { if !p.guns[g] { p.w = g; hand = g as i64; p.ammo[g] += [0, 24, 120, 8][g]; if g < 3 { p.mag[g] = MAG_CAP[g]; } } p.guns[g] = true; p.fine[g] = f; what = format!("{} {}{}", ["WORN", "SOUND", "FINE", "CURSED", "GILDED", "UNHOLY"][(f/2).clamp(0, 5) as usize], ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g], if f > 0 { format!(" +{f}") } else { String::new() }); } }
             'w' => { let g = n as usize; if g > 3 { return false }
                 if p.guns[g] { return self.give(i, 'u', n*100); }
-                p.guns[g] = true; p.w = g; p.ammo[g] += [0, 16, 100, 8][g]; what = ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g].into(); }
+                p.guns[g] = true; p.w = g; p.ammo[g] += [0, 24, 120, 8][g]; if g < 3 { p.mag[g] = MAG_CAP[g]; } what = ["PISTOL", "RIFLE", "OLD PISTOL", "STICK GRENADES"][g].into(); }
             // what you can do from now on: 0 jump again in the air, 1 climb a bare wall, 2 throw fire, 3 fly on your back, 4 an axe
             'j' => { let b = n.clamp(0, 4); if p.abil >> b & 1 == 1 { p.gold += 30; p.total += 30; what = "+30".into(); } else { p.abil |= 1 << b; if b == 4 { hand = 4; } what = ["YOU CAN JUMP AGAIN IN THE AIR", "HOLD JUMP AGAINST A WALL TO CLIMB", "G THROWS FIRE", "HOLD JUMP IN THE AIR TO FLY", "A FIRE AXE"][b as usize].into(); } }
             _ => return false }
@@ -228,6 +249,7 @@ impl Game {
             if !self.players[i].on { continue }
             if self.t-self.players[i].seen > 9.0 { self.players[i].on = false; self.gone(i); continue }
             self.players[i].safe -= dt;
+            self.finish_reload(i);
             if self.players[i].dead > 0.0 { continue }
             let p = self.players[i].p;
             for s in self.lvl["spawns"].as_array().unwrap().clone() { let l = s["lvl"].as_i64().unwrap(); if l == self.players[i].lvl+1 && range(&s["box"], p, 0.0) {
@@ -326,7 +348,7 @@ impl Game {
         out.append(&mut self.shots); self.shots = out; for (i, d) in hurts { self.hurt(i, d, "was burned") } for (p, o) in booms { self.boom(p, o) }
     }
     fn snap(&self, conn: u64) -> Value { let me: Vec<V3> = self.players.iter().filter(|p| p.on && p.conn == conn).map(|p| p.p).collect(); let near = |p: V3| me.iter().any(|m| (m[0]-p[0]).abs() < 62.0 && (m[1]-p[1]).abs() < 34.0 && (m[2]-p[2]).abs() < 62.0); json!({"t":"s","n":(self.t*1000.0) as i64,
-        "pl":self.players.iter().filter(|p| p.on).map(|p| json!([p.pid,p.name,p.color,jp(p.p),r2(p.yaw),r2(p.pitch),p.flags,p.w,p.hp.ceil() as i64,p.maxhp as i64,p.armor.ceil() as i64,p.gold,p.lvl,p.guns,p.ammo,r2(p.dead.max(0.0)),p.deaths,p.kills,p.total,p.fine,p.abil])).collect::<Vec<_>>(),
+        "pl":self.players.iter().filter(|p| p.on).map(|p| json!([p.pid,p.name,p.color,jp(p.p),r2(p.yaw),r2(p.pitch),p.flags,p.w,p.hp.ceil() as i64,p.maxhp as i64,p.armor.ceil() as i64,p.gold,p.lvl,p.guns,p.ammo,r2(p.dead.max(0.0)),p.deaths,p.kills,p.total,p.fine,p.abil,p.mag,r2((p.reload_end-self.t).max(0.0) as f32),p.reload_w])).collect::<Vec<_>>(),
         "mo":self.mobs.iter().filter(|m| near(m.p)).map(|m| json!([m.id,m.k.to_string(),jp(m.p),r2(m.yaw),r2(m.hp/m.max),m.atk > 0.0])).collect::<Vec<_>>(),
         "bo":self.bosses.iter().enumerate().filter(|(i, _)| self.home(*i)).map(|(_, b)| json!([b.id,jp(b.p),r2(b.yaw),r2(b.hp/b.max),b.st,b.atk,r2(b.scale)])).collect::<Vec<_>>(),
         "sh":self.shots.iter().filter(|s| near(s.p)).map(|s| json!([s.id,s.k.to_string(),jp(s.p),jp(s.v)])).collect::<Vec<_>>(),
@@ -363,7 +385,7 @@ impl Game {
             if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
         let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
         match m["t"].as_str().unwrap_or("") {
-            "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { p.w = w } }
+            "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { if p.w != w && p.reload_end > now && p.reload_w != w { p.reload_end = 0.0; } p.w = w } }
             "burn" if m["why"] == "fall" => {}
             "burn" if m["why"] == "void" => {
                 // Older clients still report pits as lethal. Return them without healing or injury.
@@ -377,7 +399,18 @@ impl Game {
             "giveup" if !dead => { self.players[i].safe = 0.0; let a = std::mem::take(&mut self.players[i].armor); self.hurt(i, 9999.0, "gave up"); if let Some(p) = self.players.get_mut(i) { p.armor = a } }
             "again" if dead => { self.spawn_at(i) }
             "leave" => { self.players[i].on = false; self.gone(i) }
-            "fire" if !dead => { let w = m["w"].as_u64().unwrap_or(9) as usize; if w > 3 || !self.players[i].guns[w] { return } if w > 0 { if self.players[i].ammo[w] <= 0 { return } self.players[i].ammo[w] -= 1; self.save_dirty = true; }
+            "reload" if !dead => {
+                self.finish_reload(i);
+                let w = m["w"].as_u64().unwrap_or(self.players[i].w as u64) as usize;
+                if w >= 3 || !self.players[i].guns[w] { return }
+                let p = &mut self.players[i];
+                if p.reload_end > self.t && p.reload_w == w { return }
+                if p.mag[w] >= MAG_CAP[w] { return }
+                if w > 0 && p.ammo[w] <= 0 { return }
+                p.reload_w = w;
+                p.reload_end = self.t + RELOAD_SEC[w];
+            }
+            "fire" if !dead => { self.finish_reload(i); let w = m["w"].as_u64().unwrap_or(9) as usize; if w > 3 || !self.players[i].guns[w] { return } if self.players[i].reload_end > self.t && self.players[i].reload_w == w { return } if w < 3 { if self.players[i].mag[w] <= 0 { return } self.players[i].mag[w] -= 1; self.save_dirty = true; } else { if self.players[i].ammo[3] <= 0 { return } self.players[i].ammo[3] -= 1; self.save_dirty = true; }
                 self.players[i].safe = 0.0; let o = v3(&m["o"]); let ends: Vec<Value> = m["e"].as_array().into_iter().flatten().take(12).map(|e| jp(v3(e))).collect(); self.all(json!({"t":"fx","pid":pid,"w":w,"o":jp(o),"e":ends}));
                 if w == 3 { let d = norm(v3(&m["d"])); self.shoot('r', add(o, d, 0.4), d, 26.0, pid, 0.0); return }
                 let dmg = [13.0, 63.0, 11.0, 0.0][w]*(1.0+0.16*self.players[i].fine[w] as f32); let d = norm(v3(&m["d"]));
@@ -428,6 +461,7 @@ impl Game {
             p.dead = 0.0;
             p.swing = 0.0;
             p.cast = 0.0;
+            p.reload_end = 0.0;
             p.seen = 0.0;
             p.flags = 0;
             p.pitch = 0.0;
@@ -1071,6 +1105,76 @@ mod progression_tests {
         assert_eq!(p.ammo, [0, 3, 67, 1]);
         assert_eq!(p.fine, [1, 2, 3, 4]);
         assert_eq!(next.players[1].gold, 12);
+    }
+
+    #[test]
+    fn openable_doors_default_open_and_magazine_reload_works() {
+        let mut game = Game::new(4);
+        // Every regular openable door (kind == "door") starts OPEN; puzzle/boss gates stay closed.
+        let openable: Vec<String> = game.lvl["uses"].as_array().unwrap().iter()
+            .filter(|u| u["kind"] == "door")
+            .filter_map(|u| u["id"].as_str().map(String::from))
+            .collect();
+        assert!(!openable.is_empty());
+        for id in &openable {
+            assert!(game.doors.contains(id), "openable door {id} should start open");
+        }
+        for locked in ["puzzle", "boss1", "boss2", "boss3"] {
+            assert!(!game.doors.contains(locked), "locked gate {locked} must start closed");
+        }
+        // Magazine & reload verification
+        let player = game.fresh(1, "n:mag", "Mag", "#ffffff");
+        let pid = player.pid;
+        game.players.push(player);
+        game.give(0, 'w', 0);
+        game.give(0, 'w', 1);
+        assert_eq!(game.players[0].mag[0], MAG_CAP[0]);
+        assert_eq!(game.players[0].mag[1], MAG_CAP[1]);
+        let rifle_res = game.players[0].ammo[1];
+        // Fire 12 pistol rounds -> empties mag, 13th shot blocked until reload finishes
+        for _ in 0..MAG_CAP[0] {
+            game.msg(1, &json!({"t":"fire","pid":pid,"w":0,"o":[0,0,0],"d":[0,0,1],"e":[],"h":[]}));
+        }
+        assert_eq!(game.players[0].mag[0], 0);
+        game.msg(1, &json!({"t":"reload","pid":pid,"w":0}));
+        assert!(game.players[0].reload_end > game.t);
+        game.t += RELOAD_SEC[0] + 0.05;
+        game.finish_reload(0);
+        assert_eq!(game.players[0].mag[0], MAG_CAP[0]);
+        // Fire 3 rifle rounds -> reload draws exactly 3 from reserve
+        for _ in 0..3 {
+            game.msg(1, &json!({"t":"fire","pid":pid,"w":1,"o":[0,0,0],"d":[0,0,1],"e":[],"h":[]}));
+        }
+        assert_eq!(game.players[0].mag[1], MAG_CAP[1] - 3);
+        game.msg(1, &json!({"t":"reload","pid":pid,"w":1}));
+        // Firing during active reload is rejected
+        game.msg(1, &json!({"t":"fire","pid":pid,"w":1,"o":[0,0,0],"d":[0,0,1],"e":[],"h":[]}));
+        assert_eq!(game.players[0].mag[1], MAG_CAP[1] - 3);
+        game.t += RELOAD_SEC[1] + 0.05;
+        game.finish_reload(0);
+        assert_eq!(game.players[0].mag[1], MAG_CAP[1]);
+        assert_eq!(game.players[0].ammo[1], rifle_res - 3);
+    }
+
+    #[test]
+    fn procedural_vertical_connectors_generate_stairs_ramps_and_ladders() {
+        let lvl = Gen::build(4);
+        let stairs = lvl["rooms"].as_array().unwrap().iter().filter(|r| r["th"] == "stair").count();
+        let climbs = lvl["climb"].as_array().unwrap().len();
+        let ramps = lvl["mass"].as_array().unwrap().iter().filter(|m| m["k"] == 5).count();
+        assert!(stairs > 0 && climbs > 0 && ramps > 0, "seed 4 expected procedural stair towers, ladders & ramps (stairs={stairs}, climbs={climbs}, ramps={ramps})");
+    }
+
+    #[test]
+    #[ignore = "full 6-seed 3D voxel flood-fill walkability check; run with --release -- --ignored"]
+    fn procedural_vertical_connectors_walkable_across_ci_seeds() {
+        for seed in [2u64, 3, 4, 5, 7, 11] {
+            let lvl = Gen::build(seed);
+            let stairs = lvl["rooms"].as_array().unwrap().iter().filter(|r| r["th"] == "stair").count();
+            let climbs = lvl["climb"].as_array().unwrap().len();
+            assert!(stairs > 0 && climbs > 0, "seed {seed} expected stair connectors & ladders (stairs={stairs}, climbs={climbs})");
+            assert!(Grid::new(lvl).walkable(), "seed {seed} must remain walkable");
+        }
     }
 
     #[test]

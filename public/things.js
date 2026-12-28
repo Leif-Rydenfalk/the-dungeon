@@ -28,8 +28,8 @@ export function casing(o, lightAt) { const G = [], W = o.u[1]-o.u[0], H = o.y[1]
   const band = (inn, out, from, to, bev, look) => { const s = new T.Shape(), w = W/2+out, i = W/2+inn; s.moveTo(w, -.02); line(out, .02)(s); s.lineTo(-i, -.02); const q = new T.Shape(); q.moveTo(i, -.02); line(inn, .02)(q); const back = q.getPoints(14).reverse(); for (const v of back) s.lineTo(v.x, v.y); s.closePath(); const g = new T.ExtrudeGeometry(s, { depth: to-from-bev*2, bevelEnabled: bev > 0, bevelSize: bev, bevelThickness: bev, bevelOffset: -bev, bevelSegments: 2, curveSegments: 14 }); g.translate(0, 0, from+bev); G.push([paint(g, ...look), from, to]); };
   const box = (w, h, d, x, y, z, look) => { const g = new T.BoxGeometry(w, h, d); g.translate(x, y, z); G.push([paint(g, ...look), z-d/2, z+d/2]); };
   const look = CASE[o.m] || ['#454d4f', 61], thin = W < 1.9 ? .15 : .21, step = ['#7f8688', -1], base = look[1] === 62 ? ['#2f2118', 62] : ['#3b4143', 61];
-  for (const [t, s] of o.ends) { const a = t-s*.40, b = t+s*.075; band(-.045, thin, Math.min(a, b), Math.max(a, b), .018, look); band(thin-.055, thin+.02, Math.min(t, t+s*.105), Math.max(t, t+s*.105), .012, look); for (const q of [-1, 1]) box(thin+.09, .24, .11, q*(W/2+thin/2-.005), .12, t+s*.06, base); box(W+.02, .03, .52, 0, .003, t-s*.16, step); for (const k of [-.16, -.05, .06, .17]) box(W-.16, .008, .035, 0, .021, t-s*.16+k, ['#4c5254', -1]); }
-  if (o.door !== undefined) { band(-.10, .06, o.door-.24, o.door-.15, .014, base); band(-.10, .06, o.door+.15, o.door+.24, .014, base); box(W, .035, .52, 0, .004, o.door, step); }
+  for (const [t, s] of o.ends) { const a = t-s*.40, b = t+s*.075; band(-.045, thin, Math.min(a, b), Math.max(a, b), .018, look); band(thin-.055, thin+.02, Math.min(t, t+s*.105), Math.max(t, t+s*.105), .012, look); for (const q of [-1, 1]) { box(thin+.09, .24, .11, q*(W/2+thin/2-.005), .12, t+s*.06, base); if (o.rt <= .02) box(thin+.07, .14, .12, q*(W/2+thin/2-.01), H+.05, t+s*.065, base); } if (o.rt <= .02) box(W+thin*2+.12, .11, .14, 0, H+thin+.02, t+s*.07, look); box(W+.02, .03, .52, 0, .003, t-s*.16, step); for (const k of [-.16, -.05, .06, .17]) box(W-.16, .008, .035, 0, .021, t-s*.16+k, ['#4c5254', -1]); }
+  if (o.door !== undefined) { band(-.10, .06, o.door-.24, o.door-.15, .014, base); band(-.10, .06, o.door+.15, o.door+.24, .014, base); for (const q of [-1, 1]) { box(.05, H-.08, .28, q*(W/2-.02), H/2, o.door, ['#2a2f32', -1]); for (let hy = .45; hy < H-.35; hy += Math.max(.75, (H-.8)/3)) box(.065, .14, .07, q*(W/2-.035), hy, o.door+.16, ['#8d9496', -1]); } box(W+.14, .16, .48, 0, H+.06, o.door, base); box(W, .035, .52, 0, .004, o.door, step); }
   // one piece, turned and put in its place, each end in the light that falls on it
   let n = 0; const parts = G.map(([g, a, b]) => { const q = g.index ? g.toNonIndexed() : g; n += q.attributes.position.count; return [q, (a+b)/2]; }), P = new Float32Array(n*3), R = new Float32Array(n*3), C = new Float32Array(n*3), L = new Float32Array(n*3), E = new Float32Array(n), l = []; let k = 0;
   for (const [g, t] of parts) { const A = g.attributes, far = o.ends.reduce((v, e) => Math.abs(e[0]-t) < .6 ? e : v, null); lightAt(...o.p(c, o.y[0]+1.4, far ? far[0]+far[1]*.7 : t+.8), l); for (let i = 0; i < A.position.count; i++, k++) { const u = A.position.getX(i)+c, y = A.position.getY(i)+o.y[0], z = A.position.getZ(i), nu = A.normal.getX(i), nz = A.normal.getZ(i); P.set(o.p(u, y, z), k*3); R.set(o.th === 0 ? [nz, A.normal.getY(i), nu] : [nu, A.normal.getY(i), nz], k*3); C.set([A.color.getX(i), A.color.getY(i), A.color.getZ(i)], k*3); L.set([l[0]+.003, l[1]+.003, l[2]+.004], k*3); E[k] = A.aE.getX(i); } }
@@ -41,25 +41,72 @@ let caseM = null;
 const doorGeo = {}; export function doorMesh(d) { const s = [d.x[1]-d.x[0], d.y[1]-d.y[0], d.z[1]-d.z[0]], th = s[0] < s[2] ? 0 : 2, wide = 2-th, W = s[wide], H = s[1], k = (d.k || 0)%4, tone = Math.abs(Math.round(d.x[0]*7+d.z[0]*13+d.y[0]*3))%3, key = s.map(v => v.toFixed(2))+k+th+tone;
   const make = () => { const P = [], T0 = s[th], G = 60, PAINT = 61, WOOD = 62, RUB = 63, ICE = 64, GLASS = 36, B = -1, b = (u, y, t, w, h, tt, c, e = 0, lean = 0) => P.push(['b', wide ? [t, y, u] : [u, y, t], wide ? [tt, h, w] : [w, h, tt], c, e, lean ? wide ? [lean, 0, 0] : [0, 0, lean] : undefined].slice(0, lean ? 6 : 5)), rod = (u, y, t, r, l, ax, c, e) => P.push(['y', wide ? [t, y, u] : [u, y, t], [r, l, r], c, e, ax === 'u' ? wide ? [Math.PI/2,0,0] : [0,0,Math.PI/2] : ax === 't' ? wide ? [0,0,Math.PI/2] : [Math.PI/2,0,0] : [0,0,0]]), ball = (u, y, t, r, c, e) => P.push(['s', wide ? [t, y, u] : [u, y, t], [r, r, r], c, e]);
     const lo = -H/2, hi = H/2, hand = lo+1.05, two = f => [-1,1].forEach(f), S = '#8f9699';
-    // a bar to lift by: it stands off the door on two feet
+    // a bar to lift by: it stands off the door on two feet with brushed rosettes
     const pull = (f, t, l, c, e) => { rod(0, hand, f*(t+.085), .045, l, 'u', c, e); two(q => { rod(q*l*.40, hand, f*(t+.04), .035, .09, 't', c, e); rod(q*l*.40, hand, f*(t+.008), .10, .018, 't', c, e); }); };
-    if (k === 1) { const c = ['#7f8a8b','#6d7f86','#8a8674'][tone], p = .115, n = Math.floor((H-.34)/p); b(0, 0, 0, W-.05, H-.1, T0*.22, '#2c3133', PAINT); for (let i = 0; i < n; i++) { const y = lo+.30+p*(i+.5); b(0, y, 0, W-.03, p*.80, T0*.56, c, PAINT); b(0, y-p*.42, 0, W-.03, p*.20, T0*.38, c, PAINT); } b(0, lo+.17, 0, W-.02, .25, T0*.72, S, B); b(0, lo+.025, 0, W-.02, .05, T0*.60, '#111', RUB); b(0, hi-.03, 0, W-.02, .06, T0*.7, c, PAINT);
-      two(f => { pull(f, T0*.36, Math.min(.9, W*.42), '#22262a', B); b(0, lo+.62, f*T0*.31, .20, .26, .035, S, B); rod(0, lo+.62, f*(T0*.31+.02), .05, .03, 't', '#1c1f21', B); two(q => b(q*(W/2-.05), 0, f*T0*.24, .07, H-.02, T0*.24, '#4a5154', PAINT)); }); }
-    else if (k === 3) { const fr = '#a9b1b3', st = .095, m = W > 1.9 ? 2 : 1, w = (W-st*(m+1))/m, mid = lo+1.18, rails = [[lo+.16, .32], [mid, .12], [hi-.07, .14]]; for (let i = 0; i <= m; i++) b(-W/2+st/2+i*(w+st), 0, 0, st, H-.01, T0*.50, fr, B); for (const [y, h] of rails) b(0, y, 0, W-.01, h, T0*.46, fr, B);
-      for (let i = 0; i < m; i++) { const u = -W/2+st+w/2+i*(w+st); for (const [y0, y1] of [[lo+.32, mid-.06], [mid+.06, hi-.14]]) { b(u, (y0+y1)/2, 0, w+.02, y1-y0+.02, T0*.12, '#b9d3d3', ICE); two(f => { two(q => { b(u+q*(w/2-.012), (y0+y1)/2, f*T0*.13, .024, y1-y0, T0*.16, '#17191a', RUB); b(u, q > 0 ? y1-.012 : y0+.012, f*T0*.13, w, .024, T0*.16, '#17191a', RUB); }); }); } }
-      two(f => { b(0, lo+.17, f*T0*.24, W-.12, .24, .012, '#c6cccc', B); pull(f, T0*.23, W*.72, '#c6cccc', B); b(0, mid+.40, f*T0*.085, .001, .001, .001, fr, B); }); }
-    else if (k === 2 && H < 5) { const c = ['#6b4327','#57351f','#7a5232'][tone], n = Math.max(4, Math.round(W/.27)), w = W/n, iron = '#3a3c40'; for (let i = 0; i < n; i++) { const j = (i*37+tone*11)%5; b(-W/2+w*(i+.5), (j-2)*.004, (j%3-1)*.006, w-.010, H-.02, T0*.50, c, WOOD); }
-      for (const y of [lo+.38, lo+H*.5+.12, hi-.36]) two(f => { b(0, y, f*T0*.28, W-.02, .125, .035, iron, 61); for (let i = 0; i < n; i++) ball(-W/2+w*(i+.5), y, f*(T0*.28+.018), .058, iron, B); });
-      two(f => { two(q => b(q*(W/2-.035), 0, f*T0*.27, .07, H-.01, .04, iron, 61)); b(0, lo+.06, f*T0*.27, W, .12, .04, iron, 61); b(0, hand+.02, f*T0*.27, .22, .34, .03, iron, 61); P.push(['t', (t => wide ? [t, hand-.10, 0] : [0, hand-.10, t])(f*(T0*.27+.05)), [.30,.30,.22], iron, B, wide ? [0, Math.PI/2, 0] : [0,0,0]]); ball(0, hand+.05, f*(T0*.27+.03), .085, iron, B); }); }
-    else if (k === 2) { const n = Math.max(3, Math.round(H/1.9)), m = Math.max(2, Math.round(W/1.7)), g = '#c99a45'; b(0, 0, 0, W-.02, H-.02, T0*.52, '#2a0f45', 23); two(f => { for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const u = -W/2+W*(j+.5)/m, y = lo+H*(i+.5)/n, w = W/m, h = H/n; b(u, y, f*T0*.30, w-.42, h-.42, T0*.12, '#2a0f45', 23); b(u, y, f*T0*.36, w-.86, h-.86, T0*.12, '#2a0f45', 25); two(q => { b(u+q*(w/2-.20), y, f*T0*.30, .045, h-.36, T0*.16, g, G); b(u, y+q*(h/2-.20), f*T0*.30, w-.36, .045, T0*.16, g, G); }); } two(q => { b(q*(W/2-.07), 0, f*T0*.31, .14, H-.01, T0*.22, g, G); b(0, q*(H/2-.07), f*T0*.31, W-.01, .14, T0*.22, g, G); }); pull(f, T0*.40, Math.min(1.6, W*.4), g, G); }); }
+    // Architectural side guide-shoes / hinge knuckles & mortise latch hardware common to upgraded doors
+    const hinges = (t, c, e) => { for (const f of [-1, 1]) for (const y of [lo+.36, lo+H*.5, hi-.36]) two(q => { rod(q*(W/2-.045), y, f*t, .042, .16, 'y', c, e); b(q*(W/2-.08), y, f*(t-.01), .08, .12, .024, c, e); }); };
+    const latch = (f, t, c, e) => { const ux = W/2-.22; b(ux, hand, f*t, .11, .28, .032, c, e); rod(ux-.08, hand+.02, f*(t+.042), .028, .16, 'u', c, e); rod(ux, hand+.02, f*(t+.02), .034, .045, 't', c, e); rod(ux, hand-.07, f*(t+.018), .042, .024, 't', '#202427', B); };
+    if (k === 1) { const c = ['#7f8a8b','#6d7f86','#8a8674'][tone], p = .115, n = Math.floor((H-.34)/p); b(0, 0, 0, W-.05, H-.1, T0*.22, '#2c3133', PAINT); for (let i = 0; i < n; i++) { const y = lo+.30+p*(i+.5); b(0, y, 0, W-.03, p*.80, T0*.56, c, PAINT); b(0, y-p*.42, 0, W-.03, p*.20, T0*.38, c, PAINT); } b(0, lo+.17, 0, W-.02, .25, T0*.72, S, B); b(0, lo+.025, 0, W-.02, .05, T0*.60, '#111', RUB); b(0, hi-.04, 0, W-.02, .08, T0*.76, '#434a4d', PAINT);
+      two(f => { pull(f, T0*.36, Math.min(.9, W*.42), '#22262a', B); b(0, lo+.62, f*T0*.31, .20, .26, .035, S, B); rod(0, lo+.62, f*(T0*.31+.02), .05, .03, 't', '#1c1f21', B); latch(f, T0*.33, '#b8964c', G); two(q => b(q*(W/2-.05), 0, f*T0*.24, .07, H-.02, T0*.24, '#4a5154', PAINT)); }); hinges(T0*.34, S, B); }
+    else if (k === 3) { const fr = '#a9b1b3', st = .095, m = W > 1.9 ? 2 : 1, w = (W-st*(m+1))/m, mid = lo+1.18, rails = [[lo+.16, .32], [mid, .14], [hi-.08, .16]]; for (let i = 0; i <= m; i++) b(-W/2+st/2+i*(w+st), 0, 0, st, H-.01, T0*.54, fr, B); for (const [y, h] of rails) b(0, y, 0, W-.01, h, T0*.50, fr, B);
+      for (let i = 0; i < m; i++) { const u = -W/2+st+w/2+i*(w+st); for (const [y0, y1] of [[lo+.32, mid-.07], [mid+.07, hi-.16]]) { b(u, (y0+y1)/2, 0, w+.02, y1-y0+.02, T0*.12, '#b9d3d3', ICE); two(f => { two(q => { b(u+q*(w/2-.014), (y0+y1)/2, f*T0*.14, .028, y1-y0, T0*.18, '#17191a', RUB); b(u, q > 0 ? y1-.014 : y0+.014, f*T0*.14, w, .028, T0*.18, '#17191a', RUB); }); }); } }
+      two(f => { b(0, lo+.17, f*T0*.26, W-.12, .26, .016, '#c6cccc', B); pull(f, T0*.25, W*.72, '#d1d8da', B); latch(f, T0*.26, '#c8d0d2', B); }); hinges(T0*.26, '#c8d0d2', B); }
+    else if (k === 2 && H < 5) { const c = ['#6b4327','#57351f','#7a5232'][tone], trim = '#452916', n = Math.max(4, Math.round(W/.27)), w = W/n, iron = '#3a3c40', br = '#b88e42'; for (let i = 0; i < n; i++) { const j = (i*37+tone*11)%5; b(-W/2+w*(i+.5), (j-2)*.004, (j%3-1)*.006, w-.012, H-.02, T0*.46, c, WOOD); }
+      // Molded outer stiles, header rail and recessed beveled timber coffer frames
+      two(f => { two(q => b(q*(W/2-.065), 0, f*T0*.24, .13, H-.01, T0*.16, trim, WOOD)); b(0, hi-.09, f*T0*.25, W-.01, .18, T0*.18, trim, WOOD); b(0, lo+.14, f*T0*.25, W-.01, .28, T0*.18, trim, WOOD); b(0, hand+.02, f*T0*.24, W-.18, .12, T0*.14, trim, WOOD); });
+      for (const y of [lo+.38, lo+H*.5+.12, hi-.36]) two(f => { b(0, y, f*T0*.31, W-.04, .115, .032, iron, 61); for (let i = 0; i < n; i++) ball(-W/2+w*(i+.5), y, f*(T0*.31+.018), .052, iron, B); });
+      two(f => { two(q => b(q*(W/2-.035), 0, f*T0*.30, .07, H-.01, .04, iron, 61)); b(0, lo+.06, f*T0*.30, W, .12, .04, iron, 61); b(0, hand+.02, f*T0*.30, .22, .36, .032, iron, 61); P.push(['t', (t => wide ? [t, hand-.10, 0] : [0, hand-.10, t])(f*(T0*.30+.05)), [.30,.30,.22], br, G, wide ? [0, Math.PI/2, 0] : [0,0,0]]); ball(0, hand+.05, f*(T0*.30+.03), .085, br, G); latch(f, T0*.31, br, G); }); hinges(T0*.32, iron, B); }
+    else if (k === 2) { const n = Math.max(3, Math.round(H/1.9)), m = Math.max(2, Math.round(W/1.7)), g = '#c99a45'; b(0, 0, 0, W-.02, H-.02, T0*.52, '#2a0f45', 23); two(f => { for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const u = -W/2+W*(j+.5)/m, y = lo+H*(i+.5)/n, w = W/m, h = H/n; b(u, y, f*T0*.30, w-.42, h-.42, T0*.12, '#2a0f45', 23); b(u, y, f*T0*.36, w-.86, h-.86, T0*.12, '#2a0f45', 25); two(q => { b(u+q*(w/2-.20), y, f*T0*.30, .045, h-.36, T0*.16, g, G); b(u, y+q*(h/2-.20), f*T0*.30, w-.36, .045, T0*.16, g, G); }); } two(q => { b(q*(W/2-.07), 0, f*T0*.31, .14, H-.01, T0*.22, g, G); b(0, q*(H/2-.07), f*T0*.31, W-.01, .14, T0*.22, g, G); }); pull(f, T0*.40, Math.min(1.6, W*.4), g, G); }); hinges(T0*.38, g, G); }
     else { const c = ['#66787a','#8b7a4e','#6c4a41'][tone], dk = '#33393b', eye = Math.min(lo+1.62, hi-.4), slit = Math.min(.95, W*.44); b(0, 0, 0, W-.02, H-.02, T0*.44, c, PAINT);
       two(f => { const t = f*T0*.30; two(q => b(q*(W/2-.08), 0, t, .16, H-.01, T0*.26, c, PAINT)); b(0, hi-.08, t, W-.01, .16, T0*.26, c, PAINT); b(0, lo+.20, t, W-.01, .40, T0*.26, c, PAINT);
         const y0 = lo+.40, y1 = hi-.16, wi = W-.32, low = eye-.24, m = Math.max(1, Math.round(wi/1.15)); for (let j = 0; j < m; j++) { const u = -wi/2+wi*(j+.5)/m; b(u, (y0+low)/2, f*T0*.24, wi/m-.10, low-y0-.10, T0*.14, c, PAINT); b(u, (y0+low)/2, f*T0*.29, wi/m-.26, low-y0-.26, T0*.10, c, PAINT); if (y1-eye > .9) { b(u, (eye+.24+y1)/2, f*T0*.24, wi/m-.10, y1-eye-.34, T0*.14, c, PAINT); b(u, (eye+.24+y1)/2, f*T0*.29, wi/m-.26, y1-eye-.50, T0*.10, c, PAINT); } }
         b(0, eye, f*T0*.27, slit+.18, .34, T0*.16, dk, PAINT); b(0, eye, f*T0*.345, slit, .17, T0*.03, '#0d1416', GLASS); two(q => { b(0, eye+q*.10, f*T0*.37, slit+.06, .03, T0*.07, S, B); b(q*(slit/2+.015), eye, f*T0*.37, .03, .23, T0*.07, S, B); for (const e of [-.5, 0, .5]) rod(e*slit, eye+q*.145, f*T0*.36, .03, .02, 't', S, B); });
         b(0, lo+.20, f*T0*.44, W-.40, .28, .014, S, B); for (let i = 0; i < Math.round(W/.32); i++) rod(-W/2+.08+(W-.16)*i/(Math.round(W/.32)-1), hi-.08, f*T0*.44, .036, .02, 't', S, B); for (let i = 1; i < Math.round(H/.34); i++) two(q => rod(q*(W/2-.08), lo+.08+(H-.16)*i/Math.round(H/.34), f*T0*.44, .036, .02, 't', S, B));
-        pull(f, T0*.40, Math.min(.8, W*.36), '#c9b03a', PAINT); b(W/2-.30, hand+.02, f*T0*.40, .12, .20, .05, dk, PAINT); ball(W/2-.30, hand+.06, f*(T0*.40+.028), .035, '#ff9c2a', 1.1); }); b(0, lo+.02, 0, W-.03, .045, T0*.62, '#111', RUB); }
+        pull(f, T0*.40, Math.min(.8, W*.36), '#c9b03a', G); b(W/2-.30, hand+.02, f*T0*.40, .12, .22, .05, dk, PAINT); ball(W/2-.30, hand+.06, f*(T0*.40+.028), .035, '#ff9c2a', 1.1); }); b(0, lo+.02, 0, W-.03, .045, T0*.62, '#111', RUB); hinges(T0*.38, S, B); }
     return model(P); };
   return new T.Mesh(doorGeo[key] ||= make(), stuffMat()); }
+// Climbable architectural ladder: twin steel side rails, knurled brass-collared rungs, wall standoff brackets, and top handhold loops
+const ladderGeo = {}; export function ladderMesh(c) {
+  const [x0, x1, y0, y1, z0, z1, ax, dir] = c, H = Math.max(.6, y1 - y0), cx = (x0+x1)/2, cz = (z0+z1)/2;
+  const W = Math.max(.46, Math.min(.72, (ax === 0 ? z1-z0 : x1-x0) - .10)), alongX = ax === 0;
+  const key = `${H.toFixed(2)}_${W.toFixed(2)}_${alongX ? 1 : 0}_${dir > 0 ? 1 : -1}`;
+  const make = () => {
+    const P = [], rail = '#7d868a', br = '#b88d42', dk = '#262a2d', B = -1, G = 60, RUB = 63;
+    const d = dir >= 0 ? 1 : -1, t0 = d * .08;
+    const pt = (u, y, t) => alongX ? [t, y, u] : [u, y, t];
+    const rod = (u, y, t, r, l, mode, col, e) => P.push(['y', pt(u, y, t), [r, l, r], col, e,
+      mode === 'u' ? (alongX ? [Math.PI/2, 0, 0] : [0, 0, Math.PI/2]) :
+      mode === 't' ? (alongX ? [0, 0, Math.PI/2] : [Math.PI/2, 0, 0]) : [0, 0, 0]]);
+    const topExt = .36, railH = H + topExt;
+    for (const s of [-1, 1]) {
+      const u = s * W * .5;
+      rod(u, railH * .5, t0, .034, railH, 'y', rail, B);
+      // Curved top grab-loop cap & rubber base shoe
+      rod(u, railH, t0 + d * .08, .032, .18, 't', rail, B);
+      P.push(['s', pt(u, railH, t0), [.038, .038, .038], br, G]);
+      P.push(['b', pt(u, .025, t0), [.06, .05, .06], '#141618', RUB]);
+    }
+    const nRungs = Math.max(2, Math.floor((H - .18) / .30));
+    for (let i = 0; i < nRungs; i++) {
+      const ry = .24 + i * ((H - .36) / Math.max(1, nRungs - 1));
+      rod(0, ry, t0, .022, W, 'u', rail, B);
+      rod(0, ry, t0, .026, W * .46, 'u', br, G);
+    }
+    const nBr = Math.max(2, Math.ceil(H / 1.4));
+    for (let i = 0; i <= nBr; i++) {
+      const by = Math.min(H - .18, .28 + i * ((H - .46) / nBr));
+      for (const s of [-1, 1]) {
+        const u = s * W * .5;
+        rod(u, by, t0 + d * .10, .020, .20, 't', dk, 61);
+        P.push(['b', pt(u, by, t0 + d * .19), alongX ? [.025, .10, .08] : [.08, .10, .025], dk, 61]);
+      }
+    }
+    return model(P);
+  };
+  const m = new T.Mesh(ladderGeo[key] ||= make(), stuffMat());
+  m.position.set(cx, y0, cz);
+  return m;
+}
 // a machine's own switch: black housing with a cream face, screws, hazard stripes, an orange grip and one amber lamp. The big one is the one you should not have pulled
 export function leverRig(big) { const K = '#17181b', C = '#d9d2c0', O = '#ff5a1f', S = '#9aa2a6', stripes = (y, h) => [0,1,2,3,4,5].map(i => ['b',[-.125+i*.05,y,.071],[.024,h,.012],i%2 ? K : '#e2a512',0,[0,0,-.55]]);
   return rig({ base: [big ? 'lvB' : 'lvb',[0,0,0], () => [['b',[0,0,0],[.36,.54,.12],K],['b',[0,0,.03],[.33,.51,.08],C],['b',[0,.02,.066],[.09,.34,.02],'#08090a'],...[-1,1].map(e => ['b',[e*.058,.02,.074],[.018,.36,.03],S,-1]),...[-1,1].flatMap(x => [-1,1].map(y => ['s',[x*.142,y*.232,.072],[.026,.026,.014],S,-1])),...stripes(-.225,.042),...(big ? stripes(.225,.042) : []),['s',[.115,.13,.075],[.045,.045,.03],'#ffae3b',.9],['b',[.115,.13,.068],[.062,.062,.014],K],...[0,1,2,3].map(i => ['b',[-.115,.10-i*.05,.071],[.05-.012*(i%2),.008,.004],K]),['y',[0,-.36,-.02],[.05,.20,.05],S,-1],['y',[.07,-.36,-.02],[.03,.20,.03],K]]],

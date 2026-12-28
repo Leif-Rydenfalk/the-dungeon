@@ -235,3 +235,31 @@ Nobody tidies this file up. New words go at the end.
 **2026-12-26 12:35**
 
 > do the split screen and shared native rust client and optimize it and prepare for it. how diffcicutl is it to mod the switch? no i want to also have it in the eshop but i will release so many different games...
+
+**2026-12-28 21:52–23:15**
+
+> alright ship everything and fix all of it its s ostupid that it dodnt work. spawn agy neon --dangerously-skip-permission agnets or subagents to fix all of this and eploy the latest versions of the game. fix it all. yes create the clean wave branch then merge into main and merge everything into main. and add much better sound effects and work on the sound effects too in parlalel using agy --dangerously-skip-permissions using the music.ce-net.com stuff in the game not copied but as a dependency real dependency not copy the code and create diverging versions. get all ofthe latest vritruvian genration stuff also into it which we have been working on. all of it deploy it live
+
+> play.ce-net,.com is good but we should use existing. and the sound effects still soudn shit in 0.2.0 we need sound effects to be soooo polished and good!
+
+> and it needs to run on any potato device like ipads from 2019 and stuff and any phone
+> update hte 3d ui to use the latest and best 3d ui with pbr and use 3d ui components for all ofthe ui elemnts and find ways to optimize it use it as a dependency dont just copy and paste its code or something stupid loike that
+
+> the breathing sounds liek shit and the pause and focus is so wierd without a proper pause menu which is needde for when you go out and esc to go back in and enter focus so that you dont have to fire you rweapn to get back focus. waepons should be very very loud. we need very liud andd realsitic and close soudns with reverbs and ambiences like real life in this chamber like place wiht echoes
+
+> and ventilation and all kinds of realistic sounds. 1:1 wiht reality i will tell you if its not realistic enouhg
+
+> physically based raytraced reverb and sounds based on pbr wall materials.
+> Staircases all look too similar and high and not detailed enough and falldamange is soo annoying
+
+> I want pbr rendering in hte game also. pbr textrues and materials
+> And proper color correction and very optimized
+> and swimming and water soudn effects and bereathing all needs a rewamp and climbing latters and opening doors and the doors all needs upgrades
+> All doors are open as default i dont like closed doors as default
+> if we can ope nit it should be open when its that kind of gate
+> the gun has infinate bullets and no reload or anything...
+> version should be written in the bottom right no the middle it looks too domnant
+
+> monsters shoudl sound absoutely horrifying. but no monsters now turn them off or allow nightmare mode to be off by default but yo ucan turn it on if you dare in the start menu when hosting hte game. becasue i will play this with my little borotehr and dont want to horrify him.
+
+> we can do infinate vartiaions of staircases and the levels using vitrivian i hate that we have distrinct levles everything should blend together proeprly. nothing sohuld be hardcoded everytihng evne the levles should be procedrual with the ability for simple ramps adn ladders and corridors and multiple levels and smaller ranges to be in betwwenm eachotehr amd merge with corridors nadn features....

@@ -13,6 +13,7 @@ impl Well { fn side(&self, k: i32) -> usize { (self.s0+self.h*k).rem_euclid(4) a
 /// along one wall of a room: u from the corner where a stair starts, v inwards
 fn wall(r: &Room, s: usize, h: i32) -> (Turn, f32) { let (x, z) = (r.x(), r.z()); let c = r.mid(); let (hx, hz) = ((x.1-x.0)*0.5, (z.1-z.0)*0.5); let o = RING[s]; let t = RING[(s as i32+h).rem_euclid(4) as usize]; let ht = if t.0 != 0 { hx } else { hz }; let ho = if o.0 != 0 { hx } else { hz }; (Turn { c: (c.0+o.0 as f32*ho-t.0 as f32*ht, c.1+o.1 as f32*ho-t.1 as f32*ht), d: (t.0 as f32, t.1 as f32), n: (-o.0 as f32, -o.1 as f32) }, ht*2.0) }
 fn hits(a: &[f32; 6], b: &[f32; 6]) -> bool { a[0] < b[1] && a[1] > b[0] && a[2] < b[3] && a[3] > b[2] && a[4] < b[5] && a[5] > b[4] }
+fn trim_m_at(bot: &[i32; 4], top: &[i32; 4]) -> i32 { if bot[2] == top[2] { bot[2] } else { STEEL } }
 
 impl Gen {
     pub(super) fn unput(&mut self, id: usize) { self.occ.retain(|_, v| *v != id); self.rooms.truncate(id); }
@@ -52,110 +53,232 @@ impl Gen {
                     // the door at the top stands by the corner where the stair arrives, the one at the bottom in the middle of a wall the stair has already left
                     let (lo, hi, sl, sh) = if way > 0 { (e, q, (di+2)%4, dj) } else { (q, e, dj, (di+2)%4) }; let h = if (sh as i32+1).rem_euclid(4) as usize != sl { 1 } else { -1 }; let id = self.put(l, lo, (1, 1), f+1, "stair", f as f32*S+7.0, false); self.towers.push(Tower { id, st: sh, h });
                     let t = RING[(sh as i32+h).rem_euclid(4) as usize]; let off = 4.0*(t.0+t.1) as f32; let (ob, oa) = if way > 0 { (off, 0.0) } else { (0.0, off) }; let _ = hi; self.open(a, id, c, d, oa); self.open(id, b, q, g, ob); return true } } } } } } } false }
-    /// Procedurally varied vertical transitions per floor around an open well:
-    /// perimeter spiral steps, continuous walkable ramps, alternating ramp-and-step
-    /// split ranges, cantilevered landings, and optional express climbable ladders.
+    /// Procedurally composed, continuously parameterized vertical connector blending adjacent room palettes,
+    /// low-riser stairs (0.25..0.33 m), gentle walkable ramps, intermediate half-levels, and climbable shortcut ladders.
     pub(super) fn tower(&mut self, t: &Tower) {
         let r = self.rooms[t.id].clone();
         let (x, z, y) = (r.x(), r.z(), r.y());
-        // Depth-blended material palette rather than a fixed 4-way constant.
-        let depth_m = (-y).max(0.0);
-        let m = if depth_m < 75.0 {
-            [WHITE, CONC, PLY, 47, STONE][self.r.n(5)]
-        } else if depth_m < 170.0 {
-            [CONC, STONE, PLY, DARK, WHITE, 45][self.r.n(6)]
-        } else {
-            [STONE, DARK, CONC, 45, STEEL, PLY][self.r.n(6)]
+        let total_h = ((r.nf - 1).max(1) as f32) * S;
+        let palette_of = |th: &str, yy: f32| -> [i32; 4] {
+            if super::programme::is(th) {
+                let s = super::programme::stuff(th);
+                return [s[0], s[1], s[2], if yy < -45.0 { GOLD } else { STEEL }];
+            }
+            match th {
+                "pool" => [WHITE, 47, GOLD, POOL],
+                "ice" => [ICE, WHITE, CHROME, STEEL],
+                "castle" => [STONE, STONE, GOLD, DARK],
+                "library" => [PLY, 48, GOLD, STONE],
+                "works" => [STEEL, CONC, DARK, GOLD],
+                "lava" => [ROCK, DARK, GOLD, STEEL],
+                "sky" => [WHITE, 48, GOLD, CHROME],
+                _ => [CONC, DARK, STEEL, GOLD],
+            }
         };
-        let trim = if m == PLY || m == 45 { GOLD } else if m == WHITE || m == 47 { STEEL } else { [STEEL, GOLD, DARK][self.r.n(3)] };
-        // Style: 0 spiral steps, 1 continuous walkable ramps, 2 alternating ramps & steps,
-        // 3 spiral steps + express climbable ladder, 4 continuous ramps + express ladder,
-        // 5 wide cantilevered steps with split-level landings.
-        let style = self.r.n(6);
-        let width = match style {
-            5 => 2.3,
-            1 | 4 => 2.1,
-            _ => 2.0,
-        };
-        let tint = if m == WHITE || m == 47 { 1 } else if m == PLY || m == 45 { 0 } else { [0, 1, 4][self.r.n(3)] };
-        self.o_rooms.push(json!({"b":[x.0,x.1,y,y+r.h,z.0,z.1],"rt":0.0,"m":[m,m,m],"l":r.l,"th":"stair"}));
+        // Inherit and blend materials continuously from the bottom & top connected chambers (no hard level snaps)
+        let mut bot_th = "pool";
+        let mut top_th = "dark";
+        let mut got_bot = false;
+        let mut got_top = false;
+        for &(nb, _) in &r.links {
+            let nr = &self.rooms[nb];
+            if nr.c.1 <= r.c.1 && !got_bot { bot_th = nr.th; got_bot = true; }
+            else if nr.c.1 >= r.c.1 + r.nf - 1 && !got_top { top_th = nr.th; got_top = true; }
+        }
+        if !got_top { top_th = bot_th; }
+        let bot_p = palette_of(bot_th, y);
+        let top_p = palette_of(top_th, y + total_h);
+        let mid_tread = [48, STONE, CONC, WHITE, PLY][self.r.n(5)];
+        let arch_rt = if self.r.p(0.55) { self.r.r(2.0, 4.4) } else { 0.0 };
+        self.o_rooms.push(json!({"b":[x.0,x.1,y,y+r.h,z.0,z.1],"rt":arch_rt,"m":[bot_p[0],bot_p[1],top_p[1]],"l":r.l,"th":"stair"}));
+
+        // Continuous architectural DNA: every connector composes independent geometry/structure/detail traits
+        let flight_w = self.r.r(1.90, 2.18);
+        let base_steps = 9 + self.r.n(4) as i32; // 9..=12 steps per 3 m flight -> 0.25..0.333 m riser!
+        let ramp_prob = if self.r.p(0.32) { self.r.r(0.45, 0.85) } else { self.r.r(0.0, 0.28) };
+        let support_kind = self.r.n(5); // 0: cantilever gallery, 1: corbelled stone, 2: open steel truss, 3: ribbed concrete, 4: framed pilaster arcade
+        let curb_h = self.r.r(0.10, 0.36);
+        let tread_lip = self.r.r(0.03, 0.07);
+        let has_pilasters = self.r.p(0.75);
+        let has_terrace = self.r.p(0.58);
+        let has_ladder = self.r.p(0.55);
+        let light_tint_bot = if matches!(bot_th, "pool" | "ice" | "sky") { 1 } else { 0 };
+        let light_tint_top = if matches!(top_th, "pool" | "ice" | "sky") { 1 } else { 0 };
+
+        // Architectural wall pilasters & horizontal datum bands blending bottom -> top materials
+        if has_pilasters {
+            for s in 0..4 {
+                let (w, len) = wall(&r, s, t.h);
+                for &u in &[1.9f32, len * 0.5, len - 1.9] {
+                    let (p, q) = w.bx((u - 0.14, u + 0.14), (0.0, 0.16));
+                    self.dx(p, (y + 3.2, y + r.h - 0.4), q, bot_p[2]);
+                }
+            }
+        }
+
+        let total_flights = ((r.nf - 1) * 4).max(1) as f32;
         for f in 0..r.nf - 1 {
             for j in 0..4 {
+                let idx = (f * 4 + j) as f32;
+                let blend = idx / total_flights;
                 let s = (t.st as i32 + t.h * (j + 1)).rem_euclid(4) as usize;
                 let (w, len) = wall(&r, s, t.h);
                 let y0 = y + f as f32 * S + j as f32 * 3.0;
-                let use_ramp = style == 1 || style == 4 || (style == 2 && j % 2 == 0);
+                // Smoothly transition floor, wall trim, and accent along vertical progress
+                let tread_m = if blend < 0.35 { bot_p[0] } else if blend < 0.68 { mid_tread } else { top_p[0] };
+                let trim_m = if blend < 0.50 { bot_p[2] } else { top_p[2] };
+                let accent_m = if blend < 0.50 { bot_p[3] } else { top_p[3] };
+                let head_floor = if f == 0 && j == 0 { y } else { y + 2.72 };
+
+                // Decide per-flight connector mode: smooth walkable ramp vs low-riser architectural stair
+                let use_ramp = self.r.p(ramp_prob);
                 if use_ramp {
-                    // Smooth walkable sloped ramp (`mass` kind 5) rising 3.0m over 6.0m run.
-                    let (p, q) = w.bx((2.0, 8.0), (0.0, width));
-                    let (ax, dir) = if w.d.0 != 0.0 { (0.0f32, w.d.0) } else { (2.0f32, w.d.1) };
-                    self.mass.push(json!({"k":5,"b":[p.0,p.1,y0,y0+3.0,q.0,q.1],"p":[ax,dir,0.0,0.0,0.0],"m":m}));
-                    // Solid slab support under the ramp foot so it reads as an architectural beam.
-                    if y0 > y {
-                        self.bx(p, ((y0 - 0.5).max(y), y0), q, m);
+                    let (rp, rq) = w.bx((2.0, 8.0), (0.0, flight_w));
+                    let ax = if w.d.0.abs() > 0.5 { 0.0 } else { 2.0 };
+                    let sgn = if ax == 0.0 { w.d.0 } else { w.d.1 };
+                    self.mass.push(json!({"k":5,"b":[rp.0,rp.1,y0,y0+3.0,rq.0,rq.1],"p":[ax,sgn],"m":tread_m}));
+                    // Solid entry apron and top transition lip meeting the landings cleanly
+                    let (ap, aq) = w.bx((1.95, 3.6), (0.0, flight_w));
+                    self.bx(ap, ((y0 - 0.52).max(head_floor), y0), aq, tread_m);
+                    let (lp, lq) = w.bx((7.5, 8.05), (0.0, flight_w));
+                    self.bx(lp, ((y0 + 2.42).max(head_floor), y0 + 3.0), lq, tread_m);
+                    // Tactile anti-slip transverse grip strips along the ramp
+                    for k in 1..10 {
+                        let u = 2.0 + 6.0 * (k as f32 / 10.0);
+                        let yy = y0 + 3.0 * (k as f32 / 10.0);
+                        let (ep, eq) = w.bx((u - 0.04, u + 0.04), (0.06, flight_w - 0.06));
+                        self.dx(ep, (yy - 0.02, yy + 0.015), eq, accent_m);
                     }
-                    // Curb rail along the open edge of the ramp.
-                    let (e, g) = w.bx((2.0, 8.0), (width, width + 0.12));
-                    self.dx(e, ((y0 - 0.35).max(y), y0 + 1.4), g, trim);
+                    // Sloped outer stringer edge curb
+                    for k in 0..6 {
+                        let u0 = 2.0 + k as f32;
+                        let yy = y0 + 0.5 * (k + 1) as f32;
+                        let (ep, eq) = w.bx((u0, u0 + 1.02), (flight_w, flight_w + 0.14));
+                        self.dx(ep, ((yy - 0.72).max(head_floor), yy + curb_h), eq, trim_m);
+                    }
                 } else {
-                    for i in 0..6 {
-                        let (p, q) = w.bx((2.0 + i as f32, 3.0 + i as f32), (0.0, width));
-                        let top = y0 + 0.5 * (i + 1) as f32;
-                        let thick = if style == 5 { 0.5 } else { 1.0 };
-                        self.bx(p, ((top - thick).max(y), top), q, m);
-                        // Nosing along each tread and a stringer along the open side.
-                        let (e, g) = w.bx((1.98 + i as f32, 2.10 + i as f32), (0.04, width - 0.04));
-                        self.dx(e, (top - 0.05, top + 0.012), g, trim);
-                        let (e, g) = w.bx((1.9 + i as f32, 3.1 + i as f32), (width, width + 0.12));
-                        self.dx(e, ((top - 1.25).max(y), top + 0.08), g, DARK);
+                    let n_steps = (base_steps + ((f + j) % 2) as i32).clamp(9, 12);
+                    let run = 6.0 / n_steps as f32;
+                    let rise = 3.0 / n_steps as f32;
+                    let slab_d = match support_kind { 0 => 0.54, 2 => 0.54, _ => 0.68 };
+                    for i in 0..n_steps {
+                        let u0 = 2.0 + i as f32 * run;
+                        let u1 = u0 + run + 0.01;
+                        let top = y0 + rise * (i + 1) as f32;
+                        let bot = (top - slab_d).max(head_floor);
+                        let (p, q) = w.bx((u0, u1), (0.0, flight_w));
+                        self.bx(p, (bot, top), q, tread_m);
+                        // Crisp nosing trim + subtle overhang lip on every step
+                        let (ep, eq) = w.bx((u0 - tread_lip, u0 + 0.09), (0.03, flight_w - 0.03));
+                        self.dx(ep, (top - 0.045, top + 0.012), eq, accent_m);
+                        // Outer architectural stringer / carriage expression
+                        match support_kind {
+                            0 => {
+                                // Cantilevered gallery: thin recessed wall reveal + sleek brass/steel edge fascia
+                                let (sp, sq) = w.bx((u0 - 0.02, u1 + 0.02), (flight_w, flight_w + 0.10));
+                                self.dx(sp, ((top - 0.24).max(head_floor), top + curb_h * 0.65), sq, trim_m);
+                            }
+                            1 => {
+                                // Stepped corbelled stone carriage with recessed riser cove
+                                let (sp, sq) = w.bx((u0, u1), (flight_w, flight_w + 0.16));
+                                self.dx(sp, ((top - 0.92).max(head_floor), top + curb_h), sq, trim_m);
+                            }
+                            2 => {
+                                // Open-truss steel service stair: twin stringer rails + vertical struts
+                                let (sp, sq) = w.bx((u0, u1 + 0.04), (flight_w, flight_w + 0.12));
+                                self.dx(sp, ((top - 0.26).max(head_floor), top + curb_h * 0.8), sq, STEEL);
+                                if i % 2 == 0 {
+                                    let (vp, vq) = w.bx((u0 + 0.15, u0 + 0.27), (flight_w + 0.01, flight_w + 0.11));
+                                    self.dx(vp, ((top - 1.15).max(head_floor), top - 0.22), vq, DARK);
+                                }
+                            }
+                            3 => {
+                                // Ribbed brutalist concrete soffit fins every second step
+                                let (sp, sq) = w.bx((u0, u1), (flight_w, flight_w + 0.14));
+                                self.dx(sp, ((top - 0.78).max(head_floor), top + curb_h), sq, trim_m);
+                                if i % 2 == 1 {
+                                    let (fp, fq) = w.bx((u0 + 0.08, u0 + 0.24), (0.12, flight_w - 0.08));
+                                    self.dx(fp, ((bot - 0.34).max(head_floor), bot), fq, trim_m);
+                                }
+                            }
+                            _ => {
+                                // Framed gallery stringer with low brass cap rail
+                                let (sp, sq) = w.bx((u0, u1), (flight_w, flight_w + 0.13));
+                                self.dx(sp, ((top - 0.62).max(head_floor), top + curb_h), sq, trim_m);
+                                let (cp, cq) = w.bx((u0, u1), (flight_w - 0.02, flight_w + 0.15));
+                                self.dx(cp, (top + curb_h, top + curb_h + 0.04), cq, GOLD);
+                            }
+                        }
                     }
                 }
-                // Corner landing with corbelled bracket underneath.
-                let (p, q) = w.bx((len - width, len), (0.0, width));
-                self.bx(p, (y0 + 2.0, y0 + 3.0), q, m);
+
+                // Quarter-turn intermediate landing / mezzanine (always flush at u = len-2.0..len, y0+3.0!)
+                let land_w = flight_w.max(2.0);
+                let (p, q) = w.bx((len - 2.0, len), (0.0, land_w));
+                self.bx(p, ((y0 + 2.25).max(head_floor), y0 + 3.0), q, tread_m);
+                // Inlaid landing edge border & underside stepped corbel brackets
+                let (bp, bq) = w.bx((len - 2.02, len), (land_w, land_w + 0.14));
+                self.dx(bp, ((y0 + 2.18).max(head_floor), y0 + 3.0 + curb_h * 0.7), bq, trim_m);
                 for k in 0..3 {
-                    let o = (width * 0.75) - 0.5 * k as f32;
-                    if o <= 0.2 { continue; }
-                    let (p, q) = w.bx((len - o, len), (0.0, o));
-                    let u = y0 + 2.0 - 0.5 * k as f32;
-                    if u - 0.5 > y + 2.4 {
-                        self.bx(p, (u - 0.5, u), q, m);
+                    let o = 1.5 - 0.45 * k as f32;
+                    let (cp, cq) = w.bx((len - o, len), (0.0, o));
+                    let u = y0 + 2.25 - 0.42 * k as f32;
+                    if u - 0.42 > head_floor {
+                        self.bx(cp, (u - 0.42, u), cq, trim_m);
                     }
                 }
-                let (e, g) = w.bx((len - width, len), (width, width + 0.12));
-                self.dx(e, (y0 + 1.9, y0 + 3.08), g, DARK);
+                // Intermediate half-level viewing balcony protruding gently into the central atrium
+                if has_terrace && j == 1 && !has_ladder {
+                    let (tp, tq) = w.bx((len - 2.0, len - 0.2), (land_w, land_w + 1.15));
+                    self.bx(tp, ((y0 + 2.45).max(head_floor), y0 + 3.0), tq, tread_m);
+                    let (rp, rq) = w.bx((len - 2.02, len - 0.18), (land_w + 1.10, land_w + 1.22));
+                    self.dx(rp, (y0 + 2.95, y0 + 3.16), rq, accent_m);
+                    if self.r.p(0.45) {
+                        let gp = w.at(len - 1.1, land_w + 0.6);
+                        let gn = 5 + self.r.n(6) as i64;
+                        self.gold(gp.0, y0 + 3.0, gp.1, gn, false);
+                    }
+                }
+                // Warm/cool blended sconce lighting every half-turn
                 if j % 2 == 1 {
-                    let q = w.at(len - width - 0.6, width + 0.6);
-                    self.points.push(json!([q.0, y0 + 5.0, q.1, 11.0, 1.3, tint]));
+                    let q = w.at(len - 2.5, land_w + 0.65);
+                    let tint = if blend < 0.5 { light_tint_bot } else { light_tint_top };
+                    self.points.push(json!([q.0, y0 + 5.1, q.1, 11.5, 1.35, tint]));
                 }
             }
         }
-        // Express climbable ladder column on styles 3 & 4, clear of every door and flight.
-        if (style == 3 || style == 4) && r.nf >= 2 {
-            let (cx, cz) = r.mid();
-            let y_top = y + (r.nf - 1) as f32 * S;
-            // Central steel spine + climbable ladder rungs facing +x.
-            self.dx((cx - 0.08, cx + 0.08), (y, y_top), (cz - 0.32, cz - 0.24), trim);
-            self.dx((cx - 0.08, cx + 0.08), (y, y_top), (cz + 0.24, cz + 0.32), trim);
-            let mut ry = y + 0.35;
-            while ry < y_top {
-                self.dx((cx - 0.06, cx + 0.06), (ry, ry + 0.05), (cz - 0.26, cz + 0.26), STEEL);
-                ry += 0.42;
+
+        // Optional central atrium architectural mast + real climbable express ladder between intermediate landings
+        let (cx, cz) = r.mid();
+        if has_ladder {
+            let top_y = y + total_h;
+            let s_lad = (t.st as i32 + t.h * 3).rem_euclid(4) as usize;
+            let (wl, len_l) = wall(&r, s_lad, t.h);
+            // Slim vertical service spine centered at the inner corner of the j=2 landing
+            let (pp, pq) = wl.bx((len_l - 2.55, len_l - 2.05), (2.25, 2.75));
+            self.bx(pp, (y, top_y + 1.2), pq, trim_m_at(&bot_p, &top_p));
+            // Climbable ladder mounted cleanly on the inner-facing side of the spine
+            let (lp, lq) = wl.bx((len_l - 2.60, len_l - 2.00), (2.75, 3.15));
+            let ax = if wl.n.0.abs() > 0.5 { 0 } else { 2 };
+            let dir = if ax == 0 { -wl.n.0.signum() as i32 } else { -wl.n.1.signum() as i32 };
+            self.climb.push(json!([lp.0, lp.1, y, top_y, lq.0, lq.1, ax, dir]));
+            // Short step-off mezzanine bridges at each 6 m half-level & top landing so players can dismount anywhere
+            let mut ly = y + 6.0;
+            while ly <= top_y + 0.05 {
+                let (bp, bq) = wl.bx((len_l - 2.65, len_l - 1.95), (2.0, 2.95));
+                self.bx(bp, (ly - 0.52, ly), bq, top_p[0]);
+                ly += 6.0;
             }
-            self.climb.push(json!([cx - 0.45, cx + 0.45, y, y_top, cz - 0.35, cz + 0.35, 0.0, 1.0]));
-            // Walkable tie-bridges at each floor landing from the perimeter into the ladder spine.
-            for f in 1..r.nf {
-                let ly = y + f as f32 * S;
-                let (w, len) = wall(&r, t.st, t.h);
-                let q = w.at(len - width * 0.5, width);
-                let bx0 = cx.min(q.0) - 0.45;
-                let bx1 = cx.max(q.0) + 0.45;
-                let bz0 = cz.min(q.1) - 0.45;
-                let bz1 = cz.max(q.1) + 0.45;
-                self.bx((bx0, bx1), (ly - 0.5, ly), (bz0, bz1), m);
+        } else if support_kind == 2 || support_kind == 0 {
+            // Sleek suspended pendant light spine hanging down the open atrium well
+            self.dx((cx - 0.05, cx + 0.05), (y + 3.2, y + r.h), (cz - 0.05, cz + 0.05), STEEL);
+            let mut py = y + 4.5;
+            while py < y + r.h - 2.0 {
+                self.dx((cx - 0.22, cx + 0.22), (py - 0.14, py + 0.14), (cz - 0.22, cz + 0.22), GOLD);
+                py += 6.0;
             }
         }
-        let (cx, cz) = r.mid();
+
         let n = 6 + self.r.n(10) as i64;
         self.gold(cx, y, cz, n, false);
     }

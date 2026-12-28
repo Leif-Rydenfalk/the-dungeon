@@ -65,7 +65,7 @@ function checkGarden(L, w, requested) {
 
   // Half-metre cells. Include the strip on the arena side of the northern entrance.
   const x0 = Math.min(...courts.map(r => r.b[0])) * 2;
-  const x1 = Math.max(...courts.map(r => r.b[1])) * 2 + 6;
+  const x1 = Math.max(...courts.map(r => r.b[1])) * 2 + 8;
   const z0 = Math.min(...courts.map(r => r.b[4])) * 2;
   const z1 = Math.max(...courts.map(r => r.b[5])) * 2;
   const y = courts[0].b[2] * 2, width = x1 - x0;

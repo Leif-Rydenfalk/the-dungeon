@@ -21,4 +21,25 @@ export const mirror = env => { for (const m of Object.values(kit.mats)) m.envMap
 export function arms(w, bare) { const o = new T.Group(), own = {}; o.userData.j = {}; for (const p of kit.geo[NAME[w]]) { if (bare && p.n === 'hand') continue; const m = new T.Mesh(p.g, bare ? own[p.m] ||= kit.mats[p.m].clone() : kit.mats[p.m]); m.frustumCulled = !!bare; if (p.n && p.n !== 'hand') o.userData.j[p.n] = m; o.add(m); }
   if (bare) { const v = new T.Vector3(.3, .3, .3), set = v.set.bind(v), copy = v.copy.bind(v), go = () => { const k = Math.max(.02, (v.x+v.y+v.z)/3*1.5); for (const m of Object.values(own)) m.envMapIntensity = k; }; v.set = (...a) => { set(...a); go(); return v; }; v.copy = q => { copy(q); go(); return v; }; o.userData.m = { uniforms: { uTint: { value: v } } }; } return o; }
 /** the light where you stand, on what you hold */
-export const lightArms = (sun, t, kick) => { const k = Math.max(t[0], t[1], t[2], .001), fk = Math.min(1, kick * 1.35); sun.color.setRGB(t[0]/k + (1.0 - t[0]/k)*fk, t[1]/k + (.78 - t[1]/k)*fk, t[2]/k + (.42 - t[2]/k)*fk); sun.intensity = Math.min(1.5, k*1.25)+kick*3.6; const e = Math.min(.55, k*.42)+kick*.48; for (const m of Object.values(kit.mats)) m.envMapIntensity = e; };
+export const lightArms = (sun, t, kick) => { const k = Math.max(t[0], t[1], t[2], .001), fk = Math.min(1, kick * 1.35); sun.color.setRGB(t[0]/k + (1.0 - t[0]/k)*fk, t[1]/k + (.78 - t[1]/k)*fk, t[2]/k + (.42 - t[2]/k)*fk); sun.intensity = Math.min(1.65, k*1.32)+kick*3.6; const e = Math.min(.72, k*.54)+kick*.48; for (const m of Object.values(kit.mats)) m.envMapIntensity = e; };
+/** Smooth 4-phase firearm reload animation: cant & drop -> mag seat impulse -> slide/bolt rack -> return to battery */
+export function animateReload(g, w, p) {
+  const t = Math.max(0, Math.min(1, p));
+  const ss = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+  const in_ = ss(0.0, 0.22, t);
+  const out = 1 - ss(0.80, 1.0, t);
+  const hold = in_ * out;
+  // Tactile magazine seat thump around t = 0.50..0.64
+  const seat = t > 0.48 && t < 0.66 ? Math.sin(((t - 0.48) / 0.18) * Math.PI) : 0;
+  // Crisp slide / bolt rack pullback around t = 0.66..0.86
+  const rack = t > 0.66 && t < 0.88 ? Math.sin(((t - 0.66) / 0.22) * Math.PI) : 0;
+  const rifle = w === 1;
+  g.position.x += hold * (rifle ? 0.032 : 0.022) - seat * 0.008;
+  g.position.y -= hold * (rifle ? 0.085 : 0.095) - seat * 0.026 + rack * 0.009;
+  g.position.z -= hold * (rifle ? 0.030 : 0.042) + rack * 0.016;
+  g.rotation.x += hold * (rifle ? -0.24 : -0.32) + seat * 0.095 - rack * 0.06;
+  g.rotation.y += hold * (rifle ? 0.26 : 0.30);
+  g.rotation.z += hold * (rifle ? 0.34 : 0.46) + rack * (rifle ? 0.14 : 0.08);
+  const sl = g.userData?.j?.slide;
+  if (sl) sl.position.z = -(rifle ? 0.086 : 0.040) * rack;
+}

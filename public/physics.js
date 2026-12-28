@@ -118,33 +118,101 @@ export function step(b, inp, dt, w) {
     b.grip = can & 2 ? 2.6 : .48;
     b.fuel = Math.min(2.4, (b.fuel ?? 2.4)+dt*1.6);
   }
-  b.fly = b.wall = b.kicked = false;
-  if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
-    b.v[1] = JUMP; b.ground = false; b.hop = true;
-  }
-  // A second jump takes priority over a kick. Push off a wall, or dash forward in open air.
-  if (!b.ground && !b.hop && inp.jump && !b.duck) {
-    if ((can & 1) && b.again > 0) {
-      b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true;
-    } else if (b.kicks > 0) {
-      const near = w.hit([b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32], .8);
-      const power = near ? -5.8 : 8.5;
-      b.v[0] = sn*power; b.v[2] = cs*power;
-      b.v[1] = Math.max(b.v[1], near ? JUMP : 1.5);
-      b.kicks--; b.hop = b.kicked = true;
+  b.fly = b.wall = b.kicked = b.swim = false;
+  let waterY = null;
+  for (const q of w.l.w?.water || []) {
+    if (q.k !== 0) continue;
+    if (b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3] && b.p[1] < q.y - .12 && b.p[1] > q.y - 5.0) {
+      if (waterY === null || q.y > waterY) waterY = q.y;
     }
   }
-  // Hold jump into a wall for a short scramble. A climbing pickup extends reach.
-  if (!b.duck && !b.kicked && inp.hold && inp.mz > .3 && b.grip > 0 &&
-      w.hit([b.p[0]+sn*.30, b.p[1]+.5, b.p[2]+cs*.30], .6) &&
-      !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) {
-    b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9);
+  const sub = waterY !== null ? waterY - b.p[1] : 0;
+  const swimming = sub > .55;
+  const headSub = waterY !== null && b.p[1] + b.h - .18 < waterY - .04;
+  if (b.wasHeadSub && !headSub) b.swimBreath = true;
+  b.wasHeadSub = headSub;
+  if (swimming) {
+    b.swim = true; b.ground = false;
+    // Buoyant water drag and comfortable treading/swimming control
+    const wSp = SPEED * (inp.run ? 1.18 : 0.82);
+    const wx = (sn * inp.mz - cs * inp.mx) * k * wSp, wz = (cs * inp.mz + sn * inp.mx) * k * wSp;
+    const wf = 1 - Math.exp(-5.2 * dt);
+    b.v[0] += (wx - b.v[0]) * wf; b.v[2] += (wz - b.v[2]) * wf;
+    if (inp.hold) {
+      b.v[1] = Math.min(3.1, b.v[1] + 10.5 * dt);
+      // Clean ledge hop when swimming up right at the edge of a pool
+      if (sub < 1.15 && inp.mz > .25 && w.hit([b.p[0]+sn*.34, b.p[1]+.2, b.p[2]+cs*.34], .9) && !w.hit([b.p[0]+sn*.34, waterY+.12, b.p[2]+cs*.34], TALL)) {
+        b.v[1] = Math.max(b.v[1], JUMP * .95); b.hop = true;
+      }
+    } else if (inp.duck) {
+      b.v[1] = Math.max(-2.1, b.v[1] - 6.5 * dt);
+    } else {
+      // Gentle buoyancy settles near chest/shoulder depth so the player floats naturally
+      const targetVy = Math.max(-1.6, Math.min(1.6, (sub - 1.12) * 2.4));
+      b.v[1] += (targetVy - b.v[1]) * (1 - Math.exp(-4.5 * dt));
+    }
+    const strokeEffort = l > .15 || inp.hold || inp.duck;
+    if (strokeEffort) {
+      b.swimT = (b.swimT || 0) + dt * (inp.run ? 1.55 : 1.05);
+      if (b.swimT >= .74) {
+        b.swimT -= .74;
+        b.swimStroke = true;
+        b.swimN = (b.swimN || 0) + 1;
+        if (!headSub && b.swimN % 4 === 0) b.swimBreath = true;
+      }
+    }
+  } else {
+    if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
+      b.v[1] = JUMP; b.ground = false; b.hop = true;
+    }
+    // A second jump takes priority over a kick. Push off a wall, or dash forward in open air.
+    if (!b.ground && !b.hop && inp.jump && !b.duck) {
+      if ((can & 1) && b.again > 0) {
+        b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true;
+      } else if (b.kicks > 0) {
+        const near = w.hit([b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32], .8);
+        const power = near ? -5.8 : 8.5;
+        b.v[0] = sn*power; b.v[2] = cs*power;
+        b.v[1] = Math.max(b.v[1], near ? JUMP : 1.5);
+        b.kicks--; b.hop = b.kicked = true;
+      }
+    }
+    // Hold jump into a wall for a short scramble. A climbing pickup extends reach.
+    if (!b.duck && !b.kicked && inp.hold && inp.mz > .3 && b.grip > 0 &&
+        w.hit([b.p[0]+sn*.30, b.p[1]+.5, b.p[2]+cs*.30], .6) &&
+        !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) {
+      b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9);
+    }
+    if (!b.wall && can & 8 && inp.hold && !b.ground && (b.fuel ?? 0) > 0 && b.v[1] < 4.2 && !b.hop) { b.fly = true; b.fuel -= dt; b.v[1] += (G+9)*dt; }
+    b.v[1] = Math.max(-28, b.v[1] - G*dt);
   }
-  if (!b.wall && can & 8 && inp.hold && !b.ground && (b.fuel ?? 0) > 0 && b.v[1] < 4.2 && !b.hop) { b.fly = true; b.fuel -= dt; b.v[1] += (G+9)*dt; }
-  b.v[1] = Math.max(-28, b.v[1] - G*dt);
-  // a ladder: walk at it and you go up, back off and you come down, stand still and you hang on
-  const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-HW && b.p[0] < c[1]+HW && b.p[1] > c[2]-.1 && b.p[1] < c[3] && b.p[2] > c[4]-HW && b.p[2] < c[5]+HW); b.climb = !!rung;
-  if (rung) { const at = (rung[6] === 0 ? tx : tz)*rung[7]/sp; if (at > .25) { b.v[1] = 1.7; b.ground = false; } else if (!b.ground || at < -.25) b.v[1] = at < -.25 ? -2.2 : 0; }
+  // a ladder: walk at it (or hold jump) to climb smoothly, back off/duck to descend, stand still to hold on
+  const pad = HW + .12;
+  const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-pad && b.p[0] < c[1]+pad && b.p[1] > c[2]-.15 && b.p[1] < c[3]+.12 && b.p[2] > c[4]-pad && b.p[2] < c[5]+pad); b.climb = !!rung;
+  if (rung) {
+    const at = (rung[6] === 0 ? tx : tz)*rung[7]/sp;
+    const up = at > .20 || (inp.hold && at > -.25);
+    const dn = at < -.25 || inp.duck;
+    const ax = rung[6] === 0 ? 0 : 2, sideAx = 2 - ax;
+    if (up) {
+      b.v[1] = 2.65; b.ground = false;
+      // Smooth top-of-ladder dismount onto the upper landing; otherwise stay planted on the rungs
+      if (b.p[1] >= rung[3] - .48) {
+        b.v[ax] = rung[7] * 2.4;
+      } else {
+        b.v[ax] *= .22; b.v[sideAx] *= .45;
+      }
+    } else if (dn) {
+      b.v[1] = -2.8;
+      b.v[sideAx] *= .45;
+    } else if (!b.ground) {
+      b.v[1] = 0; b.v[ax] *= .25; b.v[sideAx] *= .35;
+    }
+    if (Math.abs(b.v[1]) > .35) {
+      b.rungT = (b.rungT || 0) + Math.abs(b.v[1]) * dt;
+      if (b.rungT >= .34) { b.rungT -= .34; b.ladderStep = true; }
+    }
+  }
   const n = Math.max(1, Math.ceil(Math.hypot(...b.v)*dt/0.25)), d = b.v.map(v => v*dt/n);
   for (let i = 0; i < n; i++) {
     for (const ax of [0, 2]) {

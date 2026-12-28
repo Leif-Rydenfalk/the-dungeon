@@ -59,6 +59,7 @@ html,body{height:100%;background:#050808;color:#dfe6e8;font:400 15px/1.5 Optima,
 .am[data-state=low]{color:#ffbf59}
 .am[data-state=empty]{color:#ff8171;background:#2c1110eb}
 .am[data-state=reloading]{color:#78e6ff;background:#0b2330ee;animation:amPulse .55s ease-in-out infinite alternate}
+@media(pointer:coarse){.v .am{pointer-events:auto}}
 @keyframes amPulse{from{opacity:.72}to{opacity:1}}
 #hud:has(.v:nth-child(2)) .am{font-size:12px;gap:.35em;padding:.28em .45em}
 @media(max-width:480px){#hud:has(.v:nth-child(3)) .am{flex-wrap:wrap;max-width:84px;left:6px;top:6px}#hud:has(.v:nth-child(3)) .am span{width:100%}}

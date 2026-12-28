@@ -223,3 +223,15 @@ Nobody tidies this file up. New words go at the end.
 > it still looks like trash look at the details of the interior i showed in the reference images this is not even clsoe we need scii fi interior with that level of detail and thsoe huge undergorudn and proper slides and whole parks and dsldiesr going for kilomters with infinate branches of rooms. what is this bullshit youre not evne trying your best
 
 > not at all good enough fro the interiors. still square rooms and not fancy enough and no elevation differences. waaaay to simple and oyu msut be able tos ee that yourself...
+
+**2026-12-26 12:26**
+
+> can we play emberwild and dungeon yet on nintendo switch? all of our games must support nintendo switch i want to play dungeon on nintendo switch with my family so it needs to be very optimized and fast
+
+**2026-12-26 12:32**
+
+> my dad is buying a switch and i want to play it on it
+
+**2026-12-26 12:35**
+
+> do the split screen and shared native rust client and optimize it and prepare for it. how diffcicutl is it to mod the switch? no i want to also have it in the eshop but i will release so many different games...

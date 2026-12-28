@@ -8,8 +8,8 @@ const RING: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)]; const TAU: f32
 impl Well { fn side(&self, k: i32) -> usize { (self.s0+self.h*k).rem_euclid(4) as usize } }
 /// a boss hall: the room, who it belongs to, how strong, what is under it, and where a slide throws people in
 #[derive(Clone)] pub(super) struct Hall { pub id: usize, pub boss: i64, pub hp: f32, pub pit: i32, pub land: Option<(P2, (i32, i32))> }
-/// a small stair tower between two rooms: the column, its floors, the side the top door is on and which way it turns
-#[derive(Clone)] pub(super) struct Tower { pub id: usize, st: usize, h: i32 }
+/// a small vertical transition tower between rooms: stairs, continuous ramps, mixed ramp/step flights, or express climbable ladders
+#[derive(Clone)] pub(super) struct Tower { pub id: usize, pub st: usize, pub h: i32 }
 /// along one wall of a room: u from the corner where a stair starts, v inwards
 fn wall(r: &Room, s: usize, h: i32) -> (Turn, f32) { let (x, z) = (r.x(), r.z()); let c = r.mid(); let (hx, hz) = ((x.1-x.0)*0.5, (z.1-z.0)*0.5); let o = RING[s]; let t = RING[(s as i32+h).rem_euclid(4) as usize]; let ht = if t.0 != 0 { hx } else { hz }; let ho = if o.0 != 0 { hx } else { hz }; (Turn { c: (c.0+o.0 as f32*ho-t.0 as f32*ht, c.1+o.1 as f32*ho-t.1 as f32*ht), d: (t.0 as f32, t.1 as f32), n: (-o.0 as f32, -o.1 as f32) }, ht*2.0) }
 fn hits(a: &[f32; 6], b: &[f32; 6]) -> bool { a[0] < b[1] && a[1] > b[0] && a[2] < b[3] && a[3] > b[2] && a[4] < b[5] && a[5] > b[4] }
@@ -52,14 +52,113 @@ impl Gen {
                     // the door at the top stands by the corner where the stair arrives, the one at the bottom in the middle of a wall the stair has already left
                     let (lo, hi, sl, sh) = if way > 0 { (e, q, (di+2)%4, dj) } else { (q, e, dj, (di+2)%4) }; let h = if (sh as i32+1).rem_euclid(4) as usize != sl { 1 } else { -1 }; let id = self.put(l, lo, (1, 1), f+1, "stair", f as f32*S+7.0, false); self.towers.push(Tower { id, st: sh, h });
                     let t = RING[(sh as i32+h).rem_euclid(4) as usize]; let off = 4.0*(t.0+t.1) as f32; let (ob, oa) = if way > 0 { (off, 0.0) } else { (0.0, off) }; let _ = hi; self.open(a, id, c, d, oa); self.open(id, b, q, g, ob); return true } } } } } } } false }
-    /// four short flights a floor around an open middle. You can also jump
-    pub(super) fn tower(&mut self, t: &Tower) { let r = self.rooms[t.id].clone(); let (x, z, y) = (r.x(), r.z(), r.y()); let m = [CONC, STONE, DARK, WHITE][self.r.n(4)]; self.o_rooms.push(json!({"b":[x.0,x.1,y,y+r.h,z.0,z.1],"rt":0.0,"m":[m,m,m],"l":r.l,"th":"stair"}));
-        for f in 0..r.nf-1 { for j in 0..4 { let s = (t.st as i32+t.h*(j+1)).rem_euclid(4) as usize; let (w, len) = wall(&r, s, t.h); let y0 = y+f as f32*S+j as f32*3.0; for i in 0..6 { let (p, q) = w.bx((2.0+i as f32, 3.0+i as f32), (0.0, 2.0)); let top = y0+0.5*(i+1) as f32; self.bx(p, ((top-1.0).max(y), top), q, m);
-                /* an edge of steel on every step, and the beam that carries them along the open side */
-                let (e, g) = w.bx((1.98+i as f32, 2.10+i as f32), (0.04, 1.96)); self.dx(e, (top-0.05, top+0.012), g, STEEL); let (e, g) = w.bx((1.9+i as f32, 3.1+i as f32), (2.0, 2.12)); self.dx(e, ((top-1.25).max(y), top+0.08), g, DARK); }
-            /* the landing is a block with a bracket under it that goes back into the corner */
-            let (p, q) = w.bx((len-2.0, len), (0.0, 2.0)); self.bx(p, (y0+2.0, y0+3.0), q, m); for k in 0..3 { let o = 1.5-0.5*k as f32; let (p, q) = w.bx((len-o, len), (0.0, o)); let u = y0+2.0-0.5*k as f32; if u-0.5 > y+2.4 { self.bx(p, (u-0.5, u), q, m) } } let (e, g) = w.bx((len-2.0, len), (2.0, 2.12)); self.dx(e, (y0+1.9, y0+3.08), g, DARK); if j%2 == 1 { let q = w.at(len-2.6, 2.6); self.points.push(json!([q.0,y0+5.0,q.1,11.0,1.3,if m == WHITE { 1 } else { 0 }])) } } }
-        let (cx, cz) = r.mid(); let n = 6+self.r.n(10) as i64; self.gold(cx, y, cz, n, false); }
+    /// Procedurally varied vertical transitions per floor around an open well:
+    /// perimeter spiral steps, continuous walkable ramps, alternating ramp-and-step
+    /// split ranges, cantilevered landings, and optional express climbable ladders.
+    pub(super) fn tower(&mut self, t: &Tower) {
+        let r = self.rooms[t.id].clone();
+        let (x, z, y) = (r.x(), r.z(), r.y());
+        // Depth-blended material palette rather than a fixed 4-way constant.
+        let depth_m = (-y).max(0.0);
+        let m = if depth_m < 75.0 {
+            [WHITE, CONC, PLY, 47, STONE][self.r.n(5)]
+        } else if depth_m < 170.0 {
+            [CONC, STONE, PLY, DARK, WHITE, 45][self.r.n(6)]
+        } else {
+            [STONE, DARK, CONC, 45, STEEL, PLY][self.r.n(6)]
+        };
+        let trim = if m == PLY || m == 45 { GOLD } else if m == WHITE || m == 47 { STEEL } else { [STEEL, GOLD, DARK][self.r.n(3)] };
+        // Style: 0 spiral steps, 1 continuous walkable ramps, 2 alternating ramps & steps,
+        // 3 spiral steps + express climbable ladder, 4 continuous ramps + express ladder,
+        // 5 wide cantilevered steps with split-level landings.
+        let style = self.r.n(6);
+        let width = match style {
+            5 => 2.3,
+            1 | 4 => 2.1,
+            _ => 2.0,
+        };
+        let tint = if m == WHITE || m == 47 { 1 } else if m == PLY || m == 45 { 0 } else { [0, 1, 4][self.r.n(3)] };
+        self.o_rooms.push(json!({"b":[x.0,x.1,y,y+r.h,z.0,z.1],"rt":0.0,"m":[m,m,m],"l":r.l,"th":"stair"}));
+        for f in 0..r.nf - 1 {
+            for j in 0..4 {
+                let s = (t.st as i32 + t.h * (j + 1)).rem_euclid(4) as usize;
+                let (w, len) = wall(&r, s, t.h);
+                let y0 = y + f as f32 * S + j as f32 * 3.0;
+                let use_ramp = style == 1 || style == 4 || (style == 2 && j % 2 == 0);
+                if use_ramp {
+                    // Smooth walkable sloped ramp (`mass` kind 5) rising 3.0m over 6.0m run.
+                    let (p, q) = w.bx((2.0, 8.0), (0.0, width));
+                    let (ax, dir) = if w.d.0 != 0.0 { (0.0f32, w.d.0) } else { (2.0f32, w.d.1) };
+                    self.mass.push(json!({"k":5,"b":[p.0,p.1,y0,y0+3.0,q.0,q.1],"p":[ax,dir,0.0,0.0,0.0],"m":m}));
+                    // Solid slab support under the ramp foot so it reads as an architectural beam.
+                    if y0 > y {
+                        self.bx(p, ((y0 - 0.5).max(y), y0), q, m);
+                    }
+                    // Curb rail along the open edge of the ramp.
+                    let (e, g) = w.bx((2.0, 8.0), (width, width + 0.12));
+                    self.dx(e, ((y0 - 0.35).max(y), y0 + 1.4), g, trim);
+                } else {
+                    for i in 0..6 {
+                        let (p, q) = w.bx((2.0 + i as f32, 3.0 + i as f32), (0.0, width));
+                        let top = y0 + 0.5 * (i + 1) as f32;
+                        let thick = if style == 5 { 0.5 } else { 1.0 };
+                        self.bx(p, ((top - thick).max(y), top), q, m);
+                        // Nosing along each tread and a stringer along the open side.
+                        let (e, g) = w.bx((1.98 + i as f32, 2.10 + i as f32), (0.04, width - 0.04));
+                        self.dx(e, (top - 0.05, top + 0.012), g, trim);
+                        let (e, g) = w.bx((1.9 + i as f32, 3.1 + i as f32), (width, width + 0.12));
+                        self.dx(e, ((top - 1.25).max(y), top + 0.08), g, DARK);
+                    }
+                }
+                // Corner landing with corbelled bracket underneath.
+                let (p, q) = w.bx((len - width, len), (0.0, width));
+                self.bx(p, (y0 + 2.0, y0 + 3.0), q, m);
+                for k in 0..3 {
+                    let o = (width * 0.75) - 0.5 * k as f32;
+                    if o <= 0.2 { continue; }
+                    let (p, q) = w.bx((len - o, len), (0.0, o));
+                    let u = y0 + 2.0 - 0.5 * k as f32;
+                    if u - 0.5 > y + 2.4 {
+                        self.bx(p, (u - 0.5, u), q, m);
+                    }
+                }
+                let (e, g) = w.bx((len - width, len), (width, width + 0.12));
+                self.dx(e, (y0 + 1.9, y0 + 3.08), g, DARK);
+                if j % 2 == 1 {
+                    let q = w.at(len - width - 0.6, width + 0.6);
+                    self.points.push(json!([q.0, y0 + 5.0, q.1, 11.0, 1.3, tint]));
+                }
+            }
+        }
+        // Express climbable ladder column on styles 3 & 4, clear of every door and flight.
+        if (style == 3 || style == 4) && r.nf >= 2 {
+            let (cx, cz) = r.mid();
+            let y_top = y + (r.nf - 1) as f32 * S;
+            // Central steel spine + climbable ladder rungs facing +x.
+            self.dx((cx - 0.08, cx + 0.08), (y, y_top), (cz - 0.32, cz - 0.24), trim);
+            self.dx((cx - 0.08, cx + 0.08), (y, y_top), (cz + 0.24, cz + 0.32), trim);
+            let mut ry = y + 0.35;
+            while ry < y_top {
+                self.dx((cx - 0.06, cx + 0.06), (ry, ry + 0.05), (cz - 0.26, cz + 0.26), STEEL);
+                ry += 0.42;
+            }
+            self.climb.push(json!([cx - 0.45, cx + 0.45, y, y_top, cz - 0.35, cz + 0.35, 0.0, 1.0]));
+            // Walkable tie-bridges at each floor landing from the perimeter into the ladder spine.
+            for f in 1..r.nf {
+                let ly = y + f as f32 * S;
+                let (w, len) = wall(&r, t.st, t.h);
+                let q = w.at(len - width * 0.5, width);
+                let bx0 = cx.min(q.0) - 0.45;
+                let bx1 = cx.max(q.0) + 0.45;
+                let bz0 = cz.min(q.1) - 0.45;
+                let bz1 = cz.max(q.1) + 0.45;
+                self.bx((bx0, bx1), (ly - 0.5, ly), (bz0, bz1), m);
+            }
+        }
+        let (cx, cz) = r.mid();
+        let n = 6 + self.r.n(10) as i64;
+        self.gold(cx, y, cz, n, false);
+    }
 
     /// steps, slabs or columns, each lower than the one before, no further apart than a jump. Something lies on some of them
     fn ledges(&mut self, from: P2, y0: f32, y1: f32, b: [f32; 4], round: bool, base: f32, m: i32) { let mut a = self.r.r(0.0, TAU); let mut p = from; let mut y = y0; let mut n = 0; while n < 40 { y -= half(self.r.r(1.5, 3.2)); if y < y1+1.0 { break } n += 1; let e = self.r.r(1.3, 2.2); let mut q = p; for _ in 0..14 { a += self.r.r(-1.2, 1.2); let g = self.r.r(3.6, 6.0); q = (half(p.0+a.cos()*g), half(p.1+a.sin()*g)); if q.0-e > b[0] && q.0+e < b[1] && q.1-e > b[2] && q.1+e < b[3] { break } a += 1.6; q = (q.0.clamp(b[0]+e, b[1]-e), q.1.clamp(b[2]+e, b[3]-e)); }

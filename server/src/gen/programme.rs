@@ -2,9 +2,70 @@
 //! Nothing about architecture is decided here. This only asks for a room of a size, says where the doors are, and builds what comes back out of the dungeon's own solids.
 //! One rule is broken on purpose, and the engine says so every time: there are no railings. Whoever built this did not care if you fell.
 use super::*; use super::deep::*; use super::places::*; use vitruvian::{form, insides::{self, Piece, Stuff}, math, venue::{self, Part, Shape, Site, Venue}};
-/// which families of interiors a level is made of. The white rooms first, then what people left behind, then what was here before them
-const MIX: [&[usize]; 4] = [&[], &[0, 0, 0, 1, 3, 13, 13], &[1, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 0, 12, 13, 13, 13], &[4, 5, 6, 6, 8, 9, 9, 9, 10, 10, 11, 12, 12, 2, 0, 13]];
+/// Continuous depth affinity for every Vitruvian interior family:
+/// `(centre_depth_m, spread_m, base_weight)`. No hard level walls — families
+/// fade smoothly across depth and reinforce neighboring architectural families.
+const FAMILY_DEPTH: [(f32, f32, f32); 14] = [
+    (60.0, 130.0, 1.45),  // 0: water (waterparks, baths, pools, cisterns)
+    (65.0, 95.0, 1.10),   // 1: mall (atriums, arcades, courts)
+    (115.0, 90.0, 0.85),  // 2: office (yellow halls, control rooms)
+    (65.0, 95.0, 1.10),   // 3: hotel (lobbies, ballrooms, stairwells)
+    (95.0, 110.0, 1.15),  // 4: play (playgrounds, slide rooms, ball-steps)
+    (125.0, 95.0, 0.95),  // 5: station (grand terminals, metros, platforms)
+    (135.0, 95.0, 0.85),  // 6: care (theatres, labs, clinics, schools)
+    (95.0, 125.0, 1.25),  // 7: garden (winter gardens, greenhouses, parks)
+    (130.0, 105.0, 1.00), // 8: gallery (white galleries, enfilades, aquariums)
+    (205.0, 110.0, 1.15), // 9: sacred (naves, throne halls, temples, crypts)
+    (195.0, 105.0, 1.00), // 10: works (turbines, boilers, water-works)
+    (185.0, 105.0, 0.90), // 11: stacks (archives, record halls, lost property)
+    (175.0, 135.0, 1.25), // 12: dream (citadels, hanging gardens, pool palaces)
+    (55.0, 115.0, 1.25),  // 13: condo (penthouses, villas, marble baths)
+];
+
 pub(super) fn is(th: &str) -> bool { th != "library" && insides::INSIDES.iter().any(|i| i.id == th) }
+
+/// Choose a Vitruvian interior family continuously from vertical depth (metres
+/// below start) and optional neighbouring interior theme, without discrete level walls.
+pub(super) fn pick_family(depth_m: f32, near: Option<&str>, rng: &mut Rng) -> usize {
+    let near_fam = near.filter(|t| is(t)).map(|t| insides::inside(t).family);
+    let mut weights = [0.0f32; 14];
+    let mut total = 0.0f32;
+    for (f, &(center, spread, base)) in FAMILY_DEPTH.iter().enumerate() {
+        let delta = (depth_m - center) / spread;
+        let mut w = base / (1.0 + delta * delta);
+        if let Some(nf) = near_fam {
+            if f == nf {
+                w *= 1.55;
+            } else if (f + 1) % 14 == nf || (nf + 1) % 14 == f {
+                w *= 1.25;
+            }
+        }
+        weights[f] = w;
+        total += w;
+    }
+    let mut q = rng.f() * total;
+    for (f, &w) in weights.iter().enumerate() {
+        if q <= w {
+            return f;
+        }
+        q -= w;
+    }
+    0
+}
+
+/// Choose a Vitruvian interior theme continuously from vertical depth and neighbour.
+pub(super) fn pick_at(depth_m: f32, near: Option<&str>, avoid: Option<&str>, rng: &mut Rng) -> &'static str {
+    let f = pick_family(depth_m, near, rng);
+    let mut all: Vec<&'static str> = insides::INSIDES
+        .iter()
+        .filter(|i| i.family == f && is(i.id) && Some(i.id) != avoid)
+        .map(|i| i.id)
+        .collect();
+    if all.is_empty() {
+        all = insides::INSIDES.iter().filter(|i| is(i.id)).map(|i| i.id).collect();
+    }
+    all[rng.n(all.len())]
+}
 /// how high such a room wants to be
 pub(super) fn high(th: &str, n: (f32, f32), most: f32, seed: u64) -> Option<f32> { is(th).then(|| form::height(insides::inside(th), n.0 as f64, n.1 as f64, most as f64, &mut math::Rng::new(seed)).max(3.2) as f32) }
 fn mat(s: Stuff) -> i32 { match s { Stuff::Concrete => CONC, Stuff::White => WHITE, Stuff::Dark => DARK, Stuff::Steel => STEEL, Stuff::Wood => PLY, Stuff::Stone => STONE, Stuff::Gold => GOLD, Stuff::Books => BOOKS, Stuff::Chrome => CHROME, Stuff::Lamp => LAMP, Stuff::LampCool => 50, Stuff::LampRed => 51, Stuff::LampPurple => 52, Stuff::LampWhite => 53, Stuff::LampGreen => 54, Stuff::LampAmber => 55, Stuff::LampCyan => 56, Stuff::Red => 28, Stuff::Blue => 29, Stuff::Yellow => 30, Stuff::Green => 31, Stuff::Mat => 32, Stuff::Hay => 33, Stuff::Soil => 34, Stuff::Check => 35, Stuff::Pane => 36, Stuff::Carpet => 37, Stuff::Ornate => 38, Stuff::Paper => 39, Stuff::Sick => 40, Stuff::Grid => 41, Stuff::Triangles => 42, Stuff::Grass => 43, Stuff::Asphalt => 44, Stuff::Brick => 45, Stuff::Rust => 46, Stuff::PoolTile => 47 } }
@@ -15,7 +76,15 @@ pub(super) fn stuff(th: &str) -> [i32; 3] { let s = insides::inside(th).stuff; [
 fn seen(th: &str, l: i32) -> f32 { let l0 = { let q = insides::inside(th).light; ((q.0+q.1)*0.5) as f32 }; let k = if l >= 3 { 0.26 } else { 0.38 }; ((k+(1.0-k)*l0)/l0.max(0.05)).min(4.5) }
 
 impl Gen {
-    pub(super) fn pick(&mut self, l: i32) -> &'static str { let m = MIX[l.clamp(1, 3) as usize]; let f = m[self.r.n(m.len())]; let all: Vec<&'static str> = insides::INSIDES.iter().filter(|i| i.family == f && is(i.id)).map(|i| i.id).collect(); all[self.r.n(all.len())] }
+    pub(super) fn pick(&mut self, l: i32) -> &'static str {
+        let base_depth = match l.clamp(1, 3) {
+            1 => 36.0,
+            2 => 122.0,
+            _ => 216.0,
+        };
+        let depth_m = (base_depth + self.r.r(-34.0, 34.0)).max(0.0);
+        pick_at(depth_m, None, None, &mut self.r)
+    }
     /// climb, pass it, slide down on the other side: a chamber with a stair to its roof, a way out up there, and the next places in a row below
     pub(super) fn promenade(&mut self, l: i32, from: usize, places: &[&'static str]) -> Vec<usize> { let mut all = vec![]; let mut a = from; let first = places[0];
         for _ in 0..8 { if self.rooms[a].th == first { break } if let Some(b) = self.next(a, l, first) { all.push(b); a = b } }

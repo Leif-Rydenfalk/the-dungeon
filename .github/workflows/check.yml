@@ -97,7 +97,8 @@ jobs:
             sleep 2
           done
           curl -fsS --max-time 5 localhost:8666/ >/dev/null
-          STRICT_BROWSER=1 CHROME="$chrome" SIZE=960,540 OUT=shots-out timeout -k 10s 900 node tools/look.mjs 8666 tools/tour.mjs
+          # Software rendering took 15 minutes for the first 38 views. Bound each browser command separately.
+          STRICT_BROWSER=1 CHROME="$chrome" SIZE=960,540 OUT=shots-out timeout -k 10s 5400 node tools/look.mjs 8666 tools/tour.mjs
           kill -0 "$server"
           test -n "$(find shots-out -name '*bracelet rest.jpg' -type f -size +0c -print -quit)"
           # Simulate a crash in this job only, then check recovery of a torn room cache.

@@ -61,12 +61,19 @@ try {
       errs.push(m.params.args.map(a => a.value || a.description).join(' '));
     }
   };
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    if (closed) return reject(new Error('Browser disconnected'));
+  const send = (method, params = {}) => {
+    if (closed) return Promise.reject(new Error('Browser disconnected'));
     const id = ++n;
-    pend.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+    let timer;
+    return new Promise((resolve, reject) => {
+      pend.set(id, { resolve, reject });
+      if (strict) timer = setTimeout(() => reject(new Error(method+' stalled for 180 seconds')), 180000);
+      ws.send(JSON.stringify({ id, method, params }));
+    }).finally(() => {
+      clearTimeout(timer);
+      pend.delete(id);
+    });
+  };
   await send('Runtime.enable');
   await send('Page.enable');
   const nav = await send('Page.navigate', {url: /^http/.test(port) ? port : 'http://localhost:'+port+'/'+(process.env.HASH || '#shaders')});
@@ -80,11 +87,25 @@ try {
     if (error) errs.push(error.exception?.description || error.text);
     return r.result.result?.value;
   };
+  // All three dungeon levels share the renderer's lighting vector.
+  let lighting;
+  const lit = async value => {
+    if (!Number.isFinite(value)) throw new Error('Invalid lighting value');
+    const ok = await ev(`const d = window.__dd.U.uDark.value;
+      d.set(${value}, ${value}, ${value});
+      return d.x === ${value} && d.y === ${value} && d.z === ${value}`);
+    if (!ok) throw new Error('Could not set dungeon lighting');
+    lighting = value;
+  };
   const shot = async file => {
+    if (lighting !== undefined && !await ev(`const d = window.__dd.U.uDark.value;
+      return d.x === ${lighting} && d.y === ${lighting} && d.z === ${lighting}`)) {
+      throw new Error('Dungeon lighting changed before capture');
+    }
     const r = await send('Page.captureScreenshot', {format:'jpeg', quality:82});
     fs.writeFileSync(file, Buffer.from(r.result.data, 'base64'));
   };
-  await (await import(path.resolve(script))).default({ev, shot, wait, send});
+  await (await import(path.resolve(script))).default({ev, shot, wait, send, lit});
   if (strict && closed) throw new Error('Browser disconnected');
 } finally {
   if (errs.length) {

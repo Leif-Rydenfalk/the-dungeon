@@ -782,7 +782,7 @@ impl Shops {
 }
 /// the world a request is about, and the address its join code shows
 #[derive(Clone)] pub struct Here { g: App, shops: Arc<Shops>, link: String, dead: Arc<std::sync::atomic::AtomicBool> }
-async fn ws(up: WebSocketUpgrade, Extension(h): Extension<Here>) -> Response { up.max_message_size(16*1024).on_upgrade(move |s| conn(s, h)) }
+async fn ws(up: WebSocketUpgrade, Extension(h): Extension<Here>) -> Response { up.max_message_size(reports::MOST + 64 * 1024).on_upgrade(move |s| conn(s, h)) }
 fn bytes(v: Vec<u8>) -> Response { ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "private, no-store")], v).into_response() }
 async fn static_cache(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path();
@@ -809,11 +809,37 @@ async fn conn(s: WebSocket, h: Here) {
     let g = h.g.clone();
     let (mut tx, mut rx) = s.split(); let (q, mut out) = mpsc::channel::<String>(256);
     if g.lock().unwrap_or_else(|e| e.into_inner()).conns.len() >= 120 { return }
+    let q_rep = q.clone();
     let id = { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); if g.stopping { return; } let id = g.id() as u64+1_000_000; g.conns.insert(id, q); let w = g.world(); g.to(id, w); id };
     let w = tokio::spawn(async move { while let Some(m) = out.recv().await { if tx.send(Message::Text(m.into())).await.is_err() { break } } });
     let (mut left, mut at) = (400.0f32, std::time::Instant::now());
-    while let Some(Ok(m)) = rx.next().await { if h.dead.load(std::sync::atomic::Ordering::Relaxed) { break } match m { Message::Text(t) => if let Ok(v) = serde_json::from_str::<Value>(&t) { left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now(); let cost = match v["t"].as_str() { Some("lobby") | Some("join") => 20.0, Some("i") => 1.0, _ => 4.0 }; if left < cost { continue } left -= cost;
-        let g = g.clone(); if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.lock().unwrap_or_else(|e| e.into_inner()).msg(id, &v))).is_err() { break } }, Message::Close(_) => break, _ => {} } }
+    while let Some(Ok(m)) = rx.next().await { if h.dead.load(std::sync::atomic::Ordering::Relaxed) { break } match m {
+        Message::Text(t) if t.len() <= 16 * 1024 => if let Ok(v) = serde_json::from_str::<Value>(&t) { left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now(); let cost = match v["t"].as_str() { Some("lobby") | Some("join") => 20.0, Some("i") => 1.0, _ => 4.0 }; if left < cost { continue } left -= cost;
+            let g = g.clone(); if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.lock().unwrap_or_else(|e| e.into_inner()).msg(id, &v))).is_err() { break } },
+        Message::Binary(b) => {
+            left = (left+at.elapsed().as_secs_f32()*200.0).min(400.0); at = std::time::Instant::now();
+            let req_id = b.iter().position(|&c| c == b'\n').and_then(|n| serde_json::from_slice::<Value>(&b[..n]).ok()).and_then(|v| v["id"].as_str().map(String::from)).unwrap_or_default();
+            if left < 40.0 {
+                let _ = q_rep.try_send(json!({"t":"report_ack","id":req_id,"ok":false,"status":429}).to_string());
+                continue;
+            }
+            left -= 40.0;
+            if b.len() > reports::MOST {
+                let _ = q_rep.try_send(json!({"t":"report_ack","id":req_id,"ok":false,"status":413}).to_string());
+                continue;
+            }
+            let g = g.clone();
+            let dir = h.shops.dir.join("reports");
+            let q_ack = q_rep.clone();
+            tokio::spawn(async move {
+                let msg = match tokio::task::spawn_blocking(move || reports::store(&dir, &b, &g)).await.unwrap_or(Err(500)) {
+                    Ok(saved) => json!({"t":"report_ack","id":saved,"ok":true,"status":200}),
+                    Err(code) => json!({"t":"report_ack","id":req_id,"ok":false,"status":code}),
+                };
+                let _ = q_ack.try_send(msg.to_string());
+            });
+        }
+        Message::Close(_) => break, _ => {} } }
     { let mut g = g.lock().unwrap_or_else(|e| e.into_inner()); g.conns.remove(&id); if g.stopping { w.abort(); return; } if g.lob.remove(&id).is_some() { let w = g.world(); g.all(w); } for i in 0..g.players.len() { if g.players[i].conn == id && g.players[i].on { g.players[i].on = false; g.gone(i) } } } w.abort();
 }
 /// The address phones on the same wifi can reach. A VPN often owns the default route, so ask the real network cards first.

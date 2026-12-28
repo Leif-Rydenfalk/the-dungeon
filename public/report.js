@@ -90,19 +90,33 @@ export class Reports { constructor(g) { this.g = g; this.el = null; this.wait = 
     el.onkeydown = e => { e.stopPropagation(); if (e.code === 'Escape') this.close(); else if (e.code === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } }; el.addEventListener('keyup', e => e.stopPropagation()); for (const n of ['mousedown','pointerdown','wheel','touchstart']) el.addEventListener(n, e => e.stopPropagation()); el.append(cv, tx, row, act); document.body.append(el); tx.focus(); act.scrollIntoView?.({block:"nearest"}); }
   async deliver(q) {
     if (q.room !== room) return 'unassigned';
+    let retryable = false;
     for (const withImage of q.pic ? [true, false] : [false]) {
       const meta = withImage || !q.pic ? q.meta : { id: q.id, kind: q.meta.kind, text: q.meta.text, clientBuild: q.meta.clientBuild, marked: 0 };
       if (!withImage && q.pic && !meta.text) break;
+      const body = new Blob([JSON.stringify(meta)+'\n', ...(withImage ? [q.pic] : [])]);
+      let httpRejected = false;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
       try {
-        const body = new Blob([JSON.stringify(meta)+'\n', ...(withImage ? [q.pic] : [])]);
         const r = await fetch(room, { method: 'POST', body, signal: controller.signal, redirect: 'error' });
-        if (r.ok && (await r.text()).trim() === q.id) return withImage || !q.pic ? 'sent' : 'text';
-        if (![400,413,415].includes(r.status)) return 'retry';
-      } finally { clearTimeout(timer); }
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        const txt = (await r.text()).trim();
+        if (r.ok && txt === q.id) return withImage || !q.pic ? 'sent' : 'text';
+        // Reverse proxies that don't forward POST return JSON/HTML 400/404/405/5xx — never treat those as real Dungeon rejections.
+        const proxyBlock = ct.includes('json') || ct.includes('html') || ![400,413,415].includes(r.status);
+        if (!proxyBlock) httpRejected = true;
+      } catch {} finally { clearTimeout(timer); }
+      if (httpRejected) continue;
+      if (typeof this.g?.sendWs === 'function') {
+        const ws = await this.g.sendWs(body, q.id).catch(() => null);
+        if (ws?.ok && ws.id === q.id) return withImage || !q.pic ? 'sent' : 'text';
+        if (ws && [400,413,415].includes(ws.status)) continue;
+      }
+      retryable = true;
+      break;
     }
-    return 'rejected';
+    return retryable ? 'retry' : 'rejected';
   }
   async flush(id) {
     if (id) (this.notify ||= new Set()).add(id);

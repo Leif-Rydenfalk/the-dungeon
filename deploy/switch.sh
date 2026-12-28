@@ -18,6 +18,14 @@ mkdir -p "$(dirname "$old")"; mkdir "$old"; mkdir "$old/saves" "$old/saves/games
 trap 'trap - EXIT HUP INT TERM; systemctl --user start dream-dungeon; exit 1' EXIT
 trap 'exit 1' HUP INT TERM
 systemctl --user stop dream-dungeon
+# A completed stop job alone does not confirm the room writer exited cleanly.
+# Leave the restart trap armed until the previous process and saves are verified.
+result=$(systemctl --user show dream-dungeon --property=Result --value)
+state=$(systemctl --user show dream-dungeon --property=ActiveState --value)
+if [ "$result" != success ] || [ "$state" != inactive ]; then
+  echo "unconfirmed Dungeon shutdown, refusing to replace the game" >&2
+  exit 1
+fi
 (cd "$app" && for f in save*.json games/*.json; do
   [ -f "$f" ] || continue
   cp -a "$f" "$old/saves/$f" && cmp "$f" "$old/saves/$f" || exit 1
@@ -31,7 +39,23 @@ up() { n=0; while [ $n -lt 10 ]; do sleep 1; curl -fs -m 2 "${DUNGEON_AT:-http:/
 back() {
   echo "$1: the old one goes back"; trap - EXIT HUP INT TERM; set -e
   systemctl --user stop dream-dungeon
-  # first the saved games, while nobody can write over them
+  # Never overwrite saves while a candidate may still be writing them.
+  state=$(systemctl --user show dream-dungeon --property=ActiveState --value)
+  [ "$state" = inactive ] || { echo "rollback stopped before save restore: shutdown unconfirmed" >&2; exit 1; }
+  # Retain progress written during the health probe before any save is replaced.
+  mkdir "$old/candidate" "$old/candidate/games"
+  (cd "$app" && for f in save*.json games/*.json; do
+    [ -f "$f" ] || continue
+    cp -a "$f" "$old/candidate/$f" && cmp "$f" "$old/candidate/$f" || exit 1
+  done)
+  # A room created by a newer generator cannot be loaded by the old binary.
+  # Retain both the verified copy and the original outside the live namespace.
+  mkdir "$old/new-rooms" "$old/new-rooms/games"
+  (cd "$app" && for f in save*.json games/*.json; do
+    [ -f "$f" ] || continue
+    [ ! -f "$old/saves/$f" ] || continue
+    cmp "$f" "$old/candidate/$f" && mv "$f" "$old/new-rooms/$f" || exit 1
+  done)
   for f in "$old"/saves/save*.json "$old"/saves/games/*.json; do
     [ -f "$f" ] || continue
     dest=$app/${f#"$old/saves/"}

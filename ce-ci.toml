@@ -1,0 +1,887 @@
+# CE-Net Blood-Native CI Pipeline Manifest for The Dungeon
+# Replaces:
+#   - .github/workflows/check.yml   (build, arm, walk[6 seeds], look, scenes, bundle)
+#   - .github/workflows/designs.yml (pack, pictures, trip-sim, rooms-<sha12> release)
+#   - .github/workflows/trip.yml    (trip[rides, cut])
+#   - .github/actions/verify-vitruvian/action.yml
+#
+# Cutover Policy:
+#   Phase 1 (mode = "shadow"): Run in parallel with GitHub Actions on every push/PR and
+#     record `ce.ci ShadowCompare` verdicts until >= 5 consecutive 100%-matching runs.
+#   Phase 2 (mode = "native"): Disable GitHub Actions workflows and run 100% natively on
+#     our own mesh runners (`debian`, `foreman-ops-1`, `leif-desk`) with signed `ce://git` releases.
+
+schema_version = 1
+
+[pipeline]
+name = "the-dungeon"
+repo = "ce://git/leif/the-dungeon"
+default_branch = "main"
+submodules = true
+
+[shadow]
+mode = "shadow"
+required_consecutive_matches = 5
+compare_artifacts = true
+github_workflows = [
+  ".github/workflows/check.yml",
+  ".github/workflows/designs.yml",
+  ".github/workflows/trip.yml",
+]
+
+[placement]
+require_host_room_admission = true
+disallow_nodes = ["macbook"]
+canary_verify_fraction = 0.0
+cleanup_scratch_on_exit = true
+
+[capabilities]
+submit = "ci.run:submit"
+execute = "ci.run:execute"
+read = "ci.run:read"
+shadow = "ci.run:shadow"
+forge_read = "git.repo:read"
+forge_status = "git.ci:status"
+forge_release = "git.release:publish"
+
+[concurrency]
+check_group = "check-${ref}"
+designs_group = "designs"
+trip_group = "trip-${ref}"
+cancel_in_progress = true
+
+# ==============================================================================
+# WORKFLOW 1: CHECK (from .github/workflows/check.yml)
+# ==============================================================================
+
+[workflows.check]
+description = "Full build, shutdown/rollback safety, Vitruvian verification, ARM64 smoke, 6-seed walk, Look crash-recovery, Scenes, and signed Bundle release"
+on_push_branches = ["feature/**", "main"]
+on_pull_request = true
+concurrency_group = "check-${ref}"
+jobs = ["build", "arm", "walk", "look", "scenes", "bundle"]
+
+[jobs.build]
+name = "Build"
+workflow = "check"
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "docker", "rust", "node24", "zigbuild"]
+preferred_nodes = ["debian", "leif-desk"]
+timeout_secs = 2400
+min_free_disk_gb = 16
+min_free_ram_gb = 8
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[jobs.build.cache]
+key = "linux-${hash('server/Cargo.toml')}"
+paths = ["~/.cargo/registry", "server/target"]
+
+[[jobs.build.steps]]
+id = "setup-ui"
+name = "Install offline UI and Harmony audio packages"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.build.steps]]
+id = "switch-sh-protection"
+name = "Verify Dungeon shutdown and rollback save protection (8 scenarios)"
+shell = "bash"
+run = '''
+set -eu
+sh -n deploy/switch.sh
+original_path=$PATH
+for scenario in stop-error exit-code timeout missing running clean rollback rollback-active; do
+  export scenario
+  HOME=$(mktemp -d "${CE_RUNNER_TEMP:-/tmp}/dungeon.XXXXXXXX")
+  export HOME
+  export PATH="$HOME/bin:$original_path"
+  app="$HOME/apps/dream-dungeon-public"
+  mkdir -p "$HOME/bin" "$HOME/current/public" "$app/public" "$app/games"
+  printf old > "$app/dream-dungeon"
+  printf old > "$app/public/index.html"
+  printf save > "$app/games/123456.json"
+  printf new > "$HOME/current/dream-dungeon"
+  chmod +x "$HOME/current/dream-dungeon"
+  printf new > "$HOME/current/public/index.html"
+  if [[ "$scenario" == rollback* ]]; then
+    printf expected > "$HOME/current/public/release.txt"
+  fi
+  cat > "$HOME/bin/systemctl" <<'STUB'
+#!/bin/sh
+echo "$2" >> "$HOME/events"
+case "$2" in
+  show)
+    case "$scenario:$4" in
+      missing:*) exit 1 ;;
+      running:--property=ActiveState) echo active ;;
+      rollback-active:--property=ActiveState)
+        if grep -qx restart "$HOME/events"; then echo active; else echo inactive; fi ;;
+      *:--property=ActiveState) echo inactive ;;
+      clean:*|running:*|rollback*:*) echo success ;;
+      *) echo "$scenario" ;;
+    esac ;;
+  stop) test "$scenario" != stop-error ;;
+  restart)
+    printf progress > "$HOME/apps/dream-dungeon-public/games/123456.json"
+    printf newroom > "$HOME/apps/dream-dungeon-public/games/654321.json" ;;
+  start) exit 0 ;;
+  *) exit 2 ;;
+esac
+STUB
+  cat > "$HOME/bin/curl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  */release.txt) echo release-check >> "$HOME/events"; echo wrong ;;
+  *) echo "The Dungeon" ;;
+esac
+STUB
+  printf '%s\n' '#!/bin/sh' 'echo header' 'echo "mock 0 0 20971520"' > "$HOME/bin/df"
+  chmod +x "$HOME/bin/"*
+  rc=0
+  (cd "$HOME" && sh "$CE_WORKSPACE/deploy/switch.sh") || rc=$?
+  if [ "$scenario" = clean ]; then
+    test "$rc" = 0
+    test "$(cat "$app/dream-dungeon")" = new
+    test "$(cat "$app/games/123456.json")" = progress
+    test "$(cat "$app/games/654321.json")" = newroom
+    test "$(cat "$HOME"/apps/dream-dungeon-backups/*/saves/games/123456.json)" = save
+  elif [[ "$scenario" == rollback* ]]; then
+    test "$rc" != 0
+    grep -qx release-check "$HOME/events"
+    test "$(grep -cx stop "$HOME/events")" = 2
+    test "$(cat "$HOME"/apps/dream-dungeon-backups/*/saves/games/123456.json)" = save
+    if [ "$scenario" = rollback-active ]; then
+      ! grep -qx start "$HOME/events" || exit 1
+      test "$(cat "$app/games/123456.json")" = progress
+      test "$(cat "$app/games/654321.json")" = newroom
+      test "$(cat "$app/dream-dungeon")" = new
+    else
+      grep -qx start "$HOME/events"
+      test "$(cat "$app/games/123456.json")" = save
+      test "$(cat "$HOME"/apps/dream-dungeon-backups/*/candidate/games/123456.json)" = progress
+      test ! -e "$app/games/654321.json"
+      test "$(cat "$HOME"/apps/dream-dungeon-backups/*/candidate/games/654321.json)" = newroom
+      test "$(cat "$HOME"/apps/dream-dungeon-backups/*/new-rooms/games/654321.json)" = newroom
+      test "$(cat "$app/dream-dungeon")" = old
+      test "$(cat "$app/public/index.html")" = old
+    fi
+  else
+    test "$rc" != 0
+    test "$(tail -1 "$HOME/events")" = start
+    ! grep -qx restart "$HOME/events" || exit 1
+    test "$(cat "$app/dream-dungeon")" = old
+    test "$(cat "$app/public/index.html")" = old
+    test "$(cat "$app/games/123456.json")" = save
+    test -z "$(find "$HOME/apps/dream-dungeon-backups" -name '*.json' -print -quit)"
+  fi
+  rm -rf "$HOME"
+done
+'''
+
+[[jobs.build.steps]]
+id = "verify-vitruvian"
+name = "Verify browser renderer modules against locked Vitruvian revision"
+shell = "bash"
+run = '''
+set -euo pipefail
+rev=$(cat tools/vitruvian/at)
+[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+test "$(cat tools/vitruvian/branch)" = main
+source="git+https://github.com/Leif-Rydenfalk/vitruvian?rev=$rev#$rev"
+manifest=$(cargo metadata --locked --format-version 1 --manifest-path server/Cargo.toml |
+  jq -er --arg src "$source" '[.packages[] | select(.name == "vitruvian" and .source == $src) | .manifest_path] | if length == 1 then .[0] else error("Vitruvian revision mismatch") end')
+upstream=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+test "$(git -C "$upstream" rev-parse HEAD)" = "$rev"
+for file in materials.js painter.js textures.js; do
+  git -C "$upstream" show "$rev:viewer/src/$file" | cmp - "public/complex/vit/$file"
+done
+git -C "$upstream" show "$rev:LICENSE" | cmp - public/complex/vit/LICENSE
+'''
+
+[[jobs.build.steps]]
+id = "loot"
+name = "Run loot table verification"
+shell = "bash"
+run = "node tools/loot.mjs"
+
+[[jobs.build.steps]]
+id = "cargo-test"
+name = "Run Rust server tests and check pack example"
+shell = "bash"
+run = "cd server && cargo test --release --locked && cargo check --locked --release --example pack"
+
+[[jobs.build.steps]]
+id = "zigbuild-linux-arm"
+name = "Cross-build GLIBC 2.31 Linux x86_64 and ARM64 binaries"
+shell = "bash"
+run = '''
+set -euo pipefail
+command -v cargo-zigbuild >/dev/null || pip install -q ziglang cargo-zigbuild
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin
+cd server
+cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.31
+cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.31
+'''
+
+[[jobs.build.steps]]
+id = "debian-11-smoke"
+name = "Verify GLIBC 2.31 binary, routes, gzip, and SIGTERM save flush in debian:11"
+shell = "bash"
+run = '''
+set -euo pipefail
+cname="dungeon-smoke-${CE_RUN_ID:-local}"
+trap 'docker rm -f "$cname" >/dev/null 2>&1 || true; rm -f dream-dungeon' EXIT
+cp server/target/x86_64-unknown-linux-gnu/release/dream-dungeon .
+objdump -T dream-dungeon | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+docker run -d --name "$cname" --network host -v "$PWD:/g" -w /tmp \
+  -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games \
+  -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ \
+  debian:11 /g/dream-dungeon /g/public 8667 save.json
+for i in $(seq 10); do
+  sleep 1
+  curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break
+done
+docker logs "$cname"
+echo "after $i s"
+curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"
+curl -fsL http://127.0.0.1:8667/dungeon/complex | grep -q 'canvas id=c'
+curl -fs http://127.0.0.1:8667/dungeon/complex/ | grep -q 'canvas id=c'
+test "$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:8667/dungeon/complex)" = http://127.0.0.1:8667/dungeon/complex/
+curl -fs http://127.0.0.1:8667/dungeon/complex/designs/list.json -o /dev/null && exit 1
+curl -s -H 'accept-encoding: gzip' -D - -o /dev/null http://127.0.0.1:8667/dungeon/three.module.js | grep -qi 'content-encoding: gzip'
+curl -fs http://127.0.0.1:8667/dungeon/complex/main.js | cmp - public/complex/main.js
+curl -fs http://127.0.0.1:8667/dungeon/three.module.js | cmp - public/three.module.js
+curl -fs http://127.0.0.1:8667/dungeon/three.core.js | cmp - public/three.core.js
+test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$CE_COMMIT_SHA"
+local_game=http://127.0.0.1:8667/dungeon
+code=$(curl -fsS --max-time 10 "$local_game/new?make=1")
+[[ "$code" =~ ^[0-9]{6}$ ]]
+curl -fsS --max-time 180 "$local_game/$code/" | cmp - public/index.html
+curl -fsS --max-time 10 "$local_game/$code/3d-ui/index.js" | cmp - public/3d-ui/index.js
+docker stop --time 60 "$cname"
+test "$(docker inspect -f '{{.State.ExitCode}}' "$cname")" = 0
+docker logs "$cname" 2>&1 | grep -Fx 'Shutdown processed 1 dungeon saves, 0 failed'
+docker cp "$cname:/tmp/games/$code.json" "${CE_RUNNER_TEMP:-/tmp}/room.json"
+jq -e '.gen == 16 and (.seed | type == "string") and (.players | type == "array")' "${CE_RUNNER_TEMP:-/tmp}/room.json"
+rm -f "${CE_RUNNER_TEMP:-/tmp}/room.json"
+docker rm "$cname"
+rm -f dream-dungeon
+trap - EXIT
+'''
+
+[[jobs.build.steps]]
+id = "zigbuild-mac"
+name = "Cross-build macOS ARM64 binary on Linux"
+shell = "bash"
+run = "cd server && cargo zigbuild --release --locked --target aarch64-apple-darwin"
+
+[[jobs.build.artifacts]]
+name = "server-linux"
+path = "server/target/x86_64-unknown-linux-gnu/release/dream-dungeon"
+
+[[jobs.build.artifacts]]
+name = "lock"
+path = "server/Cargo.lock"
+
+[[jobs.build.artifacts]]
+name = "server-arm"
+path = "server/target/aarch64-unknown-linux-gnu/release/dream-dungeon"
+
+[[jobs.build.artifacts]]
+name = "server-mac"
+path = "server/target/aarch64-apple-darwin/release/dream-dungeon"
+
+# ------------------------------------------------------------------------------
+# Job: arm (native ARM64 verification on foreman-ops-1)
+# ------------------------------------------------------------------------------
+[jobs.arm]
+name = "Start on ARM"
+workflow = "check"
+needs = ["build"]
+arch = "aarch64"
+runner_tags = ["linux", "arm64", "docker", "node24"]
+preferred_nodes = ["foreman-ops-1"]
+timeout_secs = 600
+min_free_disk_gb = 4
+min_free_ram_gb = 2
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.arm.downloads]]
+name = "server-arm"
+dest = "bin"
+
+[[jobs.arm.steps]]
+id = "setup-ui"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.arm.steps]]
+id = "arm-debian-11-smoke"
+name = "Verify ARM64 binary boots cleanly on debian:11"
+shell = "bash"
+run = '''
+set -euo pipefail
+cname="dungeon-arm-${CE_RUN_ID:-local}"
+trap 'docker rm -f "$cname" >/dev/null 2>&1 || true' EXIT
+uname -m
+chmod +x bin/dream-dungeon
+docker run -d --name "$cname" --network host -v "$PWD:/g" -w /tmp \
+  -e DUNGEON_BIND=127.0.0.1 -e DUNGEON_PATH=/dungeon -e DUNGEON_ROOMS=games \
+  -e DUNGEON_HOME=https://play.ce-net.com/play-api/dungeon/ \
+  debian:11 /g/bin/dream-dungeon /g/public 8667 save.json
+for i in $(seq 10); do
+  sleep 1
+  curl -fs -m 2 http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon" && break
+done
+docker logs "$cname"
+echo "after $i s"
+curl -fs http://127.0.0.1:8667/dungeon/ | grep -q "The Dungeon"
+test "$(curl -fs http://127.0.0.1:8667/dungeon/release.txt)" = "$CE_COMMIT_SHA"
+docker rm -f "$cname"
+trap - EXIT
+'''
+
+# ------------------------------------------------------------------------------
+# Job: walk (6-seed parallel matrix [2, 3, 4, 5, 11, 7])
+# ------------------------------------------------------------------------------
+[jobs.walk]
+name = "Walk dungeon ${matrix.seed}"
+workflow = "check"
+needs = ["build"]
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "node24"]
+preferred_nodes = ["leif-desk", "debian"]
+timeout_secs = 2400
+min_free_disk_gb = 6
+min_free_ram_gb = 14
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[jobs.walk.matrix]
+fail_fast = false
+seed = [2, 3, 4, 5, 11, 7]
+
+[[jobs.walk.downloads]]
+name = "server-linux"
+dest = "bin"
+
+[[jobs.walk.steps]]
+id = "setup-ui"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.walk.steps]]
+id = "gen-world"
+name = "Generate world for seed ${matrix.seed}"
+shell = "bash"
+run = "chmod +x bin/dream-dungeon && time bin/dream-dungeon --gen ${matrix.seed} > world.json && ls -la world.json"
+
+[[jobs.walk.steps]]
+id = "explore-world"
+name = "Walk and verify seed ${matrix.seed}"
+shell = "bash"
+run = "DUNGEON_BIN=$PWD/bin/dream-dungeon node --max-old-space-size=12000 tools/explore.mjs ${matrix.seed}"
+
+# ------------------------------------------------------------------------------
+# Job: look (Headless browser tour + SIGKILL torn room cache recovery)
+# ------------------------------------------------------------------------------
+[jobs.look]
+name = "Pictures"
+workflow = "check"
+needs = ["build"]
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "node24", "chromium"]
+preferred_nodes = ["leif-desk", "debian"]
+timeout_secs = 6000
+min_free_disk_gb = 10
+min_free_ram_gb = 8
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.look.downloads]]
+name = "server-linux"
+dest = "bin"
+
+[[jobs.look.steps]]
+id = "setup-ui"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.look.steps]]
+id = "tour-and-crash-recovery"
+name = "Render tour shots and verify SIGKILL torn room-cache recovery"
+shell = "bash"
+run = '''
+set -euo pipefail
+chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+chmod +x bin/dream-dungeon
+mkdir -p save shots-out
+bin/dream-dungeon public 8666 save/save.json 5 > server.log 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 server.log' EXIT
+for i in $(seq 90); do
+  kill -0 "$server"
+  if curl -sf --max-time 2 localhost:8666/ >/dev/null; then break; fi
+  sleep 2
+done
+curl -fsS --max-time 5 localhost:8666/ >/dev/null
+STRICT_BROWSER=1 CHROME="$chrome" SIZE=960,540 OUT=shots-out timeout -k 10s 5400 node tools/look.mjs 8666 tools/tour.mjs
+kill -0 "$server"
+test -n "$(find shots-out -name '*bracelet rest.jpg' -type f -size +0c -print -quit)"
+# Simulate a crash in this job only, then check recovery of a torn room cache.
+kill -KILL "$server"
+wait "$server" || true
+trap - EXIT
+rooms=(save/rooms-*.v*)
+test "${#rooms[@]}" -eq 1
+f=${rooms[0]}
+a=$(python3 - "$f" <<'PYEND'
+import os, struct, sys
+with open(sys.argv[1], 'rb') as cache:
+    size = os.fstat(cache.fileno()).st_size
+    count, = struct.unpack('<I', cache.read(4))
+    end = 4 + count
+    if not 0 < count < size - 4:
+        raise ValueError('invalid room table')
+    while end + 16 <= size:
+        cache.seek(end + 12)
+        length, = struct.unpack('<i', cache.read(4))
+        if length <= 0 or end + 16 + length > size:
+            break
+        end += 16 + length
+    print(end)
+PYEND
+)
+test "$a" -gt 50000000
+prefix=$(head -c "$a" "$f" | sha256sum)
+truncate -s "$a" "$f"
+head -c 16 /dev/zero >> "$f"
+bin/dream-dungeon public 8666 save/save.json > again.log 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 again.log' EXIT
+for i in $(seq 60); do
+  kill -0 "$server"
+  if curl -sf --max-time 3 localhost:8666/map.bin >/dev/null; then break; fi
+  sleep 1
+done
+curl -fsS --max-time 30 localhost:8666/map.bin | wc -c
+sleep 3
+b=$(stat -c %s "$f")
+echo "$a -> $b"
+test "$b" -ge "$a"
+test "$(head -c "$a" "$f" | sha256sum)" = "$prefix"
+if (( b > a )); then
+  test "$b" -ge "$((a+16))"
+  test "$(od -An -tu4 -j "$((a+12))" -N4 "$f")" -gt 0
+fi
+grep -q "continuing the saved dungeon" again.log
+ps -o rss= -p "$server"
+'''
+
+[[jobs.look.steps]]
+id = "stage-dug"
+name = "Stage pre-dug world and room caches"
+when = "not_cancelled"
+shell = "bash"
+run = "ls -la save; mkdir -p dug; cp save/world-* save/rooms-* dug/ || true"
+
+[[jobs.look.artifacts]]
+name = "dug"
+path = "dug"
+when = "not_cancelled"
+
+[[jobs.look.artifacts]]
+name = "pictures"
+path = "shots-out"
+when = "not_cancelled"
+
+# ------------------------------------------------------------------------------
+# Job: scenes (Composed rooms lit + dark renders)
+# ------------------------------------------------------------------------------
+[jobs.scenes]
+name = "Composed rooms"
+workflow = "check"
+needs = ["build"]
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "node24", "chromium"]
+preferred_nodes = ["debian", "leif-desk"]
+timeout_secs = 1800
+min_free_disk_gb = 6
+min_free_ram_gb = 6
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.scenes.downloads]]
+name = "server-linux"
+dest = "bin"
+
+[[jobs.scenes.steps]]
+id = "setup-ui"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.scenes.steps]]
+id = "render-scenes"
+name = "Render every composed room lit and dark"
+shell = "bash"
+run = '''
+set -euo pipefail
+chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+chmod +x bin/dream-dungeon
+mkdir -p save scenes
+DUNGEON_PEACE=1 bin/dream-dungeon public 8666 save/save.json 4 > server.log 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; tail -5 server.log' EXIT
+for i in $(seq 90); do
+  kill -0 "$server"
+  if curl -sf --max-time 2 localhost:8666/ >/dev/null; then break; fi
+  sleep 2
+done
+curl -fsS --max-time 5 localhost:8666/ >/dev/null
+HASH='#shaders,full' STRICT_BROWSER=1 CHROME="$chrome" SIZE=1280,720 OUT=scenes timeout -k 10s 1500 node tools/look.mjs 8666 tools/scenes.mjs
+kill -0 "$server"
+shopt -s nullglob
+lit=(scenes/*-1lit.jpg)
+test "${#lit[@]}" -gt 0
+for f in "${lit[@]}"; do
+  test -s "$f"
+  test -s "${f%-1lit.jpg}-2dark.jpg"
+done
+'''
+
+[[jobs.scenes.artifacts]]
+name = "scenes"
+path = "scenes"
+
+# ------------------------------------------------------------------------------
+# Job: bundle (Signed ce://git release build-<sha12> after all 5 checks pass)
+# ------------------------------------------------------------------------------
+[jobs.bundle]
+name = "Bundle"
+workflow = "check"
+if = "ref == 'refs/heads/main' && !contains(commit.message, '[rooms]')"
+needs = ["build", "arm", "walk", "look", "scenes"]
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "node24"]
+preferred_nodes = ["debian", "foreman-ops-1"]
+timeout_secs = 900
+min_free_disk_gb = 6
+min_free_ram_gb = 4
+submodules = true
+capabilities = ["ci.run:execute", "git.repo:read", "git.release:publish"]
+
+[[jobs.bundle.downloads]]
+name = "server-linux"
+dest = "bin"
+
+[[jobs.bundle.downloads]]
+name = "server-arm"
+dest = "arm"
+
+[[jobs.bundle.steps]]
+id = "setup-ui"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.bundle.steps]]
+id = "assemble-and-publish-bundle"
+name = "Assemble standalone release bundle and publish signed build-<sha12> to ce://git"
+shell = "bash"
+run = '''
+set -euo pipefail
+mkdir -p out
+install -m755 bin/dream-dungeon out/dream-dungeon
+install -m755 arm/dream-dungeon out/dream-dungeon.aarch64
+test -s out/dream-dungeon
+test -s out/dream-dungeon.aarch64
+cp -r public out/public
+# Dereference only the UI and Harmony audio packages for the standalone release.
+rm -rf out/public/3d-ui
+cp -RL public/3d-ui out/public/3d-ui
+cp node_modules/3d-ui/LICENSE-* out/public/3d-ui/
+test ! -L out/public/3d-ui
+test -s out/public/3d-ui/index.js
+test -s out/public/3d-ui/finish.js
+rm -rf out/public/harmony-audio
+cp -RL public/harmony-audio out/public/harmony-audio
+cp node_modules/harmony-audio/LICENSE out/public/harmony-audio/
+test ! -L out/public/harmony-audio
+test -s out/public/harmony-audio/game-sfx.js
+test -s out/public/harmony-audio/game-ambience.js
+test -s out/public/harmony-audio/game-music.js
+test -s out/public/harmony-audio/emberwild-acoustics.js
+rm -rf out/public/*/.git
+test -s out/public/index.html
+test -s out/public/room-sound/index.js
+# Fetch pinned rooms release from ce://git (git.forge) with strict SHA-256 verification.
+t=$(cat tools/rooms)
+mkdir -p r
+ce cell call git.forge DownloadRelease \
+  "{\"repo\":\"leif/the-dungeon\",\"tag\":\"$t\",\"dest_dir\":\"$PWD/r\",\"verify_signature\":true}" \
+  --on debian
+rev=$(python3 -c 'import tomllib; print(tomllib.load(open("server/Cargo.toml", "rb"))["dependencies"]["vitruvian"]["rev"])')
+(
+  cd r
+  pin=$(cat ../tools/rooms.sha256)
+  printf '%s  rooms.sha256\n' "$pin" | sha256sum --check --strict -
+  sha256sum --check --strict rooms.sha256
+  test "$(cat vitruvian.rev)" = "$rev"
+  test "$(cat list.json)" = '["cave2","garden2","star2","cave1","brass1"]'
+  for f in list.json vitruvian.rev {cave2,garden2,star2,cave1,brass1}.vit.gz; do
+    test -s "$f"
+    grep -Fq "  $f" rooms.sha256
+  done
+  test "$(wc -l < rooms.sha256)" -eq 7
+)
+mkdir -p out/public/complex/designs
+cp r/list.json r/{cave2,garden2,star2,cave1,brass1}.vit.gz out/public/complex/designs/
+printf '%s\n' "$CE_COMMIT_SHA" > out/public/release.txt
+tar -czf bundle.tgz -C out .
+sha256sum bundle.tgz > bundle.sha256
+sha256sum -c bundle.sha256
+c=${CE_COMMIT_SHA:0:12}
+tgz_sha=$(cut -c1-64 bundle.sha256)
+sum_sha=$(sha256sum bundle.sha256 | cut -c1-64)
+ce cell call git.forge PublishRelease "{
+  \"repo\": \"leif/the-dungeon\",
+  \"tag\": \"build-$c\",
+  \"target_sha\": \"$CE_COMMIT_SHA\",
+  \"prerelease\": true,
+  \"title\": \"Build $c\",
+  \"notes\": \"What passed every ce://ci check for $CE_COMMIT_SHA.\",
+  \"assets\": [
+    {\"name\": \"bundle.tgz\", \"path\": \"$PWD/bundle.tgz\", \"sha256\": \"$tgz_sha\"},
+    {\"name\": \"bundle.sha256\", \"path\": \"$PWD/bundle.sha256\", \"sha256\": \"$sum_sha\"}
+  ]
+}" --on debian
+'''
+
+[[jobs.bundle.artifacts]]
+name = "bundle"
+path = "bundle.tgz"
+
+[[jobs.bundle.artifacts]]
+name = "bundle-sha256"
+path = "bundle.sha256"
+
+# ==============================================================================
+# WORKFLOW 2: DESIGNS (from .github/workflows/designs.yml)
+# ==============================================================================
+
+[workflows.designs]
+description = "Pack Vitruvian showroom designs, render pictures, run room trip simulation, and publish signed rooms-<sha12> release on [rooms] commits"
+on_push_branches = ["main"]
+on_push_paths = [
+  ".github/actions/verify-vitruvian/**",
+  "public/complex/vit/**",
+  "server/Cargo.toml",
+  "server/Cargo.lock",
+  "tools/vitruvian/**",
+  ".github/workflows/designs.yml",
+  "ce-ci.toml",
+]
+concurrency_group = "designs"
+jobs = ["designs_pack"]
+
+[jobs.designs_pack]
+name = "Designs Pack, Pictures & Rooms Release"
+workflow = "designs"
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "rust", "node24", "chromium", "zstd"]
+preferred_nodes = ["debian", "leif-desk"]
+timeout_secs = 2400
+min_free_disk_gb = 12
+min_free_ram_gb = 12
+submodules = false
+capabilities = ["ci.run:execute", "git.repo:read", "git.release:publish"]
+
+[[jobs.designs_pack.steps]]
+id = "verify-vitruvian"
+name = "Verify browser renderer modules against locked Vitruvian revision"
+shell = "bash"
+run = '''
+set -euo pipefail
+rev=$(cat tools/vitruvian/at)
+[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+test "$(cat tools/vitruvian/branch)" = main
+source="git+https://github.com/Leif-Rydenfalk/vitruvian?rev=$rev#$rev"
+manifest=$(cargo metadata --locked --format-version 1 --manifest-path server/Cargo.toml |
+  jq -er --arg src "$source" '[.packages[] | select(.name == "vitruvian" and .source == $src) | .manifest_path] | if length == 1 then .[0] else error("Vitruvian revision mismatch") end')
+upstream=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+test "$(git -C "$upstream" rev-parse HEAD)" = "$rev"
+for file in materials.js painter.js textures.js; do
+  git -C "$upstream" show "$rev:viewer/src/$file" | cmp - "public/complex/vit/$file"
+done
+git -C "$upstream" show "$rev:LICENSE" | cmp - public/complex/vit/LICENSE
+'''
+
+[[jobs.designs_pack.steps]]
+id = "pack-designs"
+name = "Pack Vitruvian designs from tools/vitruvian/ask"
+shell = "bash"
+run = '''
+set -euo pipefail
+mkdir -p out
+while read -r name seeds ask; do
+  [[ -n "$name" ]] || continue
+  cargo run --locked --release --manifest-path server/Cargo.toml --example pack -- "$PWD/out" "$seeds" "$ask" "$name"
+done < tools/vitruvian/ask
+zstd -q --rm out/*.vit
+'''
+
+[[jobs.designs_pack.steps]]
+id = "designs-pictures"
+name = "Render Vitruvian design pictures"
+shell = "bash"
+run = '''
+set -euo pipefail
+mkdir -p pictures public/complex/designs
+cp out/*.zst public/complex/designs/
+zstd -q -d --rm public/complex/designs/*.zst
+xargs -P 3 -L 1 sh -c 'python3 tools/picture.py "public/complex/index.html?d=designs/$1.vit&$2" "pictures/$0.jpg" || echo "FAILED $0"' < tools/vitruvian/look
+'''
+
+[[jobs.designs_pack.steps]]
+id = "designs-trip-sim"
+name = "A trip through the rooms (headless simulation)"
+shell = "bash"
+run = '''
+set -eo pipefail
+mkdir -p t/node_modules/three
+cp public/three.module.js public/three.core.js t/node_modules/three/
+echo '{"name":"three","type":"module","main":"three.module.js"}' > t/node_modules/three/package.json
+cp public/complex/ride.js t/ride.mjs
+cp public/complex/walk.js t/walk.mjs
+cp tools/vitruvian/trip.mjs t/
+files=()
+for name in cave2 garden2 star2 cave1 brass1; do
+  files+=("public/complex/designs/$name.vit")
+  test -s "public/complex/designs/$name.vit"
+done
+timeout 600 node --max-old-space-size=9000 t/trip.mjs "$PWD/t" "${files[@]}" 2>&1 | tee pictures/trip.txt
+test -s pictures/trip.txt
+if grep -Eq 'TRIP FAILED|NaN|Infinity' pictures/trip.txt; then
+  exit 1
+else
+  test "$?" -eq 1
+fi
+'''
+
+[[jobs.designs_pack.steps]]
+id = "publish-rooms-release"
+name = "Publish signed rooms-<sha12> release to ce://git when commit contains [rooms]"
+if = "contains(commit.message, '[rooms]')"
+shell = "bash"
+run = '''
+set -euo pipefail
+rev=$(python3 -c 'import tomllib; print(tomllib.load(open("server/Cargo.toml", "rb"))["dependencies"]["vitruvian"]["rev"])')
+mkdir -p r
+printf '%s\n' "$rev" > r/vitruvian.rev
+for n in cave2 garden2 star2 cave1 brass1; do
+  gzip -n -9 -c "public/complex/designs/$n.vit" > "r/$n.vit.gz"
+  gzip -t "r/$n.vit.gz"
+done
+echo '["cave2","garden2","star2","cave1","brass1"]' > r/list.json
+(cd r && sha256sum *) > rooms.sha256
+cat rooms.sha256
+c=${CE_COMMIT_SHA:0:12}
+assets_json=$(python3 - "$PWD" <<'PYEND'
+import hashlib, json, os, sys
+root = sys.argv[1]
+paths = [os.path.join(root, "rooms.sha256")] + sorted(
+    os.path.join(root, "r", f) for f in os.listdir(os.path.join(root, "r"))
+)
+out = []
+for p in paths:
+    h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    out.append({"name": os.path.basename(p), "path": p, "sha256": h})
+print(json.dumps(out))
+PYEND
+)
+ce cell call git.forge PublishRelease "{
+  \"repo\": \"leif/the-dungeon\",
+  \"tag\": \"rooms-$c\",
+  \"target_sha\": \"$CE_COMMIT_SHA\",
+  \"prerelease\": true,
+  \"title\": \"Rooms $c\",
+  \"notes\": \"Rooms built by Vitruvian $rev, after a trip through all of them.\",
+  \"assets\": $assets_json
+}" --on debian
+'''
+
+[[jobs.designs_pack.artifacts]]
+name = "designs-pictures"
+path = "pictures"
+when = "always"
+retention_days = 7
+
+[[jobs.designs_pack.artifacts]]
+name = "designs"
+path = "out"
+compression_level = 0
+if_no_files_found = "error"
+
+# ==============================================================================
+# WORKFLOW 3: TRIP (from .github/workflows/trip.yml)
+# ==============================================================================
+
+[workflows.trip]
+description = "Browser verification of joined rooms down a slide and with connection cut"
+on_push_branches = ["feature/**", "main"]
+on_push_paths = [
+  "public/complex/**",
+  "tools/rooms*",
+  "tools/picture.py",
+  ".github/workflows/trip.yml",
+  "ce-ci.toml",
+]
+concurrency_group = "trip-${ref}"
+jobs = ["trip"]
+
+[jobs.trip]
+name = "Trip (${matrix.name})"
+workflow = "trip"
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "chromium"]
+preferred_nodes = ["debian", "leif-desk"]
+timeout_secs = 900
+min_free_disk_gb = 4
+min_free_ram_gb = 4
+submodules = false
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[jobs.trip.matrix]
+fail_fast = false
+include = [
+  { name = "rides", ask = "trip=3" },
+  { name = "cut", ask = "trip=3&lose=2" },
+]
+
+[[jobs.trip.steps]]
+id = "fetch-verified-rooms"
+name = "Download pinned rooms from ce://git and verify SHA-256 checksums"
+shell = "bash"
+run = '''
+set -euo pipefail
+mkdir -p public/complex/designs pictures
+t=$(cat tools/rooms)
+ce cell call git.forge DownloadRelease \
+  "{\"repo\":\"leif/the-dungeon\",\"tag\":\"$t\",\"dest_dir\":\"$PWD/public/complex/designs\",\"verify_signature\":true}" \
+  --on debian
+cd public/complex/designs
+test "$(sha256sum < rooms.sha256 | cut -c1-64)" = "$(cat ../../../tools/rooms.sha256)"
+sha256sum -c rooms.sha256
+'''
+
+[[jobs.trip.steps]]
+id = "browser-trip"
+name = "Run browser trip (${matrix.name})"
+shell = "bash"
+run = 'cd public && WAIT=2400 python3 ../tools/picture.py "complex/index.html?${matrix.ask}" "../pictures/${matrix.name}.jpg"'
+
+[[jobs.trip.artifacts]]
+name = "trip-${matrix.name}"
+path = "pictures"
+when = "always"

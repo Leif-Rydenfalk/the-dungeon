@@ -258,7 +258,7 @@ export function step(b, inp, dt, w) {
     else { b.v[1] = 0; d[1] = 0; }
     if (b.cool <= 0 && capture(b)) return;
   }
-  if (!b.ground && b.v[1] < 0 && w.gone(b.p) && !b.crossing) {
+  if (!b.ground && b.v[1] < -6 && w.gone(b.p) && !b.crossing) {
     b.crossing = true;
     const dest = w.poolExit(b.p, inp.level || 1);
     if (dest) {

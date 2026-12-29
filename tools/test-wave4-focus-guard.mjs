@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict';
 import {
   FocusGuard,
+  bindGameMouse,
+  readCrouch,
   createFocusGuard,
   attachFocusGuard,
   DEFAULT_FIRE_GUARD_MS,
@@ -437,6 +439,55 @@ test('iPadOS touch mode works without pointer lock while preserving blur & pause
   fg.onBlur({ now: 20400 });
   assert.equal(fg.paused, true);
   assert.equal(fg.canFire({ now: 21000, locked: false }), false);
+});
+
+test('hybrid ignores touch-generated mouse events and counts relative motion once', () => {
+  const win = makeEventTarget(), seen = [];
+  let locked = false;
+  bindGameMouse(win, true, () => locked, () => seen.push('down'), e => seen.push(e.movementX), () => seen.push('up'));
+  const mouse = { pointerType: 'mouse', movementX: 4 };
+  for (const kind of ['down', 'move', 'up']) {
+    win.dispatch('pointer' + kind, { pointerType: 'touch' });
+    win.dispatch('pointer' + kind, { ...mouse, sourceCapabilities: { firesTouchEvents: true } });
+    win.dispatch('mouse' + kind, {});
+  }
+  assert.deepEqual(seen, []);
+  win.dispatch('pointerdown', mouse);
+  win.dispatch('pointermove', mouse);
+  win.dispatch('mousemove', mouse);
+  locked = true;
+  win.dispatch('pointermove', mouse);
+  win.dispatch('mousemove', { movementX: 10 });
+  win.dispatch('pointermove', { ...mouse, button: 0, buttons: 2 });
+  assert.deepEqual(seen, ['down', 4, 10, 'up']);
+  win.dispatch('pointercancel', mouse);
+  assert.deepEqual(seen, ['down', 4, 10, 'up', 'up']);
+});
+
+test('desktop keeps native mouse events', () => {
+  const win = makeEventTarget(), seen = [];
+  bindGameMouse(win, false, () => false, () => seen.push('down'), () => seen.push('move'), () => seen.push('up'));
+  for (const kind of ['down', 'move', 'up']) win.dispatch('mouse' + kind);
+  assert.deepEqual(seen, ['down', 'move', 'up']);
+});
+
+test('crouching before trade keeps the shop open until another duck press', () => {
+  const input = {}, prev = {}, taps = { duck: true, duckTap: true };
+  readCrouch(input, prev, false, taps);
+  assert.equal(taps.duckTap, false);
+  readCrouch(input, prev, false, taps);
+  assert.equal(input.duck, true);
+  assert.equal(input.dismissShop, false);
+  taps.duckTap = true;
+  readCrouch(input, prev, false, taps);
+  assert.equal(input.dismissShop, true);
+  assert.equal(input.duck, true);
+  readCrouch(input, prev, true);
+  readCrouch(input, prev, true);
+  assert.equal(input.dismissShop, false);
+  readCrouch(input, prev, false);
+  readCrouch(input, prev, true);
+  assert.equal(input.dismissShop, true);
 });
 
 console.log(`\nALL ${passed} WAVE-4 FOCUS GUARD TESTS PASSED (${FOCUS_GUARD_VERSION})`);

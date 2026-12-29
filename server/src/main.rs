@@ -736,12 +736,13 @@ impl Shop {
         let s = Arc::new(Shop { seed: w["seed"].as_str().unwrap_or("").into(), world, list_set: list.iter().copied().collect(), list, hot: Default::default(), sides, at: Mutex::new(if disk.is_some() { kept } else { HashMap::new() }), done: Default::default(), busy: Default::default(), disk, end: Mutex::new(end), file, stop: Default::default() });
         if full { println!("every room was already lit"); return s }
         // near the start of each level first, one quiet thread less than the machine has
-        let mut order: Vec<_> = s.list.clone(); let sp: Vec<V3> = w["spawns"].as_array().unwrap().iter().map(|p| v3(&p["p"])).collect(); order.sort_by_key(|b| sp.iter().enumerate().map(|(i, p)| (len(sub([b.0 as f32*12.0+6.0, b.1 as f32*12.0+4.0, b.2 as f32*12.0+6.0], *p)) as i32)+i as i32*25).min().unwrap()); let q = Arc::new(Mutex::new(order.into_iter())); let total = s.list.len(); for k in 0..(n/2).max(1) { let (s, q) = (s.clone(), q.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let mut e = bake::Eye::new(&s.world); loop { if s.stop.load(std::sync::atomic::Ordering::Relaxed) { return } let Some(b) = q.lock().unwrap_or_else(|e| e.into_inner()).next() else { println!("all rooms lit in {:?}", t.elapsed()); return }; let w = std::time::Instant::now(); s.make(&mut e, b); if k == 0 { let d = s.at.lock().unwrap_or_else(|e| e.into_inner()).len()+s.done.lock().unwrap_or_else(|e| e.into_inner()).len(); if d%200 < 2 { println!("{d} of {total} rooms lit") } } std::thread::sleep(w.elapsed()/4); } }); } s }
+        let mut order: Vec<_> = s.list.clone(); let sp: Vec<V3> = w["spawns"].as_array().unwrap().iter().map(|p| v3(&p["p"])).collect(); order.sort_by_key(|b| sp.iter().enumerate().map(|(i, p)| (len(sub([b.0 as f32*12.0+6.0, b.1 as f32*12.0+4.0, b.2 as f32*12.0+6.0], *p)) as i32)+i as i32*25).min().unwrap()); let q = Arc::new(Mutex::new(order.into_iter())); let total = s.list.len(); for k in 0..(n/2).max(1) { let (s, q) = (s.clone(), q.clone()); std::thread::spawn(move || { let t = std::time::Instant::now(); let mut e = bake::Eye::new(&s.world); loop { if s.stop.load(std::sync::atomic::Ordering::Acquire) { return } let Some(b) = q.lock().unwrap_or_else(|e| e.into_inner()).next() else { println!("all rooms lit in {:?}", t.elapsed()); return }; let w = std::time::Instant::now(); s.make(&mut e, b); if k == 0 { let d = s.at.lock().unwrap_or_else(|e| e.into_inner()).len()+s.done.lock().unwrap_or_else(|e| e.into_inner()).len(); if d%200 < 2 { println!("{d} of {total} rooms lit") } } std::thread::sleep(w.elapsed()/4); } }); } s }
     /// where every lit room is in the file, without reading the rooms themselves
     fn index(file: &std::path::Path, want: usize) -> Option<(HashMap<(i32, i32, i32), (u64, usize)>, Vec<u8>, u64)> { use std::os::unix::fs::FileExt; let f = std::fs::File::open(file).ok()?; let size = f.metadata().ok()?.len(); let mut h = [0u8; 16]; f.read_exact_at(&mut h[..4], 0).ok()?; let i = |h: &[u8], o: usize| i32::from_le_bytes(h[o..o+4].try_into().unwrap()); if i(&h, 0) as usize != want { return None } let mut ks = vec![0; want]; f.read_exact_at(&mut ks, 4).ok()?; let (mut o, mut m) = (4+want as u64, HashMap::new()); while o+16 <= size { f.read_exact_at(&mut h, o).ok()?; let l = i(&h, 12) as u64; if l == 0 || o+16+l > size { break } m.insert((i(&h, 0), i(&h, 4), i(&h, 8)), (o+16, l as usize)); o += 16+l; } Some((m, ks, o)) }
     /// the file the rooms are written to, open at its end. What a crash left half written is cut off
     fn shelf(file: &std::path::Path, sides: &[u8], end: u64) -> std::io::Result<(std::fs::File, u64)> { use std::os::unix::fs::FileExt; let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)?; f.set_len(end)?; if end > 0 { return Ok((f, end)) } let mut h = (sides.len() as i32).to_le_bytes().to_vec(); h.extend(sides); f.write_all_at(&h, 0)?; Ok((f, h.len() as u64)) }
-    fn store(&self, b: (i32, i32, i32), v: &Arc<Vec<u8>>) { use std::os::unix::fs::FileExt; let z = { let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(v.len()/2), flate2::Compression::fast()); match std::io::Write::write_all(&mut e, v).and_then(|_| e.finish()) { Ok(z) => z, Err(_) => vec![] } }; let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner()); if let (Some(f), false) = (&self.disk, z.is_empty()) { let mut o = Vec::with_capacity(16+z.len()); for i in [b.0, b.1, b.2, z.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(&z); if f.write_all_at(&o, *end).is_ok() { self.at.lock().unwrap_or_else(|e| e.into_inner()).insert(b, (*end+16, z.len())); *end += o.len() as u64; return } } drop(end); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); }
+    fn store(&self, b: (i32, i32, i32), v: &Arc<Vec<u8>>) { use std::os::unix::fs::FileExt; let z = { let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(v.len()/2), flate2::Compression::fast()); match std::io::Write::write_all(&mut e, v).and_then(|_| e.finish()) { Ok(z) => z, Err(_) => vec![] } }; let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner()); if self.stop.load(std::sync::atomic::Ordering::Acquire) { return }
+        if let (Some(f), false) = (&self.disk, z.is_empty()) { let mut o = Vec::with_capacity(16+z.len()); for i in [b.0, b.1, b.2, z.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(&z); if f.write_all_at(&o, *end).is_ok() { self.at.lock().unwrap_or_else(|e| e.into_inner()).insert(b, (*end+16, z.len())); *end += o.len() as u64; return } } drop(end); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); }
     // Most recent at the back. A single short queue keeps recency and data
     // under one lock, with no second index or accumulating access records.
     fn cached(hot: &mut HotBlocks, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> {
@@ -776,11 +777,11 @@ impl Shop {
         let _mine = Mine(self, b); let v = Arc::new(e.block(b.0, b.1, b.2)); self.store(b, &v); v }
 }
 /// the lit rooms of every dungeon in use. Games with the same dungeon share them.
-pub struct Shops { dir: PathBuf, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, warm: Mutex<Vec<u64>>, warming: Mutex<Option<u64>>, dug: std::sync::atomic::AtomicBool, stopping: std::sync::atomic::AtomicBool }
+pub struct Shops { dir: PathBuf, open_gate: Mutex<()>, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, warm: Mutex<Vec<u64>>, warming: Mutex<Option<u64>>, dug: std::sync::atomic::AtomicBool, stopping: std::sync::atomic::AtomicBool }
 const POOL: usize = 2; // whole dungeons ready to walk into, keeping peak RAM safely below cgroup limits
 impl Shops {
     fn new(dir: PathBuf) -> Arc<Self> {
-        Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), warm: Default::default(), warming: Default::default(), dug: Default::default(), stopping: Default::default() })
+        Arc::new(Shops { dir, open_gate: Mutex::new(()), open: Default::default(), pool: Default::default(), warm: Default::default(), warming: Default::default(), dug: Default::default(), stopping: Default::default() })
     }
     fn stop(&self) {
         self.stopping.store(true, std::sync::atomic::Ordering::Release);
@@ -865,65 +866,81 @@ impl Shops {
         }
         let shop = self.open_level(lvl);
         while !shop.ready() {
-            if self.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
+            if self.stopping.load(std::sync::atomic::Ordering::Acquire)
+                || shop.stop.load(std::sync::atomic::Ordering::Acquire) { return }
             std::thread::sleep(Duration::from_secs(1))
         }
-        let mut p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        if !p.contains(&s) { p.push(s) }
-        while p.len() > POOL {
-            let old = p.remove(0);
-            if let Some(o) = self.open.lock().unwrap_or_else(|e| e.into_inner()).remove(&old.to_string()) {
-                o.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = std::fs::remove_file(&o.file);
-            }
-        }
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire)
+            || shop.stop.load(std::sync::atomic::Ordering::Acquire)
+            || !self.cached(&shop.seed).is_some_and(|current| Arc::ptr_eq(&shop, &current)) { return }
+        if !pool.contains(&s) { pool.push(s) }
+        while pool.len() > POOL { pool.remove(0); }
     }
+
+    fn cached(&self, seed: &str) -> Option<Arc<Shop>> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).get(seed).cloned()
+    }
+
     fn open_level(&self, w: Value) -> Arc<Shop> {
-        let seed = w["seed"].as_str().unwrap_or("").to_string();
-        if let Some(s) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(&seed) { return s.clone() }
-        // Evict excess cached Shops BEFORE allocating a new bake::World so peak RAM never exceeds POOL.
-        // Lock order: `pool` -> `open` (matches `Shops::light`).
-        if coded() {
-            let p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-            let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner());
-            if o.len() >= POOL {
-                let victim = p.iter().map(|s| s.to_string()).find(|k| k != &seed && o.contains_key(k))
-                    .or_else(|| o.keys().find(|k| *k != &seed).cloned());
-                if let Some(v) = victim {
-                    if let Some(old) = o.remove(&v) {
-                        old.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
+        let seed = w["seed"].as_str().unwrap_or("").to_owned();
+        self.open_seed(|| seed.clone(), || w)
+    }
+
+    // Only cold requests serialize. Recheck before copying the layout or allocating a world.
+    fn open_seed(&self, current: impl Fn() -> String, level: impl FnOnce() -> Value) -> Arc<Shop> {
+        if let Some(shop) = self.cached(&current()) { return shop }
+        let _gate = self.open_gate.lock().unwrap_or_else(|e| e.into_inner());
+        // The game can reset during a wait for another world to finish loading.
+        let seed = current();
+        if let Some(shop) = self.cached(&seed) { return shop }
+        let w = level();
+        // A game can switch levels between the fast lookup and the snapshot.
+        // Reuse the new level's writer before evicting any resident world.
+        let actual = w["seed"].as_str().unwrap_or("");
+        if actual != seed.as_str() {
+            if let Some(shop) = self.cached(actual) { return shop }
+        }
+        let victim = {
+            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            let capacity = if coded() { POOL } else { 1 };
+            if open.len() >= capacity {
+                let key = pool.iter().map(u64::to_string).find(|k| open.contains_key(k))
+                    .or_else(|| open.keys().next().cloned()).expect("nonempty shop cache");
+                if let Ok(id) = key.parse::<u64>() { pool.retain(|n| *n != id); }
+                open.remove(&key)
+            } else { None }
+        };
+        if let Some(old) = victim {
+            old.stop.store(true, std::sync::atomic::Ordering::Release);
+            // Finish any ongoing shelf write. Late workers check stop under this same lock.
+            let _end = old.end.lock().unwrap_or_else(|e| e.into_inner());
+            // Only unlink the evicted derived shelf when it still names our open inode.
+            use std::os::unix::fs::MetadataExt;
+            if let (Some(owned), Ok(path)) = (
+                old.disk.as_ref().and_then(|f| f.metadata().ok()), old.file.symlink_metadata()
+            ) {
+                if path.is_file() && (path.dev(), path.ino()) == (owned.dev(), owned.ino()) {
+                    let _ = std::fs::remove_file(&old.file);
                 }
             }
         }
-        let s = Shop::open(&w, &self.dir);
-        let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = o.get(&s.seed) {
-            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            return existing.clone();
+        let shop = Shop::open(&w, &self.dir);
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            shop.stop.store(true, std::sync::atomic::Ordering::Release);
         }
-        if !coded() { for (_, old) in o.drain() { old.stop.store(true, std::sync::atomic::Ordering::Relaxed) } }
-        o.insert(s.seed.clone(), s.clone());
-        s
+        open.insert(shop.seed.clone(), shop.clone());
+        shop
     }
     fn get(&self, g: &App) -> Arc<Shop> {
-        let w = {
-            let g = hold(g);
-            let s = g.lvl["seed"].as_str().unwrap_or("");
-            if let Some(shop) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(s) { return shop.clone() }
-            g.lvl.clone()
-        };
-        self.open_level(w)
+        self.open_seed(|| hold(g).lvl["seed"].as_str().unwrap_or("").to_owned(), || hold(g).lvl.clone())
     }
     async fn get_async(self: &Arc<Self>, g: &App) -> Arc<Shop> {
-        let w = {
-            let g = hold(g);
-            let s = g.lvl["seed"].as_str().unwrap_or("");
-            if let Some(shop) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(s) { return shop.clone() }
-            g.lvl.clone()
-        };
-        let me = self.clone();
-        tokio::task::spawn_blocking(move || me.open_level(w)).await.expect("open shop")
+        if let Some(shop) = self.cached(hold(g).lvl["seed"].as_str().unwrap_or("")) { return shop }
+        let (me, game) = (self.clone(), g.clone());
+        tokio::task::spawn_blocking(move || me.get(&game)).await.expect("open shop")
     }
 }
 /// the world a request is about, and the address its join code shows
@@ -1045,6 +1062,52 @@ async fn main() {
 #[cfg(test)]
 mod progression_tests {
     use super::*;
+
+    #[test]
+    fn concurrent_shop_requests_build_one_world_and_hits_skip_the_gate() {
+        use std::sync::{Barrier, atomic::{AtomicUsize, Ordering}};
+        let dir = std::env::temp_dir().join(format!("dungeon-cold-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let shops = Shops::new(dir.clone());
+        let builds = AtomicUsize::new(0);
+        let start = Barrier::new(8);
+        let opened = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|_| scope.spawn(|| {
+                start.wait();
+                shops.open_seed(|| "42".to_owned(), || {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    json!({"seed":"42","rooms":[],"cuts":[],"solids":[],"decor":[],
+                        "slides":[],"panels":[],"points":[],"mass":[],"spawns":[]})
+                })
+            })).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        assert!(opened.iter().all(|s| Arc::ptr_eq(s, &opened[0])));
+        let reads = std::cell::Cell::new(0);
+        let hit_after_reset = shops.open_seed(|| {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 { "41".to_owned() } else { "42".to_owned() }
+        }, || panic!("existing world should not be cloned"));
+        assert!(Arc::ptr_eq(&hit_after_reset, &opened[0]));
+        let switched = shops.open_seed(|| "41".to_owned(), || json!({"seed":"42"}));
+        assert!(Arc::ptr_eq(&switched, &opened[0]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = shops.clone();
+        let gate = shops.open_gate.lock().unwrap();
+        let reader = std::thread::spawn(move || {
+            let _ = tx.send(other.open_seed(|| "42".to_owned(), || panic!("cache miss")));
+        });
+        let hit = rx.recv_timeout(Duration::from_secs(3));
+        drop(gate);
+        reader.join().unwrap();
+        assert!(Arc::ptr_eq(&hit.expect("cached read waited for a cold bake"), &opened[0]));
+        let file = opened[0].file.clone();
+        drop(opened);
+        drop(shops);
+        if file.exists() { std::fs::remove_file(file).unwrap(); }
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn shop_hot_is_bounded_and_evicted_blocks_reload_from_disk() {

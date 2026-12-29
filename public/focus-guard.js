@@ -612,3 +612,36 @@ export function attachFocusGuard({
 
   return { guard: fg, detach, requestLock, exitLock };
 }
+
+
+// On hybrids a tap can emit a complete compatibility mouse sequence. Only
+// accept actual mouse pointers there. Keep native relative motion under lock.
+export function bindGameMouse(win, hybrid, locked, down, move, up) {
+  if (!hybrid) {
+    win.addEventListener('mousedown', down);
+    win.addEventListener('mousemove', move);
+    win.addEventListener('mouseup', up);
+    return;
+  }
+  const mouseOnly = fn => e => {
+    if (e.pointerType === 'mouse' && !e.sourceCapabilities?.firesTouchEvents) fn(e);
+  };
+  win.addEventListener('pointerdown', mouseOnly(down));
+  win.addEventListener('pointermove', mouseOnly(e => {
+    // A chorded mouse reports intermediate button releases as pointermove.
+    if (e.button === 0 && !(e.buttons & 1)) up(e);
+    if (!locked()) move(e);
+  }));
+  win.addEventListener('mousemove', e => { if (locked() && !e.sourceCapabilities?.firesTouchEvents) move(e); });
+  win.addEventListener('pointerup', mouseOnly(up));
+  win.addEventListener('pointercancel', mouseOnly(up));
+}
+
+// A held crouch is posture. Only a new press dismisses a shop, including
+// the second tap of a touch toggle that would otherwise stand the player up.
+export function readCrouch(input, prev, held, taps) {
+  input.duck = !!(held || taps?.duck);
+  input.dismissShop = !!((held && !prev.duckHeld) || taps?.duckTap);
+  prev.duckHeld = !!held;
+  if (taps) taps.duckTap = false;
+}

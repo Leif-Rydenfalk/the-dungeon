@@ -27,9 +27,10 @@ export class PauseController extends PauseBinding {
     const visible = () => { if (!doc.hidden) this.restoreVisibility(performance.now()); };
     // main.js forwards mouseup without the MouseEvent. Preserve the button
     // state from capture so right-button release cannot clear a held primary.
-    const buttons = event => { if (event.isPrimary !== false) this.primaryDown = !!(event.buttons & 1); };
-    const release = event => { buttons(event); this.onMouseUp(event); };
-    const cancel = event => { if (event.isPrimary !== false) this.primaryDown = false; };
+    const mouse = e => (!e.pointerType || e.pointerType === 'mouse') && e.isPrimary !== false && !e.sourceCapabilities?.firesTouchEvents;
+    const buttons = event => { if (mouse(event)) this.primaryDown = !!(event.buttons & 1); };
+    const release = event => { if (!mouse(event)) return; buttons(event); this.onMouseUp(event); };
+    const cancel = event => { if (mouse(event)) this.primaryDown = false; };
     win?.addEventListener?.('pointerdown', buttons, true);
     win?.addEventListener?.('pointercancel', cancel, true);
     win?.addEventListener?.('mousedown', buttons, true);
@@ -60,6 +61,16 @@ export class PauseController extends PauseBinding {
       win?.removeEventListener?.('focus', restore);
       doc?.removeEventListener?.('visibilitychange', visible);
     };
+  }
+  // A release outside the window may never arrive. The pause FSM keeps
+  // its release and resume guards, but the old physical button is unknown.
+  onBlur(opts) {
+    this.primaryDown = false;
+    return super.onBlur(opts);
+  }
+  onVisibilityHidden(opts) {
+    this.primaryDown = false;
+    return super.onVisibilityHidden(opts);
   }
   onMouseUp(event) {
     if (!this.primaryDown) super.onMouseUp(event);

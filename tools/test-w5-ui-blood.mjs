@@ -184,6 +184,17 @@ for (let time = 850; time < 3050; time += 100) {
 events.get('pointerup')({ button: 0, buttons: 0 });
 pc.guardWeapon(held, 3050);
 assert.ok(held.cd <= .1);
+events.get('pointerdown')({ pointerType: 'mouse', buttons: 1 });
+pc.onBlur({ now: 3100, inGame: true });
+assert.equal(pc.primaryDown, false);
+pc.restoreFocus(3200);
+assert.equal(pc.resume(3300), true);
+const padAfterBlur = { cd: 0 };
+pc.guardWeapon(padAfterBlur, 3301);
+assert.ok(padAfterBlur.cd > 0, 'resume still guards against accidental fire');
+padAfterBlur.cd = 0;
+pc.guardWeapon(padAfterBlur, 4300);
+assert.equal(padAfterBlur.cd, 0, 'missing mouseup must not block a gamepad');
 pc.dispose();
 assert.equal(events.size, 0);
 const pad = { cd: -1 }, auto = { cd: 0, rel: 1.5 }, busy = { cd: .82 };

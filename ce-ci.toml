@@ -371,6 +371,9 @@ node tools/test-wave4-crisp-ui.mjs
 node tools/test-wave4-harmony-070.mjs
 node tools/test-wave4-blood-wasm.mjs
 node tools/test-wave4-blood-world-wasm.mjs
+node tools/test-w5-ui-blood.mjs
+node tools/test-w5-vfx-blood.mjs
+node tools/test-w5-bridge-blood.mjs
 """
 
 [[jobs.wave4.steps]]
@@ -734,6 +737,8 @@ test -s out/public/index.html
 test -s out/public/room-sound/index.js
 test -s out/public/dungeon-blood.wasm
 test -s out/public/dungeon-world-blood.wasm
+test -s out/public/dungeon-hud-blood.wasm
+test -s out/public/dungeon-vfx-blood.wasm
 for mod in netcode.js trana-share.js wave4-bridge.js focus-guard.js crisp-ui-overlay.js blood-engine.js blood-world.js; do
   test -s "out/public/$mod"
   node --check "out/public/$mod"

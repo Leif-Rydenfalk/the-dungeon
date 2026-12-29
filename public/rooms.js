@@ -23,6 +23,36 @@ export function resolveMemoryTier(opts = {}) {
   return MEMORY_TIERS.high;
 }
 
+// Keep resident and in-flight keys in the same budget as new requests. A
+// camera gets one unique block per round, in breadth-first order. Only walk
+// speculative viewpoints if the current cameras leave spare capacity.
+export function planBlocks(wanted, limit, sides, cameras, visibleFrom, previews = []) {
+  wanted.clear();
+  function take(lists, inView) {
+    const cursors = lists.map(m => m.keys());
+    let more = true;
+    while (more && wanted.size < limit) {
+      more = false;
+      for (let i = 0; i < cursors.length && wanted.size < limit; i++) {
+        const view = inView && cameras[i][2];
+        for (let item = cursors[i].next(); !item.done; item = cursors[i].next()) {
+          const key = item.value;
+          if (!sides.has(key) || wanted.has(key) || (view && !view.has(key))) continue;
+          wanted.set(key, lists[i].get(key));
+          more = true;
+          break;
+        }
+      }
+    }
+  }
+  const gather = ([p, r]) => visibleFrom(p, null, r);
+  const primary = cameras.map(gather);
+  take(primary, true);
+  if (wanted.size < limit && cameras.some(c => c[2])) take(primary, false);
+  if (wanted.size < limit && previews.length) take(previews.map(gather), false);
+  return wanted;
+}
+
 export function estimateGeometryBytes(geo) {
   if (!geo || typeof geo !== 'object') return 0;
   let bytes = 0;
@@ -587,7 +617,7 @@ export class MemoryGovernor {
   }
 
   // Synchronize with an external live Map of world blocks (such as main.js's `blocks`)
-  syncExternalBlocks(blocks, scene, wallsSet, activePositions = []) {
+  syncExternalBlocks(blocks, scene, wallsSet, activePositions = [], wanted = null) {
     if (!(blocks instanceof Map)) return 0;
     // 1. Clean up governor entries that were removed externally
     for (const entry of [...this.entries.values()]) {
@@ -601,9 +631,9 @@ export class MemoryGovernor {
       if (!e || !e.done) continue;
       const id = 'block:' + k;
       const parts = Array.isArray(e.parts) ? e.parts : [];
-      let vis = false;
-      for (let i = 0; i < parts.length; i++) if (parts[i]?.visible) { vis = true; break; }
-      if (!vis && activePositions.length && e.b) {
+      let vis = wanted ? wanted.has(k) : false;
+      if (!wanted) for (let i = 0; i < parts.length; i++) if (parts[i]?.visible) { vis = true; break; }
+      if (!wanted && !vis && activePositions.length && e.b) {
         const bx = e.b[0] * 12 + 6, by = e.b[1] * 12 + 4, bz = e.b[2] * 12 + 6;
         for (let i = 0; i < activePositions.length; i++) {
           const p = activePositions[i];
@@ -625,6 +655,7 @@ export class MemoryGovernor {
           },
         });
       }
+      // Prefer the complete camera plan over the last split-screen render pass.
       if (vis) {
         activeIds.add(id);
         this.touch(id);
@@ -1149,7 +1180,7 @@ export class Rooms {
     // Periodic adaptive VRAM & block LRU governance (every ~12 frames on compact, ~30 frames on high)
     const govEvery = this.tier === 'compact' ? 12 : 30;
     if (blocks instanceof Map && (++this._govTick % govEvery === 0)) {
-      this.governor.syncExternalBlocks(blocks, this.g.scene, this.walls, at);
+      this.governor.syncExternalBlocks(blocks, this.g.scene, this.walls, at, this.wantedBlocks);
     }
 
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();

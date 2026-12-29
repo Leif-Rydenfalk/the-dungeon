@@ -633,6 +633,52 @@ check('2019 iPad Memory Governor enforces <=48MB / <=100 blocks with 0 leaks acr
   smallGov.disposeAll();
   assert.equal(smallDisposed, 180, 'All 180 small block geometries must be disposed with 0 leaks');
 
+  // A stationary camera in a chamber larger than the compact cache must
+  // stop requesting blocks. Count unfinished requests as resident too.
+  const chamber = new Map(Array.from({ length: 130 }, (_, i) => ['cell' + i, [i, 0, 0]]));
+  const live = new Map(), wanted = new Map();
+  let requests = 0, previews = 0;
+  const gather = p => { if (p === 'preview') previews++; return chamber; };
+  function streamTick(view) {
+    ROOMS.planBlocks(wanted, smallGov.limits.maxBlocks, chamber,
+      [['player', 54, view]], gather, [['preview', 26]]);
+    let sent = 0;
+    for (const [k, b] of wanted) {
+      if (live.has(k)) continue;
+      if (sent++ === 12) break;
+      live.set(k, { b, done: false, parts: [{ visible: true }] });
+      requests++;
+    }
+    smallGov.syncExternalBlocks(live, null, null, [], wanted);
+  }
+  for (let i = 0; i < 32; i++) {
+    streamTick(null);
+    if (i % 2) for (const e of live.values()) e.done = true;
+  }
+  assert.equal(requests, 100);
+  assert.equal(live.size, 100);
+  assert.equal(previews, 0);
+  // A changed frustum should replace a speculative block only once.
+  const turn = new Set(['cell0', 'cell129']);
+  streamTick(turn);
+  live.get('cell129').done = true;
+  streamTick(turn);
+  streamTick(turn);
+  assert.equal(requests, 101);
+  assert.equal(live.size, 100);
+  assert.ok(live.has('cell0') && live.has('cell129') && !live.has('cell99'));
+  smallGov.disposeAll();
+
+  // Two overlapping cameras share keys and alternate unique picks.
+  ROOMS.planBlocks(wanted, 4, chamber, [
+    ['first', 48, new Set(['cell0', 'cell1', 'cell2'])],
+    ['second', 48, new Set(['cell0', 'cell8', 'cell9'])],
+  ], gather);
+  assert.deepEqual([...wanted.keys()], ['cell0', 'cell8', 'cell1', 'cell9']);
+  ROOMS.planBlocks(wanted, 2, chamber, [['first', 48]],
+    p => p === 'first' ? new Map([['cell42', [42, 0, 0]]]) : chamber, [['preview', 26]]);
+  assert.deepEqual([...wanted.keys()], ['cell42', 'cell0']);
+
   // Also verify standard (140 MB) & high (260 MB) tier presets
   assert.equal(resolveMemoryTier('standard').maxVramBytes, 140 * 1024 * 1024);
   assert.equal(resolveMemoryTier('high').maxVramBytes, 260 * 1024 * 1024);

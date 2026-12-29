@@ -289,3 +289,33 @@ for (let j = 0; j < 3; j++) {
 assert.equal(bw.raw.memory.buffer.byteLength, memory);
 console.log('PASS speaker ns/call (three trials)', trials, 'stable linear memory', memory);
 console.log('Wave 5 Blood bridge PASS', getBloodTelemetry());
+
+// Exercise the actual snapshot reconciliation without creating a GPU context.
+{
+  const { runInNewContext } = await import('node:vm');
+  const js = await readFile(new URL('../public/main.js', import.meta.url), 'utf8');
+  const start = js.indexOf('function removeCrate('), end = js.indexOf('function applyWorld(', start);
+  assert.ok(start >= 0 && end > start);
+  const crateM = new Map(), statics = [];
+  let disposed = 0;
+  const sync = runInNewContext(js.slice(start, end) + '\nsyncCrates', {
+    crateM, statics, touched() {},
+    place(m) { statics.push({ m }); return m; },
+    crateMesh([x,y,z]) { return { position: {x,y,z}, dispose() { disposed++; } }; },
+  });
+  const a = { id: 8, p: [1,2,3] }, b = { id: 9, p: [2,3,4] };
+  sync([a,b]);
+  const first = crateM.get(8);
+  sync([a,b]);
+  assert.equal(crateM.get(8), first);
+  assert.equal(disposed, 0);
+  sync([a]);
+  assert.equal(crateM.has(9), false);
+  assert.equal(statics.length, 1);
+  sync([{ ...a, p: [3,2,1] }]);
+  assert.notEqual(crateM.get(8), first);
+  sync([]);
+  sync([]);
+  assert.equal(statics.length, 0);
+  assert.equal(disposed, 3);
+}

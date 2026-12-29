@@ -676,7 +676,11 @@ runTest('Wrist #9.2 — Heading-up radar projection, ▲/▼ vertical arrows, pi
 // TEST 9: PauseController 250ms & mouseup Fire-Suppression Guard
 // ===========================================================================
 runTest('Menu #9.3 — PauseController preserves 250ms & mouseup fire-suppression guard', () => {
-  const pc = new PauseController({ guardMs: 250 });
+  const events = new Map();
+  const pc = new PauseController({ guardMs: 250, window: {
+    addEventListener(name, fn) { events.set(name, fn); },
+    removeEventListener(name) { events.delete(name); },
+  } });
   assert.equal(pc.guardMs, 250);
   assert.equal(pc.paused, false);
 
@@ -694,7 +698,12 @@ runTest('Menu #9.3 — PauseController preserves 250ms & mouseup fire-suppressio
   assert.equal(pc.canFire({ now: 1600, touch: true, locked: false }), false);
   assert.equal(pc.canFire({ now: 1900, touch: true, locked: false }), true, 'Touch resumes without a synthetic mouseup');
   assert.equal(pc.canFire({ now: 1900, inGame: true, locked: true }), false, 'Must suppress fire until mouseup');
-  pc.onMouseUp();
+  events.get('pointerdown')({ pointerType: 'mouse', buttons: 1 });
+  for (const pointerType of ['touch', 'pen']) {
+    events.get('pointerup')({ pointerType, buttons: 0, button: 0 });
+    assert.equal(pc.canFire({ now: 1900, locked: true }), false, 'Only mouse release can clear the held primary');
+  }
+  events.get('pointerup')({ pointerType: 'mouse', buttons: 0, button: 0 });
   assert.equal(pc.canFire({ now: 1900, inGame: true, locked: true }), true, 'Fire allowed after guard + mouseup + locked');
 
   // Re-acquiring pointer lock on click must consume click & never fire
@@ -702,6 +711,8 @@ runTest('Menu #9.3 — PauseController preserves 250ms & mouseup fire-suppressio
   assert.equal(click.consumed, true);
   assert.equal(click.allowFire, false);
   assert.equal(click.action, 'reacquire-lock');
+  pc.dispose();
+  assert.equal(events.size, 0);
 });
 
 // ===========================================================================

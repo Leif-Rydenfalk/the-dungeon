@@ -458,7 +458,6 @@ export class Wrist {
     this.paPulse = pa ? hud.bh_pulse(now, 960) : 0;
     if (this.hudLayer) {
       this.local ??= globalThis.__dd?.locals?.find(player => player.wr === this);
-      if (this.local) globalThis.__dd?.pause?.guardWeapon?.(this.local, now);
       this.hudLayer.render(s, now, this.radar, bridge, this.local);
     }
     if (j) {

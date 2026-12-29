@@ -1216,13 +1216,21 @@ impl Gen {
                                     );
                                     self.steps('z', zm, hi[2], (x0, x1), y_mid, y1, deck_m);
                                 } else {
-                                    // Tight vertical shaft fallback: intermediate landing + steps
-                                    self.bx(
-                                        (hi[0] - hw, hi[0] + hw),
-                                        (y0, y1),
-                                        (hi[2] - hw, hi[2] + hw),
+                                    // Tight vertical shaft fallback: real climbable ladder volume so traversal never stalls
+                                    let (lx, lz) = (half(hi[0]), half(hi[2]));
+                                    self.cut(
+                                        (lx - 1.2, lx + 1.2),
+                                        (y0, y1 + jh),
+                                        (lz - 1.2, lz + 1.2),
+                                        0.0,
                                         deck_m,
+                                        ax,
                                     );
+                                    let dir = if hi[ax as usize] >= lo[ax as usize] { 1 } else { -1 };
+                                    self.climb.push(json!([
+                                        lx - 0.55, lx + 0.55, y0, y1 + 0.4,
+                                        lz - 0.55, lz + 0.55, ax, dir
+                                    ]));
                                 }
                                 self.bx(
                                     (hi[0] - hw, hi[0] + hw),

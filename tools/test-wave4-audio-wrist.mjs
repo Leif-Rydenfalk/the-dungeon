@@ -691,6 +691,8 @@ runTest('Menu #9.3 — PauseController preserves 250ms & mouseup fire-suppressio
   assert.equal(lockRequested, true);
   assert.equal(pc.canFire({ now: 1600, inGame: true, locked: true }), false, 'Must suppress fire inside 250ms guard');
   // Even after 250ms, mouseup MUST happen first!
+  assert.equal(pc.canFire({ now: 1600, touch: true, locked: false }), false);
+  assert.equal(pc.canFire({ now: 1900, touch: true, locked: false }), true, 'Touch resumes without a synthetic mouseup');
   assert.equal(pc.canFire({ now: 1900, inGame: true, locked: true }), false, 'Must suppress fire until mouseup');
   pc.onMouseUp();
   assert.equal(pc.canFire({ now: 1900, inGame: true, locked: true }), true, 'Fire allowed after guard + mouseup + locked');
@@ -921,6 +923,7 @@ runTest('Menu #9.5 — Start/Host Menu Nightmare OFF default, Share Trana, Compa
   }
 });
 
+audio.reset();
 const failed = results.filter(r => !r.ok);
 console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);

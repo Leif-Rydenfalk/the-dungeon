@@ -11,8 +11,8 @@ export const initBloodEngine=s=>A?Promise.resolve(true):(I||=(async()=>{try{
   if(!b){const u=new URL(s||'./dungeon-blood.wasm',import.meta.url);
     b=typeof location!=='undefined'?await fetch(u).then(r=>{if(!r.ok)throw Error(r.status);return r.arrayBuffer();}):await(await import('node:fs/promises')).readFile(u);}
   const e=(await WebAssembly.instantiate(b,{})).instance.exports;e.__wasm_call_ctors?.();
-  const v=e.dk_engine_version?.()>>>0,p=e.blood_alloc?.(128,16)>>>0;
-  if(!v||!p)throw Error('abi');E=e;P=p;V=v;S=e.dk_engine_subsystems?.()>>>0;return A=true;
+  const v=e.dk_engine_version?.()>>>0,sm=e.dk_engine_subsystems?.()>>>0,p=e.blood_alloc?.(128,16)>>>0;
+  if(v!==400||sm!==63||!p)throw Error('abi');E=e;P=p;V=v;S=sm;return A=true;
 }catch{return A=false;}})());
 export function bloodStepKinematics(s,mx,mz,y,dt,fl=0,ws=0){
   if(A){const v=W(12);for(let i=0;i<12;i++)v[i]=s[i]||0;const r=E.dk_step_kinematics(P,12,mx,mz,y,dt,fl|0,ws);O(s,12);return r;}

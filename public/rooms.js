@@ -621,7 +621,7 @@ export class MemoryGovernor {
           onEvict: () => {
             wallsSet?.delete(e);
             for (let i = 0; i < parts.length; i++) scene?.remove?.(parts[i]);
-            blocks.delete(k);
+            if (blocks.get(k) === e) blocks.delete(k);
           },
         });
       }

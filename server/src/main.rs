@@ -28,7 +28,7 @@ const MAG_CAP: [i64; 4] = [12, 8, 24, 0];
 const RELOAD_SEC: [f64; 4] = [1.05, 1.45, 1.25, 0.0];
 
 #[derive(Clone)]
-struct Player { pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], mag: [i64; 4], fine: [i64; 4], reload_end: f64, reload_w: usize, unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
+struct Player { next_ping: f64, pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], mag: [i64; 4], fine: [i64; 4], reload_end: f64, reload_w: usize, unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
 struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
@@ -57,7 +57,7 @@ struct Game {
 }
 
 const MAXP: usize = 16;
-const GEN: i64 = 16; // the generator that made a save: raise it when the same number no longer digs the same dungeon
+const GEN: i64 = 17; // the generator that made a save: raise it when the same number no longer digs the same dungeon
 /// Dungeons walked from end to end by tools/explore.mjs. Games with a join code only use these, so their rooms are lit once and shared.
 const WALKED: [u64; 5] = [4, 11, 2, 3, 5];
 /* nobody is hurt: for looking at rooms and taking pictures of them */
@@ -148,7 +148,7 @@ impl Game {
             self.drop_at('u', from, g as i64 * 100 + rank);
         }
         self.save_dirty = true; }
-    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], mag: [MAG_CAP[0], 0, 0, 0], fine: [0; 4], reload_end: 0.0, reload_w: 0, unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
+    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { next_ping: 0.0, pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], mag: [MAG_CAP[0], 0, 0, 0], fine: [0; 4], reload_end: 0.0, reload_w: 0, unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
     fn finish_reload(&mut self, i: usize) {
         let p = &mut self.players[i];
         if p.reload_end <= 0.0 || self.t < p.reload_end { return; }
@@ -387,6 +387,17 @@ impl Game {
         let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
         match m["t"].as_str().unwrap_or("") {
             "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { if p.w != w && p.reload_end > now && p.reload_w != w { p.reload_end = 0.0; } p.w = w } }
+            "ping" if !dead && self.t >= self.players[i].next_ping => {
+                if !m["p"].as_array().is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_number)) { return }
+                let p = &mut self.players[i];
+                p.next_ping = self.t + 1.0;
+                let pos = v3(&m["p"]);
+                if !pos.iter().all(|n| n.is_finite()) || len(sub(pos, p.p)) > 48.0 { return }
+                let wire = json!({"t":"ping", "p":jp(pos), "by":p.name, "k":s("k",16)}).to_string();
+                for (&other, tx) in &self.conns {
+                    if other != conn { let _ = tx.try_send(wire.clone()); }
+                }
+            }
             "burn" if m["why"] == "fall" => {}
             "burn" if m["why"] == "void" => {
                 // Older clients still report pits as lethal. Return them without healing or injury.
@@ -994,6 +1005,25 @@ mod progression_tests {
     }
 
     #[test]
+    fn relay_ping_only_from_owner_to_peers_and_limit_repeats() {
+        let mut game = Game::new(4);
+        let player = game.fresh(1, "n:zo", "Zo", "#0066ff");
+        let ping = json!({"t":"ping", "pid":player.pid, "by":"spoof", "p":jp(player.p)});
+        game.players.push(player);
+        let (sender, mut own) = mpsc::channel(4);
+        let (peer, mut other) = mpsc::channel(4);
+        game.conns.insert(1, sender);
+        game.conns.insert(2, peer);
+        game.msg(2, &ping);
+        assert!(other.try_recv().is_err());
+        game.msg(1, &ping);
+        game.msg(1, &ping);
+        let received: Value = serde_json::from_str(&other.try_recv().unwrap()).unwrap();
+        assert_eq!(received["by"], "Zo");
+        assert!(own.try_recv().is_err() && other.try_recv().is_err());
+    }
+
+    #[test]
     fn migrate_v15_keeps_gear_modes_and_exact_previous_save() {
         let root = std::env::temp_dir().join(format!("dungeon-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -1034,6 +1064,12 @@ mod progression_tests {
         std::fs::write(&path, migrated.to_string()).unwrap();
         std::fs::copy(&backup, &path).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), old.as_bytes());
+        let v16 = old.replacen("\"gen\":15", "\"gen\":16", 1);
+        std::fs::write(&path, v16.as_bytes()).unwrap();
+        let upgraded = revive(&path, u64::MAX, |_| 4).unwrap().save();
+        assert_eq!(upgraded["gen"], GEN);
+        assert_eq!(upgraded["players"], migrated["players"]);
+        assert_eq!(std::fs::read(path.with_extension("layout-16-0.backup")).unwrap(), v16.as_bytes());
         std::fs::remove_dir_all(root).unwrap();
     }
 

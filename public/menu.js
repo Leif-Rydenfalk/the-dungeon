@@ -1,9 +1,10 @@
 // Lobby title UI + Rock-solid Pause & Focus state machine + PBR 3d-ui@0.6.0 Pause Console
-// with Co-op Ping (G), Share Seed to Trana, Audio Mix Sliders (Master/Weapons/Ambience/Reverb),
+// with Co-op Ping (P), Share Seed to Trana, Audio Mix Sliders (Master/Weapons/Ambience/Reverb),
 // Compact/iPad Performance Mode indicator + toggle, Nightmare OFF default & >=48px touch targets.
 import { h, Row, Col, MachinedKey, SafetyRocker, Encoder, Slider, Jewel, Text, FONT } from '3d-ui/components';
 import { detectTier, tierProfile } from '3d-ui/tier';
-import { instrumentSurface, Instrument, Readout } from './instruments.js';
+import { Instrument, Readout } from './instruments.js';
+import { createCrispInstrumentSurface, drawCrispText, installCrispHudStyles, CRISP_FONT } from './crisp-ui-overlay.js';
 
 const suits = ['#50baff', '#ff933f', '#64e3bb', '#d29cff', '#ff7186', '#ffdb62'];
 const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
@@ -103,14 +104,14 @@ export class PauseController {
   }
   canFire({ now = 0, inGame = true, touch = false, locked = true, modalOpen = false } = {}) {
     if (!inGame || this.paused || modalOpen) return false;
-    if (this.suppressUntilMouseUp || now < this.focusGuardUntil) return false;
+    if ((!touch && this.suppressUntilMouseUp) || now < this.focusGuardUntil) return false;
     if (!touch && !locked) return false;
     return true;
   }
 }
 
-// Centered PBR 3d-ui@0.6.0 hardware Pause Console shared on the main WebGLRenderer.
-const P_INK = '#ddf6f7', P_DIM = '#82bbc6', P_HOT = '#ffa14d', P_BAD = '#ff5a48', P_SAFE = '#5ee8b5', P_CYAN = '#78e6ff';
+// Centered PBR 3d-ui@0.7.0 hardware Pause Console rendered on the native-DPR crisp overlay.
+const P_INK = '#ecfdff', P_DIM = '#94cbd6', P_HOT = '#ffae5c', P_BAD = '#ff6352', P_SAFE = '#64f2be', P_CYAN = '#84ecff';
 const PW = 590, PH = 446;
 const MIX_CHANNELS = ['master', 'weapons', 'ambience', 'reverb'];
 const MIX_LABELS = { master: 'MASTER', weapons: 'WEAPONS', ambience: 'AMBIENCE', reverb: 'REVERB' };
@@ -129,6 +130,7 @@ export class PauseConsole {
     this.w = 960;
     this.h = 640;
     this.lastTree = null;
+    this._backdropObserver = null;
     this.mix = {
       master: 1,
       weapons: 1,
@@ -136,8 +138,30 @@ export class PauseConsole {
       reverb: 1,
       ...(snd?.getMix?.() || {}),
     };
-    this.ui = ren ? instrumentSurface(ren, snd, weak, { compact: this.compact, direct: true, down: .85, up: .55 }) : null;
+    this.ui = ren
+      ? createCrispInstrumentSurface(ren, snd, weak, {
+        compact: this.compact,
+        direct: true,
+        crispText: true,
+        down: .85,
+        up: .55,
+        slotId: 'pause-console',
+      })
+      : null;
     this.panel = this.ui?.panel || null;
+    installCrispHudStyles();
+    this._watchPauseBackdrop();
+  }
+  _watchPauseBackdrop() {
+    if (!this.ui || typeof document === 'undefined' || typeof MutationObserver !== 'function') return;
+    const backdrop = document.querySelector?.('#pause-backdrop');
+    if (!backdrop) return;
+    try {
+      this._backdropObserver = new MutationObserver(() => {
+        if (backdrop.hidden) this.ui?.setVisible?.(false);
+      });
+      this._backdropObserver.observe(backdrop, { attributes: true, attributeFilter: ['hidden'] });
+    } catch {}
   }
   size(w, height) {
     if (w === this.w && height === this.h) return;
@@ -146,9 +170,18 @@ export class PauseConsole {
     this.ui?.resize(w, height);
     this.key = '';
   }
+  hide() {
+    this.ui?.setVisible?.(false);
+  }
   drop() {
+    try { this._backdropObserver?.disconnect(); } catch {}
+    this._backdropObserver = null;
+    this.ui?.setVisible?.(false);
     this.ui?.dispose();
     this.panel = null;
+  }
+  getCrispStats() {
+    return this.ui?.getOverlayStats?.() || null;
   }
   getMix() {
     return { ...this.mix };
@@ -250,16 +283,20 @@ export class PauseConsole {
 
     return h(Instrument, {
       key: 'pause-console', skin: 'orbital', lean: false, still: true,
-      turn: this.compact ? [0, 0, 0] : [5, -6, 0], deep: 52, scale: k,
+      turn: [0, 0, 0], deep: 52, scale: k,
       at: (w, H, x, y) => [(w - x) / 2, (H - y) / 2],
     },
     h(Col, { gap: 10, align: 'center' },
       // Row 1: Telemetry Header OLED + Primary RESUME MachinedKey (>=48px)
       h(Row, { gap: 14, align: 'center' },
-        h(Readout, { key: 'hdr', w: 368, h: 98, r: 8, draw: (c, w, H) => this.drawHeader(c, w, H) }),
+        h(Readout, {
+          key: 'hdr', w: 368, h: 98, r: 8, crisp: true, halo: true,
+          supersample: this.compact ? 2 : 3,
+          draw: (c, w, H) => this.drawHeader(c, w, H),
+        }),
         h(MachinedKey, {
-          key: 'resume', name: 'RESUME', sub: 'ESC', w: 156, h: 98, tall: 20, size: 16,
-          primary: true, onPress: () => a.resume?.(),
+          key: 'resume', name: 'RESUME', sub: 'ESC', w: 156, h: 98, tall: 20, size: 17,
+          primary: true, crisp: true, halo: true, onPress: () => a.resume?.(),
         })),
       // Row 2: Nightmare OFF Default Toggle, Audio Power Rocker, Compact/iPad Perf Mode Toggle + Indicator, Aim Encoder
       h(Row, { gap: 14, align: 'center' },
@@ -271,10 +308,10 @@ export class PauseConsole {
               onChange: () => a.nightmare?.(),
             }),
             h(Jewel, { key: 'nmLed', r: 8, col: nm ? [1, .2, .08] : [.22, .9, .62], value: 1 })),
-          h(Text, { text: nm ? 'NIGHTMARE' : 'DREAM SAFE', w: 98, size: 9.5, col: nm ? P_BAD : P_SAFE, align: 'center' })),
+          h(Text, { text: nm ? 'NIGHTMARE' : 'DREAM SAFE', w: 108, size: 11, col: nm ? P_BAD : P_SAFE, align: 'center', crisp: true, halo: true })),
         h(Col, { gap: 4, align: 'center' },
           h(SafetyRocker, { key: 'aud', w: 50, h: 74, value: sndOn, onChange: () => a.sound?.() }),
-          h(Text, { text: sndOn ? 'AUDIO ON' : 'AUDIO OFF', w: 84, size: 9.5, col: sndOn ? P_HOT : P_DIM, align: 'center' })),
+          h(Text, { text: sndOn ? 'AUDIO ON' : 'AUDIO OFF', w: 96, size: 11, col: sndOn ? P_HOT : P_DIM, align: 'center', crisp: true, halo: true })),
         h(Col, { gap: 4, align: 'center' },
           h(Row, { gap: 5, align: 'center' },
             h(SafetyRocker, {
@@ -283,13 +320,13 @@ export class PauseConsole {
               onChange: () => a.compact?.(),
             }),
             h(Jewel, { key: 'gfxLed', r: 8, col: lite ? [.22, .9, .95] : [1, .64, .2], value: 1 })),
-          h(Text, { text: lite ? 'IPAD COMPACT' : 'FULL PBR', w: 102, size: 9.5, col: lite ? P_CYAN : P_INK, align: 'center' })),
+          h(Text, { text: lite ? 'IPAD COMPACT' : 'FULL PBR', w: 114, size: 11, col: lite ? P_CYAN : P_INK, align: 'center', crisp: true, halo: true })),
         h(Col, { gap: 2, align: 'center' },
           h(Encoder, {
             key: 'sens', r: 22, steps: 23, value: sensNorm, grip: 'fluted',
             onChange: v => a.sens?.(+(0.3 + v * 2.2).toFixed(1)),
           }),
-          h(Text, { text: `AIM ${(s.sens ?? 1).toFixed(1)}×`, w: 78, size: 9.5, col: P_INK, align: 'center' }))),
+          h(Text, { text: `AIM ${(s.sens ?? 1).toFixed(1)}×`, w: 86, size: 11, col: P_INK, align: 'center', crisp: true, halo: true }))),
       // Row 3: 4 Real 3d-ui PBR Audio Mix Sliders (Master / Weapons / Ambience / Reverb)
       h(Row, { gap: 10, align: 'center' },
         ...MIX_CHANNELS.map(ch => h(Col, { key: `mix_col_${ch}`, gap: 2, align: 'center' },
@@ -299,12 +336,12 @@ export class PauseConsole {
           }),
           h(Text, {
             text: `${MIX_LABELS[ch]} ${Math.round(this.mix[ch] * 100)}%`,
-            w: 118, size: 8.5, col: this.mix[ch] > 0.02 ? P_INK : P_DIM, align: 'center',
+            w: 124, size: 10.5, col: this.mix[ch] > 0.02 ? P_INK : P_DIM, align: 'center', crisp: true, halo: true,
           })))),
       // Row 4: Co-op & Mesh Quick Actions (>= 48 px tall MachinedKeys)
       h(Row, { gap: 14, align: 'center' },
         h(MachinedKey, {
-          key: 'ping', name: 'DROP CO-OP PING', sub: 'G', w: 262, h: 50, size: 11.5,
+          key: 'ping', name: 'DROP CO-OP PING', sub: 'P', w: 262, h: 50, size: 11.5,
           onPress: () => this.triggerDropPing('move'),
         }),
         h(MachinedKey, {
@@ -313,38 +350,55 @@ export class PauseConsole {
         })),
       // Row 5: System Controls (>= 48 px tall MachinedKeys for phones/iPads)
       h(Row, { gap: 10, align: 'center' },
-        h(MachinedKey, { key: 'full', name: 'FULLSCRN', w: 126, h: 48, size: 11, onPress: () => a.full?.() }),
-        h(MachinedKey, { key: 'rep', name: 'REPORT', sub: 'CTRL+B', w: 126, h: 48, size: 11, onPress: () => a.report?.() }),
-        h(MachinedKey, { key: 'giveup', name: 'GIVE UP', w: 126, h: 48, size: 11, onPress: () => a.giveup?.() }),
-        h(MachinedKey, { key: 'leave', name: 'LOBBY', w: 126, h: 48, size: 11, col: 'red', onPress: () => a.leave?.() }))));
+        h(MachinedKey, { key: 'full', name: 'FULLSCRN', w: 126, h: 48, size: 12, crisp: true, halo: true, onPress: () => a.full?.() }),
+        h(MachinedKey, { key: 'rep', name: 'REPORT', sub: 'CTRL+B', w: 126, h: 48, size: 12, crisp: true, halo: true, onPress: () => a.report?.() }),
+        h(MachinedKey, { key: 'giveup', name: 'GIVE UP', w: 126, h: 48, size: 12, crisp: true, halo: true, onPress: () => a.giveup?.() }),
+        h(MachinedKey, { key: 'leave', name: 'LOBBY', w: 126, h: 48, size: 12, col: 'red', crisp: true, halo: true, onPress: () => a.leave?.() }))));
   }
   drawHeader(c, w, H) {
     const s = this.s || {};
     const perf = this.getPerformanceInfo(s);
-    const say = (t, x, y, px, col, al = 'left') => {
-      c.font = `700 ${px}px ${FONT}`;
-      c.textAlign = al;
-      c.textBaseline = 'middle';
-      c.fillStyle = col;
-      c.fillText(t, x, y);
+    const scale = this.compact ? 2 : 3;
+    const say = (t, x, y, px, col, al = 'left', maxWidth = w - 20) => {
+      drawCrispText(c, t, x, y, {
+        size: px,
+        weight: 700,
+        font: CRISP_FONT,
+        color: col,
+        align: al,
+        baseline: 'middle',
+        maxWidth,
+        minSize: Math.min(px, 9),
+        scale,
+        snap: true,
+        halo: true,
+      });
     };
-    c.fillStyle = '#12222b'; c.fillRect(0, 0, w, 24);
-    c.fillStyle = P_HOT; c.fillRect(10, 9, 6, 6);
-    say('PAUSED · WEAPONS SAFED', 22, 12, 10.5, P_INK);
-    say(s.code ? 'ROOM ' + s.code : 'LOCAL', w - 10, 12, 10.5, P_HOT, 'right');
-    say(s.nightmare ? 'NIGHTMARE MODE · MONSTERS ON' : 'DREAM MODE · NO MONSTERS', 12, 43, 12.5, s.nightmare ? P_BAD : P_SAFE);
-    say(`PERF: ${perf.label} · DPR<=${perf.maxDpr} · ${perf.compact ? '<=6HZ' : '<=15HZ'}`, 12, 65, 9.5, perf.compact ? P_CYAN : P_DIM);
+    c.fillStyle = '#0e202a'; c.fillRect(0, 0, w, 26);
+    c.fillStyle = P_HOT; c.fillRect(10, 10, 6, 6);
+    say('PAUSED · WEAPONS SAFED', 22, 13, 12, P_INK, 'left', w - 120);
+    say(s.code ? 'ROOM ' + s.code : 'LOCAL', w - 10, 13, 12, P_HOT, 'right', 110);
+    say(s.nightmare ? 'NIGHTMARE MODE · MONSTERS ON' : 'DREAM MODE · NO MONSTERS', 12, 43, 14, s.nightmare ? P_BAD : P_SAFE);
+    say(`PERF: ${perf.label} · DPR<=${perf.maxDpr} · ${perf.compact ? '<=6HZ' : '<=15HZ'}`, 12, 65, 11, perf.compact ? P_CYAN : P_DIM);
     say(
       `MIX M:${Math.round(this.mix.master * 100)} W:${Math.round(this.mix.weapons * 100)} A:${Math.round(this.mix.ambience * 100)} R:${Math.round(this.mix.reverb * 100)} · RESUME SAFE`,
-      12, 85, 9.0, P_INK
+      12, 85, 10.5, P_INK
     );
   }
   render(now) {
-    this.ui?.render(now / 1000);
+    if (!this.ui) return;
+    if (typeof this.ui.renderOverlay === 'function') this.ui.renderOverlay(now);
+    else this.ui.render(now / 1000);
   }
   move(x, y) { if (!this.panel) return false; this.panel.move(x, y); return !!this.panel.hot; }
   down(x, y, b) { if (!this.panel) return false; this.panel.move(x, y); return this.panel.down(x, y, b); }
-  up() { return this.panel ? this.panel.up() : false; }
+  up() {
+    const res = this.panel ? this.panel.up() : false;
+    if (typeof document !== 'undefined' && document.querySelector?.('#pause-backdrop')?.hidden) {
+      this.ui?.setVisible?.(false);
+    }
+    return res;
+  }
   wheel(x, y, dy) { return this.panel ? this.panel.wheel(x, y, dy) : false; }
 }
 
@@ -362,6 +416,7 @@ export class Menu {
     this.q = k => root.querySelector(k);
     this.marks = [0, 1, 2, 3].map(() => this.q('#marks').appendChild(document.createElement('i')));
     this.tags = [];
+    installCrispHudStyles();
     this.multiplayer = multiplayer(root, this.handlers);
   }
   setHandlers(partial = {}) {
@@ -424,9 +479,11 @@ function multiplayer(root, handlers = {}) {
   const css = document.createElement('style');
   css.textContent = `
     #title #multiplayer,#title #others button {
-      font:500 16px/1.3 Optima,Candara,"Segoe UI",sans-serif;
-      border:1px solid #cae4dc66;border-radius:6px;min-height:48px;min-width:48px;
-      padding:10px 14px;color:#edf9f5;background:#0a1819ec;cursor:pointer
+      font:600 16px/1.3 Optima,Candara,"Segoe UI",sans-serif;
+      border:1px solid #cae4dc88;border-radius:6px;min-height:48px;min-width:48px;
+      padding:10px 14px;color:#f2fcf9;background:#0a1819f2;cursor:pointer;
+      text-rendering:geometricPrecision;-webkit-font-smoothing:antialiased;
+      text-shadow:1px 1px 0 #000
     }
     #title #multiplayer{position:absolute;top:calc(12px + env(safe-area-inset-top));
       right:calc(12px + env(safe-area-inset-right));z-index:2;font-variant-numeric:tabular-nums}

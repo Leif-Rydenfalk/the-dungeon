@@ -367,7 +367,7 @@ impl Grid {
         while let Some(c) = q.pop() { if c.0 > g[0].0 && c.0 < g[0].1 && c.1 > g[1].0 && c.1 < g[1].1 && c.2 > g[2].0 && c.2 < g[2].1 { return true } for d in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0), (0, 1, 0)] { let n = (c.0+d.0, c.1+d.1, c.2+d.2); if !seen.contains(&n) && open(n) { seen.insert(n); q.push(n) } } } false }) }
 }
 /// the commit this was built from. A dungeon on disk is only used by the build that dug it
-const BY: Option<&str> = option_env!("GITHUB_SHA");
+const BY: Option<&str> = match option_env!("CE_COMMIT_SHA") { Some(sha) => Some(sha), None => option_env!("GITHUB_SHA") };
 pub static KEEP: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LAST: std::sync::Mutex<Vec<(u64, Value)>> = std::sync::Mutex::new(vec![]);
 fn file(seed: u64) -> Option<std::path::PathBuf> { BY?; Some(KEEP.get()?.join(format!("world-{seed}.json"))) }

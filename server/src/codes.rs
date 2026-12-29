@@ -363,7 +363,11 @@ impl Hall {
             let claimed = {
                 let mut l = self.live.lock().unwrap_or_else(|e| e.into_inner());
                 let w = self.waking.lock().unwrap_or_else(|e| e.into_inner());
-                if !self.stopping.load(Ordering::Acquire) && l.len() + w.len() < AWAKE && !l.contains_key(&code) {
+                if !self.stopping.load(Ordering::Acquire)
+                    && l.len() + w.len() < AWAKE
+                    && !l.contains_key(&code)
+                    && !w.contains_key(&code)
+                {
                     let (here, save_file) = self.insert_live_locked(&mut l, &code, game, file);
                     Some((here.g, save_file))
                 } else {
@@ -446,7 +450,7 @@ pub(super) fn hall(dir: PathBuf, home: String, shops: Arc<Shops>, root: PathBuf)
         .route("/find/{code}", get(move |hd: HeaderMap, P(code): P<String>| async move { let ip = who(&hd); if !b.allow("find", &ip, 15, false) { return (StatusCode::TOO_MANY_REQUESTS, no()) } if six(&code) && b.known.lock().unwrap_or_else(|e| e.into_inner()).contains(&code) { return (StatusCode::OK, no()) } b.allow("find", &ip, 15, true); (StatusCode::NOT_FOUND, no()) }))
         .route_service("/", tower_http::services::ServeFile::new(root.join("join.html")))
         // Identify the running executable even when the static files have already changed.
-        .route("/release.txt", get(|| async { option_env!("GITHUB_SHA").unwrap_or("development") }))
+        .route("/release.txt", get(|| async { option_env!("CE_COMMIT_SHA").or(option_env!("GITHUB_SHA")).unwrap_or("development") }))
         .route("/version.txt", get(|| async { env!("CARGO_PKG_VERSION") }))
         .route_service("/join.jpg", tower_http::services::ServeFile::new(root.join("join.jpg")))
         .merge(rooms(h.clone(), root))

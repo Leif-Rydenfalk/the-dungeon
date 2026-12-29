@@ -1,13 +1,15 @@
-// In-game PBR wrist instrument console built from 3d-ui@0.6.0 hardware components:
-// brushed-metal rescue case, recessed OLED readout with zero-GC player-centric tactical mini-radar,
-// elevation/depth + live RT60 acoustics + Dream/Nightmare indicator + live magazine ammo/reload bar,
-// glowing warning jewel, antenna, and tactile machined push keys (USE, WEAP, LAMP, PING, MENU).
+// In-game PBR wrist instrument console built from 3d-ui@0.7.0 hardware components:
+// brushed-metal rescue case, recessed crisp supersampled OLED readout with zero-GC player-centric
+// tactical mini-radar, elevation/depth + live RT60 acoustics + Dream/Nightmare indicator + live
+// magazine ammo/reload bar, glowing warning jewel, antenna, and tactile machined push keys
+// rendered cleanly on the native-DPR crisp UI overlay above the stylized pixelated 3D world.
 import * as T from './three.module.js';
-import { h, Row, Col, MachinedKey, Grille, Jewel, Antenna, FONT } from '3d-ui/components';
-import { instrumentSurface, Instrument, Readout } from './instruments.js';
+import { h, Row, Col, MachinedKey, Grille, Jewel, Antenna } from '3d-ui/components';
+import { Instrument, Readout } from './instruments.js';
+import { createCrispInstrumentSurface, drawCrispText, CRISP_FONT } from './crisp-ui-overlay.js';
 export { surround } from './instruments.js';
 
-const INK = '#d7eff1', DIM = '#7baaba', LOW = '#244254', HOT = '#ffa454', BAD = '#ff5a48', CYAN = '#78e6ff', SAFE = '#5ee8b5', GOLD = '#ffdb62';
+const INK = '#e8fcff', DIM = '#8ec5d6', LOW = '#244254', HOT = '#ffae5c', BAD = '#ff6352', CYAN = '#84ecff', SAFE = '#64f2be', GOLD = '#ffe170';
 const SW = 292, SH = 219, LOWH = 124;
 const DW = 442, DH = 264, DL = 168, TOP = 84, SIDE = 30;
 const MAX_TEAMMATES = 8, MAX_PINGS = 8, MAX_DOORS = 16;
@@ -178,7 +180,7 @@ export class Wrist {
     this._boundPts = [0, 0, 0, 0, 0, 0, 0, 0];
 
     if (!ren) return;
-    this.ui = instrumentSurface(ren, snd, weak, { down: .9, up: .6, compact: this.compact });
+    this.ui = createCrispInstrumentSurface(ren, snd, weak, { down: .9, up: .6, compact: this.compact, crispText: true, slotId: 'wrist' });
     this.panel = this.ui.panel;
   }
 
@@ -264,6 +266,7 @@ export class Wrist {
 
   getRadarStats() {
     const minPeriodMs = this.compact ? 170 : 68;
+    const overlayStats = this.ui?.getOverlayStats?.() || null;
     return {
       compact: this.compact,
       minPeriodMs,
@@ -275,7 +278,14 @@ export class Wrist {
       teammateCount: this.radar.teammateCount,
       pingCount: this.radar.pingCount,
       doorCount: this.radar.doorCount,
+      crispText: true,
+      overlayDpr: overlayStats?.dpr ?? null,
+      sharpnessRatio: overlayStats?.sharpnessRatio ?? null,
     };
+  }
+
+  getCrispStats() {
+    return this.ui?.getOverlayStats?.() || null;
   }
 
   drop(parent) {
@@ -292,16 +302,20 @@ export class Wrist {
     this.h = H;
     this.ui.resize(w, H);
     const small = (id, icon, name, onPress) => h(MachinedKey, {
-      key: id, ref: this.key[id], icon, name, w: 76, h: 28, tall: 11, size: 10, onPress,
+      key: id, ref: this.key[id], icon, name, w: 76, h: 28, tall: 11, size: 11.5, crisp: true, halo: true, onPress,
     });
     const t = h(Instrument, {
       key: 'wrist', skin: 'rescue', still: true, lean: false, deep: 46, fit: false, scale: k,
       pad: [18, 18, 18, 20], row: true, align: 'start', gap: 14,
-      turn: flat ? [0, 0, 0] : this.compact ? [10, 14, 1] : [16, 22, 2],
+      turn: flat ? [0, 0, 0] : this.compact ? [6, 8, 0] : [10, 14, 1],
       from: [0, 0], at: (W, H_, x, y) => [(W - x) / 2, H_ - y - SIDE * k * .8],
     },
     h(Antenna, { h: 92, x: 0, dx: 30, dy: 2, z: -14, lean: 3 }),
-    h(Readout, { key: 'scr', ref: this.scr, w: SW, h: flat ? SH : LOWH, r: 9, floor: '#051015', draw: (c, w_, H_) => this.draw(c, w_, H_) }),
+    h(Readout, {
+      key: 'scr', ref: this.scr, w: SW, h: flat ? SH : LOWH, r: 9, floor: '#051015',
+      crisp: true, halo: true, supersample: this.compact ? 2 : 3,
+      draw: (c, w_, H_) => this.draw(c, w_, H_),
+    }),
     h(Col, { gap: flat ? 5 : 7, align: 'center' },
       h(Row, { gap: 8, align: 'center' },
         h(Jewel, { key: 'lamp', ref: this.lamp, r: 9.5, col: [1, .38, .05], value: 0 }),
@@ -309,9 +323,9 @@ export class Wrist {
       flat && small('up', 'up', '', () => this.act.up?.()),
       flat && small('down', 'down', '', () => this.act.down?.()),
       !flat && h(Row, { gap: 6 },
-        h(MachinedKey, { key: 'weap', ref: this.key.weap, name: 'GUN', w: 35, h: 28, tall: 10, size: 9, onPress: () => this.act.weap?.() }),
-        h(MachinedKey, { key: 'lampKey', ref: this.key.lamp, name: 'LIT', w: 35, h: 28, tall: 10, size: 9, onPress: () => this.act.lamp?.() })),
-      h(MachinedKey, { key: 'use', ref: this.key.use, name: 'USE', w: 76, h: flat ? 48 : 54, tall: 16, size: 14, primary: true, onPress: () => this.act.use?.() }),
+        h(MachinedKey, { key: 'weap', ref: this.key.weap, name: 'GUN', w: 35, h: 28, tall: 10, size: 10.5, crisp: true, halo: true, onPress: () => this.act.weap?.() }),
+        h(MachinedKey, { key: 'lampKey', ref: this.key.lamp, name: 'LIT', w: 35, h: 28, tall: 10, size: 10.5, crisp: true, halo: true, onPress: () => this.act.lamp?.() })),
+      h(MachinedKey, { key: 'use', ref: this.key.use, name: 'USE', w: 76, h: flat ? 48 : 54, tall: 16, size: 15, primary: true, crisp: true, halo: true, onPress: () => this.act.use?.() }),
       flat && small('ping', null, 'PING', () => this.act.ping?.()),
       flat && small('menu', 'menu', 'PAUSE', () => this.act.menu?.())));
     this.ui.update(t);
@@ -516,6 +530,7 @@ export class Wrist {
     //   <= 6 Hz on 2019 iPad compact tier (170 ms min period -> 5.88 Hz)
     //   <= 15 Hz on full tier (68 ms min period -> 14.71 Hz)
     const isVisible = !!(s.show) && this.on > .02 && (this.out > .01 || this.up > .02);
+    if (!isVisible) this.ui?.setVisible?.(false);
     if (!isVisible || !this.scr.current) {
       this.skippedCount++;
     } else if (now >= this.next) {
@@ -564,24 +579,34 @@ export class Wrist {
   }
 
   render(now) {
-    if (!this.panel || !this.s || !this.on || this.on <= .01 || (this.out < .01 && this.up < .02) || !this.k) return;
+    if (!this.panel || !this.s || !this.on || this.on <= .01 || (this.out < .01 && this.up < .02) || !this.k) {
+      this.ui?.setVisible?.(false);
+      return;
+    }
     const [x, y, w, height] = this.box, [left, top, width, h] = this.s.view;
     this.light();
     const o = this._renderOpts;
     o.rect[0] = x; o.rect[1] = innerHeight - y - height; o.rect[2] = w; o.rect[3] = height;
     o.clip[0] = left; o.clip[1] = innerHeight - top - h; o.clip[2] = width; o.clip[3] = h;
-    this.ui.render(now / 1000, o);
+    if (typeof this.ui.renderOverlay === 'function') this.ui.renderOverlay(now, o);
+    else this.ui.render(now / 1000, o);
   }
 
   text(c, t, x, y, px, col, al = 'left', room = 1e3) {
-    c.font = `700 ${px}px ${FONT}`;
-    const w = c.measureText(t).width;
-    if (w > room) c.font = `700 ${px * room / w}px ${FONT}`;
-    c.textAlign = al;
-    c.textBaseline = 'middle';
-    c.fillStyle = col;
-    c.fillText(t, x, y);
-    return Math.min(w, room);
+    const res = drawCrispText(c, t, x, y, {
+      size: px,
+      weight: 700,
+      font: CRISP_FONT,
+      color: col,
+      align: al,
+      baseline: 'middle',
+      maxWidth: room,
+      minSize: Math.min(px, 8),
+      scale: this.compact ? 2 : 3,
+      snap: true,
+      halo: true,
+    });
+    return Math.min(res.width, room);
   }
 
   drawRadar(c, cx, cy, rad, s) {
@@ -617,7 +642,7 @@ export class Wrist {
 
     // Rotating North heading compass marker on radar bezel (+Z = North)
     projectRadarPoint(0, 0, yaw, 0, rangeM, rad - 5, rad - 5, _projOut);
-    this.text(c, 'N', cx + _projOut[0], cy + _projOut[1], 7.5, CYAN, 'center', 14);
+    this.text(c, 'N', cx + _projOut[0], cy + _projOut[1], 9.5, CYAN, 'center', 14);
 
     // Optional nearby room bounds box rotated into player-centric coordinates
     if (R.hasBounds) {
@@ -659,9 +684,9 @@ export class Wrist {
       c.fill();
       const dy = m.y - py;
       if (dy > VERT_DELTA_THRESHOLD) {
-        this.text(c, '▲', bx + 6, by - 4, 8, CYAN, 'center', 12);
+        this.text(c, '▲', bx + 6, by - 4, 10, CYAN, 'center', 14);
       } else if (dy < -VERT_DELTA_THRESHOLD) {
-        this.text(c, '▼', bx + 6, by + 4, 8, HOT, 'center', 12);
+        this.text(c, '▼', bx + 6, by + 4, 10, HOT, 'center', 14);
       }
     }
 
@@ -687,9 +712,9 @@ export class Wrist {
       c.stroke();
       const dy = p.y - py;
       if (dy > VERT_DELTA_THRESHOLD) {
-        this.text(c, '▲', bx - 7, by - 4, 8, col, 'center', 12);
+        this.text(c, '▲', bx - 7, by - 4, 10, col, 'center', 14);
       } else if (dy < -VERT_DELTA_THRESHOLD) {
-        this.text(c, '▼', bx - 7, by + 4, 8, col, 'center', 12);
+        this.text(c, '▼', bx - 7, by + 4, 10, col, 'center', 14);
       }
     }
 
@@ -720,14 +745,14 @@ export class Wrist {
     const [ammoCur, ammoCap] = parseAmmoPair(rawAmmo, R.magSize);
 
     // Top telemetry strip: Elevation/Depth | Ammo + Magazine Bar | Gold
-    c.fillStyle = '#162832';
-    c.fillRect(0, 0, W, 23);
-    this.text(c, `${depthRounded < 0 ? '-' : ''}${Math.abs(depthRounded)}M`, 8, 10.5, 12, INK, 'left', 56);
-    this.text(c, `${s.gold ?? 0}G`, W - 8, 10.5, 12, HOT, 'right', 64);
+    c.fillStyle = '#10242e';
+    c.fillRect(0, 0, W, 24);
+    this.text(c, `${depthRounded < 0 ? '-' : ''}${Math.abs(depthRounded)}M`, 8, 10.5, 13, INK, 'left', 58);
+    this.text(c, `${s.gold ?? 0}G`, W - 8, 10.5, 13, HOT, 'right', 66);
 
     if (reloading) {
       const pulse = now % 420 < 210;
-      this.text(c, 'RELOADING', W / 2, 9.5, 11.5, pulse ? CYAN : HOT, 'center', W * .46);
+      this.text(c, 'RELOADING', W / 2, 9.5, 12.5, pulse ? CYAN : HOT, 'center', W * .46);
       c.fillStyle = LOW; c.fillRect(W * .25, 18.5, W * .50, 3);
       c.fillStyle = CYAN; c.fillRect(W * .25, 18.5, W * .50 * clamp(reloadProgress, 0.05, 1), 3);
     } else if (rawAmmo !== '' && rawAmmo !== null) {
@@ -738,7 +763,7 @@ export class Wrist {
         : s.warning === 'low' || (Number.isFinite(frac) && frac <= 0.34)
           ? HOT
           : INK;
-      this.text(c, label, W / 2, 9.5, 12, col, 'center', W * .46);
+      this.text(c, label, W / 2, 9.5, 13, col, 'center', W * .46);
       if (Number.isFinite(frac)) {
         c.fillStyle = LOW; c.fillRect(W * .25, 18.5, W * .50, 3);
         c.fillStyle = col === INK ? SAFE : col;
@@ -754,19 +779,19 @@ export class Wrist {
 
     // Row 2: Live RT60 Acoustics + Dream/Nightmare Mode indicator
     const rtText = Number.isFinite(rt60Val) ? `RT60 ${rt60Val.toFixed(1)}S` : 'RT60 --';
-    this.text(c, rtText, 8, 32, 9.5, CYAN, 'left', 74);
-    this.text(c, nightmare ? 'NIGHTMARE' : 'DREAM', leftW - 2, 32, 9.5, nightmare ? BAD : SAFE, 'right', 82);
+    this.text(c, rtText, 8, 33, 11, CYAN, 'left', 82);
+    this.text(c, nightmare ? 'NIGHTMARE' : 'DREAM', leftW - 2, 33, 11, nightmare ? BAD : SAFE, 'right', 88);
 
     // Draw Rotating Player-Centric Mini-Radar on the right side
     this.drawRadar(c, radarCx, radarCy, radarRad, s);
 
     if (s.boss) {
-      this.text(c, s.boss.name, 8, 49, 10.5, BAD, 'left', leftW - 10);
+      this.text(c, s.boss.name, 8, 50, 11.5, BAD, 'left', leftW - 10);
       const n = 18, on = Math.ceil(s.boss.hp * n);
       const barW = Math.max(40, leftW - 12);
       for (let i = 0; i < n; i++) {
         c.fillStyle = i < on ? BAD : '#3a1512';
-        c.fillRect(8 + i * barW / n, 58, barW / n - 1.5, 11);
+        c.fillRect(8 + i * barW / n, 60, barW / n - 1.5, 11);
       }
     } else {
       const last = this.said.at(-1);
@@ -783,7 +808,7 @@ export class Wrist {
         small = `PING ${(p0.label || p0.kind || 'MARK').toUpperCase()} ${dM}M${arr}`;
         scol = pingColor(p0.kind);
       }
-      this.wrap(c, small, 8, 49, 10.5, scol, leftW - 10, 2);
+      this.wrap(c, small, 8, 50, 11.5, scol, leftW - 10, 2);
     }
 
     // Bottom prompt & typewriter cursor
@@ -799,7 +824,7 @@ export class Wrist {
 
   wrap(c, t, x, y, px, col, room, most) {
     if (!t) return;
-    c.font = `700 ${px}px ${FONT}`;
+    c.font = `700 ${px}px ${CRISP_FONT}`;
     const out = [''];
     for (const w of t.split(' ')) {
       const q = out.at(-1), n = q ? q + ' ' + w : w;

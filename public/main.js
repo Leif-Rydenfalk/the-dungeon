@@ -64,9 +64,10 @@ function toggleNightmareOpt() {
   else { hostNightmarePending = !hostNightmarePending; mn?.draw?.(view()); }
 }
 function connect() { const ws = S.ws = new WebSocket(new URL('ws', location.href).href.replace(/^http/, 'ws')); ws.onopen = () => { told = ''; tell(); if (hostNightmarePending) { hostNightmarePending = false; send({ t: 'opt', nightmare: true }); } for (const l of locals) join(l); reports?.flush(); }; ws.onmessage = e => { const m = JSON.parse(e.data); H1[m.t]?.(m); }; ws.onclose = () => { for (const f of repWait.values()) f(null); repWait.clear(); for (const l of locals) l.pid = 0; setTimeout(connect, 1200); }; }
-const join = l => { l.asked = performance.now(); send({ t: 'join', slot: l.slot, key: 'n:'+l.name.toLowerCase(), name: l.name, color: '#777777', dev, lvl: l.pickLvl || undefined }); };
+const join = l => { l.asked = performance.now(); send({ t: 'join', slot: l.slot, key: 'n:'+l.name.toLowerCase(), name: l.name, color: suit(l.name), dev, lvl: l.pickLvl || undefined }); };
 const mine = pid => locals.find(l => l.pid === pid), dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]), vol = p => { let b = 0; for (const l of locals) if (l.body) b = Math.max(b, 1-dist(p, l.body.p)/45); return Math.max(0, b)**1.5; };
 const H1 = {
+  ping(m) { wave4?.onRemotePing(m); },
   w(m) { if (S.w && S.w.seed !== m.seed) { location.reload(); return; } S.w = m; if (ready) applyWorld(m); rooms?.turns(m.tr || []); const mode = $('#nightmare');
     mode.hidden = typeof m.nightmare !== 'boolean';
     mode.textContent = m.nightmare ? 'Nightmare mode · On' : 'Nightmare mode · Off';
@@ -140,10 +141,22 @@ const flash = (p, c, r, t) => flashes.push({ p: [...p], c, r, t, T: t }), quake 
 // ------------------------------------------------ a player on this screen
 class Local { constructor(src, name, pad) { Object.assign(this, { src, name, pi: pad, pid: 0, yaw: 0, pitch: 0, w: 0, red: 0, shake: 0, cd: 0, bob: 0, kick: 0, rel: 0, relDur: 1, relW: -1, reloading: false, reloadProgress: 0, prev: {}, dip: 0, shop: -1, asked: 0, slot: Math.random().toString(36).slice(2), eh: 1.5, roll: 0, fade: 1, dead: 0 });
     const el = this.el = document.createElement('div'); el.className = 'v'; el.innerHTML = '<div class="fl"></div><div class="x"></div><div class="bars"><i class="go"><b></b></i></div><div class="am" hidden role="group"><span></span><strong></strong><em></em></div><div class="hi"></div><div class="pr"></div><div class="sh"></div><div class="bk"></div>'; $('#hud').append(el); this.q = {}; for (const k of ['hi','fl','x','go','am','pr','sh','bk']) this.q[k] = el.querySelector('.'+k);
-    this.q.pr.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.useTap = true; }); this.q.am.addEventListener('pointerdown', e => { if (!touch) return; e.preventDefault(); e.stopPropagation(); this.reloadTap = true; }); this.cam = new T.PerspectiveCamera(74, 1, .06, 900); this.guns = [0,1,2,3,4,5,6].map(w => { const m = arms(w); m.visible = false; gunScene.add(m); return m; }); this.wr = new Wrist(snd, ren, weak, compact, { use: () => { this.useTap = true; }, weap: () => { T1.next = true; }, lamp: () => { this.lampTap = true; }, menu: () => menu(true, 'wrist') }); gunScene.add(this.wr.g); }
+    this.q.pr.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.useTap = true; }); this.q.am.addEventListener('pointerdown', e => { if (!touch) return; e.preventDefault(); e.stopPropagation(); this.reloadTap = true; }); this.cam = new T.PerspectiveCamera(74, 1, .06, 900); this.guns = [0,1,2,3,4,5,6].map(w => { const m = arms(w); m.visible = false; gunScene.add(m); return m; }); this.wr = new Wrist(snd, ren, weak, compact, { ping: () => wave4?.dropPing({ player: this }), use: () => { this.useTap = true; }, weap: () => { T1.next = true; }, lamp: () => { this.lampTap = true; }, menu: () => menu(true, 'wrist') }); gunScene.add(this.wr.g); }
   bar(k, v) { const e = this.q[k].querySelector('b'), w = (Math.max(0, Math.min(1, v))*100).toFixed(1)+'%'; if (e.style.width !== w) e.style.width = w; } set(k, t) { const e = this.q[k]; if (e.dataset.t !== t) { e.dataset.t = t; e.textContent = t; } } css(k, p, v) { const c = this.wrote ||= {}, id = k+p; if (c[id] === v) return; c[id] = v; const s = this.q[k].style; p[0] === '-' ? s.setProperty(p, v) : s[p] = v; } get data() { return S.pl.get(this.pid); } }
 // ------------------------------------------------ input & rock-solid pause/focus guard
-const pauseCtrl = new PauseController({ guardMs: 250 });
+import { clampDelta, DEFAULT_ESC_DEDUP_MS, DEFAULT_FIRE_GUARD_MS } from './focus-guard.js';
+import { createWave4Bridge } from './wave4-bridge.js';
+import { initBloodEngine, bloodEngineInfo } from './blood-engine.js';
+import { getBloodWorld, EXPECTED_ABI_VERSION } from './blood-world.js';
+const pauseCtrl = new PauseController({ guardMs: DEFAULT_FIRE_GUARD_MS });
+let wave4, unlocked = !canvas.requestPointerLock, lockLostAt = -Infinity;
+const pointerReady = () => document.pointerLockElement === canvas || unlocked;
+function unlockFallback() {
+  if (document.pointerLockElement === canvas) return;
+  unlocked = true;
+  lostAim();
+}
+document.addEventListener('pointerlockerror', unlockFallback);
 let pauseUI = null;
 const keys = {}, mouse = { x: 0, y: 0, b: false, wheel: 0, cx: .5, in: false }; let kb = null; const T1 = { mx: 0, mz: 0, x: 0, y: 0, fire: false, jump: false, duck: false, next: false, lamp: false, hold: false };
 const inGameNow = () => !!locals.length && $('#title').hidden;
@@ -153,12 +166,14 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyB' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (ready && !e.repeat) reports?.open(); return; }
   if (e.code === 'Escape' && !e.repeat && inGameNow() && !reports?.up) {
     e.preventDefault();
+    if (performance.now() - lockLostAt < DEFAULT_ESC_DEDUP_MS) return;
     const res = pauseCtrl.onEscape({ inGame: true, modalOpen: !!reports?.up, now: performance.now(), requestLock: grab });
     if (res === 'paused') syncPauseUI(true);
     else if (res === 'resumed') syncPauseUI(false);
     return;
   }
   if (!playing()) return;
+  if (e.code === 'KeyP' && !e.repeat && !e.ctrlKey && !e.metaKey) wave4?.dropPing({ player: kb });
   if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab','Quote','Slash'].includes(e.code)) e.preventDefault();
   if (!e.repeat) keys[e.code] = keys['+'+e.code] = true;
   if (e.code === 'KeyM' && !e.repeat) { e.stopImmediatePropagation(); menu(true, 'key'); }
@@ -189,8 +204,9 @@ document.addEventListener('pointerlockchange', () => {
   const res = pauseCtrl.onPointerLockChange({ locked, inGame: inGameNow(), touch, modalOpen: !!reports?.up, now: performance.now() });
   if (!locked) {
     lostAim();
-    if (res === 'paused') syncPauseUI(true);
+    if (res === 'paused') { lockLostAt = performance.now(); clearHeldInputs(); syncPauseUI(true); }
   } else {
+    unlocked = false;
     mouse.recover = false;
     mouse.b = false;
     mouse.blockAuto = true;
@@ -198,13 +214,13 @@ document.addEventListener('pointerlockchange', () => {
 });
 const grab = () => {
   canvas.focus({ preventScroll: true });
-  if (!touch && document.pointerLockElement !== canvas) {
-    try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch {}
+  if (!touch && !pointerReady()) {
+    try { canvas.requestPointerLock()?.catch?.(unlockFallback); } catch { unlockFallback(); }
   }
 };
 addEventListener('mousedown', e => {
   if (!inGameNow() || touch || reports?.up || e.target.closest?.('.pr,.sh,#menu,#pause-backdrop')) return;
-  const locked = document.pointerLockElement === canvas;
+  const locked = pointerReady();
   const res = pauseCtrl.onCanvasMouseDown({ inGame: true, touch, locked, now: performance.now(), requestLock: grab });
   if (res.consumed) {
     e.preventDefault();
@@ -227,8 +243,12 @@ addEventListener('mousedown', e => {
 });
 addEventListener('mouseup', () => { mouse.b = mouse.capturing = false; pauseCtrl.onMouseUp(); });
 addEventListener('mousemove', e => { if (!playing() || touch || mouse.recover) return;
-  if (!mouse.capturing && (e.movementX || e.movementY)) mouse.blockAuto = false;
-  mouse.x += e.movementX; mouse.y += e.movementY; mouse.cx = e.clientX/innerWidth; mouse.in = true; }); document.addEventListener('mouseleave', () => mouse.in = false);
+  const relative = unlocked && mouse.in;
+  const dx = clampDelta(e.movementX || (relative ? e.clientX - mouse.prevX : 0));
+  const dy = clampDelta(e.movementY || (relative ? e.clientY - mouse.prevY : 0));
+  mouse.prevX = e.clientX; mouse.prevY = e.clientY;
+  if (!mouse.capturing && (dx || dy)) mouse.blockAuto = false;
+  mouse.x += dx; mouse.y += dy; mouse.cx = e.clientX/innerWidth; mouse.in = true; }); document.addEventListener('mouseleave', () => mouse.in = false);
 addEventListener('wheel', e => { if (!$('#title').hidden) { if (!e.target.closest?.('#others')) { e.preventDefault(); wheelPage(e.deltaY); } return; } if (!playing()) return; e.preventDefault(); if (e.ctrlKey) return; const pad = e.deltaMode === 0 && (e.deltaX !== 0 || Math.abs(e.deltaY) < 40 || !Number.isInteger(e.deltaY)); if (pad && !track) { track = true; store.set('track', '1'); if (store.get('auto') == null) setAuto(true, false); } if (track) { mouse.x -= e.deltaX*.9; mouse.y -= e.deltaY*.7; } else mouse.wheel += Math.sign(e.deltaY); }, { passive: false }); addEventListener('contextmenu', e => e.preventDefault());
 { let sid = null, sx = 0, sy = 0; const lk = new Map(), k = $('#k'); addEventListener('pointerdown', e => { if (!touch || !playing() || e.target.closest?.('.pr,.sh') || e.pointerType === 'mouse') return; e.preventDefault(); const b = e.target.closest('#t button'); if (b) { const c = b.className; if (c === 'f') T1.fire = true; if (c === 'j') T1.jump = T1.hold = true; if (c === 'd') T1.duck = !T1.duck; if (c === 'w') T1.next = true; if (c === 'l') T1.lamp = true; if (c === 'm') menu(true, 'touch'); if (c === 'f' || c === 'j') lk.set(e.pointerId, { x: e.clientX, y: e.clientY, c }); return; } if (e.clientX < innerWidth*.42 && sid === null) { sid = e.pointerId; sx = e.clientX; sy = e.clientY; k.style.cssText = `display:block;left:${sx}px;top:${sy}px`; } else lk.set(e.pointerId, { x: e.clientX, y: e.clientY }); }, { passive: false });
   addEventListener('pointermove', e => { if (e.pointerId === sid) { let x = (e.clientX-sx)/52, y = (e.clientY-sy)/52, l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } T1.mx = x; T1.mz = -y; k.firstElementChild.style.transform = `translate(${x*40}px,${y*40}px)`; } const q = lk.get(e.pointerId); if (q) { T1.x += e.clientX-q.x; T1.y += e.clientY-q.y; q.x = e.clientX; q.y = e.clientY; } }); const up = e => { if (e.pointerId === sid) { sid = null; T1.mx = T1.mz = 0; k.style.display = 'none'; k.firstElementChild.style.transform = ''; } if (lk.get(e.pointerId)?.c === 'f') T1.fire = false; if (lk.get(e.pointerId)?.c === 'j') T1.hold = false; lk.delete(e.pointerId); }; addEventListener('pointerup', up); addEventListener('pointercancel', up);
@@ -249,7 +269,7 @@ function readPad(g) { const kind = padKind(g);
   const std = g.mapping === 'standard' || g.buttons.length >= 17, m = std ? _pmS : _pmA; return { kind, mx: _pa(g, 0), mz: -_pa(g, 1), lx: _pa(g, 2), ly: std ? _pa(g, 3) : _pa(g, 5), jump: _pb(g, m[0]), duck: _pb(g, m[1]), use: _pb(g, m[2]), next: _pb(g, m[3]) || _pb(g, m[5]), last: _pb(g, m[4]), fire: _pb(g, m[7]), menu: _pb(g, m[8]), join: kind === 'switch' ? (_pb(g, m[1]) || _pb(g, m[0]) || _pb(g, m[8])) : (_pb(g, m[0]) || _pb(g, m[8])), lamp: _pb(g, 11), cast: _pb(g, 10), up: _pb(g, 12) || _pa(g, 1) < -.6, down: _pb(g, 13) || _pa(g, 1) > .6 }; }
 function readInput(l, dt) { const i = { mx: 0, mz: 0, jump: false, duck: false, run: false, use: false, reload: false, next: 0, fire: false, up: false, down: false }, edge = (k, v) => { const p = l.prev[k]; l.prev[k] = v; return v && !p; };
   if (l.src === 'pad') { const g = gamepads()[l.pi]; if (!g || !g.connected) return i; l.pad = g; const p = readPad(g), c = v => v*Math.abs(v)*.6+v*.4, as = l.tgt ? .55 : 1; l.yaw -= c(p.lx)*3.1*sens*dt*as; l.pitch += (inv ? 1 : -1)*c(p.ly)*2.1*sens*dt*as; Object.assign(i, { mx: p.mx, mz: p.mz, jump: edge('j', p.jump), hold: p.jump, lamp: edge('lp', p.lamp), cast: edge('ca', p.cast), duck: p.duck, use: edge('u', p.use), fire: p.fire, run: Math.hypot(p.mx, p.mz) > .97, next: edge('n', p.next) ? 1 : edge('b', p.last) ? -1 : 0, up: edge('up', p.up), down: edge('dn', p.down) }); if (edge('m', p.menu)) menu($('#menu').hidden); }
-  else { const hit = k => { const v = keys['+'+k]; keys['+'+k] = false; return !!v; }; i.mx = (keys.KeyD ? 1 : 0)-(keys.KeyA ? 1 : 0)+T1.mx; i.mz = (keys.KeyW ? 1 : 0)-(keys.KeyS ? 1 : 0)+T1.mz; let turn = (keys.ArrowRight ? 1 : 0)-(keys.ArrowLeft ? 1 : 0); if (!touch && document.pointerLockElement !== canvas && mouse.in) { const c = mouse.cx; if (c > .88) turn += (c-.88)/.12; if (c < .12) turn -= (.12-c)/.12; } l.yaw -= mouse.x*.0026*sens+T1.x*.0062*sens+turn*2.4*dt; l.pitch -= (inv ? -1 : 1)*(mouse.y*.0026+T1.y*.0052)*sens; if (l.shop < 0) l.pitch += ((keys.ArrowUp ? 1 : 0)-(keys.ArrowDown ? 1 : 0))*1.7*dt; i.up = hit('ArrowUp') || hit('KeyW') && l.shop >= 0; i.down = hit('ArrowDown') || hit('KeyS') && l.shop >= 0; i.jump = hit('Space') || T1.jump; i.hold = !!keys.Space || T1.hold; i.lamp = hit('KeyT') || T1.lamp || !!l.lampTap; i.cast = hit('KeyG'); i.reload = hit('KeyR') || !!l.reloadTap; if (hit('Digit5') || hit('KeyV')) l.w = 4; i.duck = !!(keys.KeyC || T1.duck); i.run = !!(keys.ShiftLeft || keys.ShiftRight) || touch && Math.hypot(T1.mx, T1.mz) > .94; i.use = hit('KeyE') || hit('Enter') || !!l.useTap; const canShoot = pauseCtrl.canFire({ now: performance.now(), inGame: inGameNow(), touch, locked: document.pointerLockElement === canvas, modalOpen: !!reports?.up }); i.fire = canShoot && (mouse.b || T1.fire || !!keys.KeyF); i.next = (hit('KeyQ') || T1.next ? 1 : 0)+Math.sign(mouse.wheel); for (let k = 0; k < 4; k++) if (hit('Digit'+(k+1)) && l.data?.guns[k]) l.w = k; mouse.x = mouse.y = T1.x = T1.y = mouse.wheel = 0; T1.jump = T1.next = T1.lamp = false; l.useTap = l.lampTap = l.reloadTap = false; }
+  else { const hit = k => { const v = keys['+'+k]; keys['+'+k] = false; return !!v; }; i.mx = (keys.KeyD ? 1 : 0)-(keys.KeyA ? 1 : 0)+T1.mx; i.mz = (keys.KeyW ? 1 : 0)-(keys.KeyS ? 1 : 0)+T1.mz; let turn = (keys.ArrowRight ? 1 : 0)-(keys.ArrowLeft ? 1 : 0); if (!touch && document.pointerLockElement !== canvas && mouse.in) { const c = mouse.cx; if (c > .88) turn += (c-.88)/.12; if (c < .12) turn -= (.12-c)/.12; } l.yaw -= mouse.x*.0026*sens+T1.x*.0062*sens+turn*2.4*dt; l.pitch -= (inv ? -1 : 1)*(mouse.y*.0026+T1.y*.0052)*sens; if (l.shop < 0) l.pitch += ((keys.ArrowUp ? 1 : 0)-(keys.ArrowDown ? 1 : 0))*1.7*dt; i.up = hit('ArrowUp') || hit('KeyW') && l.shop >= 0; i.down = hit('ArrowDown') || hit('KeyS') && l.shop >= 0; i.jump = hit('Space') || T1.jump; i.hold = !!keys.Space || T1.hold; i.lamp = hit('KeyT') || T1.lamp || !!l.lampTap; i.cast = hit('KeyG'); i.reload = hit('KeyR') || !!l.reloadTap; if (hit('Digit5') || hit('KeyV')) l.w = 4; i.duck = !!(keys.KeyC || T1.duck); i.run = !!(keys.ShiftLeft || keys.ShiftRight) || touch && Math.hypot(T1.mx, T1.mz) > .94; i.use = hit('KeyE') || hit('Enter') || !!l.useTap; const canShoot = pauseCtrl.canFire({ now: performance.now(), inGame: inGameNow(), touch, locked: pointerReady(), modalOpen: !!reports?.up }); i.fire = canShoot && (mouse.b || T1.fire || !!keys.KeyF); i.next = (hit('KeyQ') || T1.next ? 1 : 0)+Math.sign(mouse.wheel); for (let k = 0; k < 4; k++) if (hit('Digit'+(k+1)) && l.data?.guns[k]) l.w = k; mouse.x = mouse.y = T1.x = T1.y = mouse.wheel = 0; T1.jump = T1.next = T1.lamp = false; l.useTap = l.lampTap = l.reloadTap = false; }
   l.pitch = Math.max(-1.45, Math.min(1.45, l.pitch)); return i; }
 // Gamepad access can be unavailable or blocked in embedded browsers.
 function gamepads() {
@@ -275,6 +295,7 @@ function ensurePauseConsole() {
       giveup: () => $('#stuck').click(),
       leave: () => toHall(),
     }, weak, compact);
+    wave4?.attachMenu(pauseUI);
     pauseUI.size(innerWidth, innerHeight);
   } catch (e) { console.warn('pause console fallback', e); pauseUI = null; }
   return pauseUI;
@@ -870,6 +891,7 @@ function loop(now) { requestAnimationFrame(loop); const t0 = performance.now(); 
   _on.length = 0; _cps.length = 0; let v = 0, bo = false, boRage = 0, sk = false;
   for (let i = 0; i < locals.length; i++) { const l = locals[i]; if (l.cp) { _on.push(l); _cps.push(l.cp); } if (l.body?.sl) v = Math.max(v, l.body.sl.v); if (l.boss) { bo = true; boRage = Math.max(boRage, l.bossAt ? Math.max(.25, 1-(l.bossAt.hp ?? 1)) : .5); } sk ||= l.body?.p[1] > 100; }
   if (rooms) rooms.update(blocks, _cps);
+  wave4?.tick(dt);
   for (let i = flashes.length-1; i >= 0; i--) if ((flashes[i].t -= dt) <= 0) { flashes[i] = flashes[flashes.length-1]; flashes.pop(); }
   vfx.update(dt, world);
   if (_cps.length) {
@@ -919,7 +941,22 @@ async function got(f, as) {
     } finally { clearTimeout(timer); }
   }
 }
-const mark = n => { performance.mark(n); load01(n); }; try { resize(); const held = loadArms().then(() => mirror(surround(ren, compact))), surf = loadSurfaces(ren), mapped = got('map.bin', 'arrayBuffer'); const [wt, cb, cj] = await Promise.all([got('world.json', 'text'), got('creatures.bin', 'arrayBuffer'), got('creatures.json', 'json'), held]); mark('fetched'); const wj = JSON.parse(wt); await new Promise(r => setTimeout(r)); setCreatures(cb, cj); U.uZ.value.set(...wj.zones); L = new Layout(wj); snd.setWorldSampler((x, y, z) => L.cell(fl(x*2), fl(y*2), fl(z*2))); if (compact) L.cacheLimit = 512; waterPools = L.w.water.filter(q => q.k === 0); lavaPools = L.w.water.filter(q => q.k === 1); world = new World(L); setSlides(L.slides); for (const l of wj.panels) { const k = bkey(fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)); panelsIn.has(k) || panelsIn.set(k, []); panelsIn.get(k).push(l); const c = lampKey([fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)]); lampList.has(c) || lampList.set(c, []); lampList.get(c).push(l); } { const m = new DataView(await mapped); for (let i = 0; i < m.byteLength; i += 8) sides.set(bkey(m.getInt16(i, true), m.getInt16(i+2, true), m.getInt16(i+4, true)), m.getUint8(i+6)); } strT = 0; stream([[[6,1.7,9], compact ? 48 : 60]]); await new Promise(r => setTimeout(r)); mark('mapped'); cubes = new Cubes(scene, compact ? 1400 : 2600); still = new Cubes(scene, compact ? 1400 : 2600); coins = new Cubes(scene, compact ? 420 : 700, 'coin'); gems = new Cubes(scene, compact ? 180 : 300, 'gem'); coinsS = new Cubes(scene, compact ? 1000 : 1800, 'coin'); gemsS = new Cubes(scene, compact ? 420 : 700, 'gem'); soft = new Soft(water, compact ? 500 : 1500); prepare(); await new Promise(r => setTimeout(r)); buildThings(); mark('built'); { const c = location.pathname.match(/\/(\d{6})\/$/)?.[1]; if (c) { const t = c.slice(0,3)+' '+c.slice(3); $('.url').textContent = t; $('#how').textContent = 'play.ce-net.com, The Dungeon, then this code'; $('#phn').textContent = 'code '+t; $('#phn').classList.add('code'); document.title = 'The Dungeon '+t; try { localStorage.setItem('dd.codes', JSON.stringify([c, ...JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(x => x !== c)].slice(0, 3))); } catch {} } else fetch('url').then(r => r.text()).then(u => { for (const e of $$('.url')) e.textContent = u; }).catch(() => {}); } let maker = null; try { maker = new Worker(new URL('./rooms-worker.js', import.meta.url), { type: 'module' }); maker.postMessage({ w: wt, seed: wj.seed, doors: [], compact }); } catch { maker?.terminate(); maker = null; } rooms = new Rooms({ worker: maker, T, L, L2: L, world, seed: wj.seed, scene, model, stuffMat, place, doors: [], rewall, unplace: m => { touched(); const i = statics.findIndex(s => s.m === m); if (i >= 0) statics.splice(i, 1); } }); if (S.w) rooms.turns(S.w.tr || []); mark('doors'); const sharpen = await surf; mark('surfaces'); await warm(); mark('warm'); snd.ready(); await new Promise(r => setTimeout(r, 60)); ready = true; makeReports(); if (S.w) applyWorld(S.w); connect(); lobbyChanged(); mn.draw(view());
+const mark = n => { performance.mark(n); load01(n); }; try { resize(); const held = loadArms().then(() => mirror(surround(ren, compact))), surf = loadSurfaces(ren), mapped = got('map.bin', 'arrayBuffer'); const [wt, cb, cj] = await Promise.all([got('world.json', 'text'), got('creatures.bin', 'arrayBuffer'), got('creatures.json', 'json'), held]); mark('fetched'); const wj = JSON.parse(wt); await new Promise(r => setTimeout(r)); setCreatures(cb, cj); U.uZ.value.set(...wj.zones); L = new Layout(wj); snd.setWorldSampler((x, y, z) => L.cell(fl(x*2), fl(y*2), fl(z*2))); if (compact) L.cacheLimit = 512; waterPools = L.w.water.filter(q => q.k === 0); lavaPools = L.w.water.filter(q => q.k === 1); world = new World(L); setSlides(L.slides); for (const l of wj.panels) { const k = bkey(fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)); panelsIn.has(k) || panelsIn.set(k, []); panelsIn.get(k).push(l); const c = lampKey([fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)]); lampList.has(c) || lampList.set(c, []); lampList.get(c).push(l); } { const m = new DataView(await mapped); for (let i = 0; i < m.byteLength; i += 8) sides.set(bkey(m.getInt16(i, true), m.getInt16(i+2, true), m.getInt16(i+4, true)), m.getUint8(i+6)); } strT = 0; stream([[[6,1.7,9], compact ? 48 : 60]]); await new Promise(r => setTimeout(r)); mark('mapped'); cubes = new Cubes(scene, compact ? 1400 : 2600); still = new Cubes(scene, compact ? 1400 : 2600); coins = new Cubes(scene, compact ? 420 : 700, 'coin'); gems = new Cubes(scene, compact ? 180 : 300, 'gem'); coinsS = new Cubes(scene, compact ? 1000 : 1800, 'coin'); gemsS = new Cubes(scene, compact ? 420 : 700, 'gem'); soft = new Soft(water, compact ? 500 : 1500); prepare(); await new Promise(r => setTimeout(r)); buildThings(); mark('built'); { const c = location.pathname.match(/\/(\d{6})\/$/)?.[1]; if (c) { const t = c.slice(0,3)+' '+c.slice(3); $('.url').textContent = t; $('#how').textContent = 'play.ce-net.com, The Dungeon, then this code'; $('#phn').textContent = 'code '+t; $('#phn').classList.add('code'); document.title = 'The Dungeon '+t; try { localStorage.setItem('dd.codes', JSON.stringify([c, ...JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(x => x !== c)].slice(0, 3))); } catch {} } else fetch('url').then(r => r.text()).then(u => { for (const e of $$('.url')) e.textContent = u; }).catch(() => {}); } let maker = null; try { maker = new Worker(new URL('./rooms-worker.js', import.meta.url), { type: 'module' }); maker.postMessage({ w: wt, seed: wj.seed, doors: [], compact }); } catch { maker?.terminate(); maker = null; } rooms = new Rooms({ compact, weak, worker: maker, T, L, L2: L, world, seed: wj.seed, scene, model, stuffMat, place, doors: [], rewall, unplace: m => { touched(); const i = statics.findIndex(s => s.m === m); if (i >= 0) statics.splice(i, 1); } }); if (S.w) rooms.turns(S.w.tr || []); mark('doors'); const sharpen = await surf; mark('surfaces'); await warm(); mark('warm'); snd.ready(); await new Promise(r => setTimeout(r, 60)); ready = true; makeReports(); if (S.w) applyWorld(S.w); connect(); lobbyChanged(); mn.draw(view());
+wave4 = createWave4Bridge({
+  S, L, locals, world, canvas, blocks, snd, menu: mn, pauseUI, streaming: rooms,
+  radarIntervalMs: compact ? 175 : 80,
+  send,
+});
+mn.setHandlers?.({ onDropPing: opts => wave4.dropPing(opts), onShareTrana: opts => wave4.shareCurrentWorld(opts) });
+if (window.__ddWave4) {
+  const bloodStatus = window.__ddWave4.blood = { engine: null, world: null, ready: false };
+  Promise.allSettled([initBloodEngine(), getBloodWorld()]).then(([eng, wld]) => {
+    const info = bloodEngineInfo();
+    bloodStatus.engine = eng.status === 'fulfilled' && eng.value && info.version === 400 && info.subsystems === 63 ? info : null;
+    bloodStatus.world = wld.status === 'fulfilled' && wld.value.abiVersion() === EXPECTED_ABI_VERSION ? wld.value : null;
+    bloodStatus.ready = !!(bloodStatus.engine && bloodStatus.world);
+  }).catch(() => { bloodStatus.ready = false; });
+}
 $('#go').disabled = false;
 window.dungeonLoaded?.(true);
 requestAnimationFrame(loop); sharpen(() => sent > 0); window.__dd = { rooms, reports, world, L, vfx, snd, still: () => still, blocks, menu: mn, pause: pauseCtrl, tier, enter, S, locals, scene, ren, U, lazy, post, readPad, padKind, sw, get fps() { return fps; }, get targetHz() { return targetHz; }, get scale() { return scale; } }; } catch (e) { console.error(e); window.dungeonLoaded?.(false); }

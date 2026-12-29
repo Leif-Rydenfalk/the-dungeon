@@ -208,6 +208,8 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
   const output = ctx.createGain();
   const nyq = nyquistOf(ctx);
 
+  // Bound synchronous synthesis and retained stereo samples on smaller devices.
+  const irOptions = compact ? { maxDurationSec: 0.65 } : { maxDurationSec: 2.4 };
   const rig = createPbrConvolverRig(ctx, output, {
     compact,
     maxEntries: opts.maxEntries ?? (compact ? 8 : 14),
@@ -327,7 +329,7 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
       dims: [sz, clamp(sz * 0.45, 2.4, 52), sz * 1.12],
       material: mat,
       open: sf > 0.55 ? clamp((sf - 0.55) * 0.5, 0, 0.35) : 0,
-    });
+    }, irOptions);
     irUpdateCount++;
     if (reverbMix < 0.999) rig.setWet((lastAcoustics?.wetMix ?? 0.42) * reverbMix);
     // Keep lastIrAt unset so the very next live ray-traced hear() always upgrades the IR immediately.
@@ -345,7 +347,7 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
 
     const minGap = compact ? 0.32 : 0.14;
     if (lastIrAt < 0 || specOrProbe.force || now < lastIrAt || now - lastIrAt >= minGap) {
-      lastAcoustics = rig.update(specOrProbe);
+      lastAcoustics = rig.update(specOrProbe, irOptions);
       irUpdateCount++;
       lastIrAt = now;
       if (reverbMix < 0.999) rig.setWet((lastAcoustics?.wetMix ?? 0.42) * reverbMix);
@@ -709,8 +711,10 @@ export function ready(opts = {}) {
 async function needMusic() {
   if (asked || !A) return;
   asked = true;
+  const context = A;
   try {
     const m = await import('./music.js');
+    if (context !== A || !asked || music) return;
     musicDuck = A.createGain();
     musicDuck.gain.value = 1;
     musicGain = A.createGain();

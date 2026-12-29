@@ -22,7 +22,7 @@ pub fn store(dir: &std::path::Path, body: &[u8], g: &App) -> Result<String, u16>
       // a month of days is kept, so that nobody can fill the disk
       if n == 0 { let mut days: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect(); days.sort(); while days.len() > 30 { let _ = std::fs::remove_dir_all(days.remove(0)); } } }
     if size(dir) > FULL { eprintln!("the reports are full: no more are taken"); return Err(507) }
-    let (seed, dark, state) = { let g = hold(g); (g.seed, g.dark, g.save()) }; let mut o = tidy(&meta, 3); o["at"] = json!(now); o["seed"] = json!(seed.to_string()); o["gen"] = json!(GEN); o["night"] = json!(dark); o["build"] = json!(option_env!("GITHUB_SHA").unwrap_or("")); o["time"] = state["time"].clone();
+    let (seed, dark, state) = { let g = hold(g); (g.seed, g.dark, g.save()) }; let mut o = tidy(&meta, 3); o["at"] = json!(now); o["seed"] = json!(seed.to_string()); o["gen"] = json!(GEN); o["night"] = json!(dark); o["build"] = json!(option_env!("CE_COMMIT_SHA").or(option_env!("GITHUB_SHA")).unwrap_or("")); o["time"] = state["time"].clone();
     // the whole game as it was, in the form of a saved game: tools/again.mjs puts you back in the same spot of the same dungeon
     /* what a player is known by is nobody else's business: the save is kept without it */
     let mut state = state.clone(); for p in state["players"].as_array_mut().into_iter().flatten() { p["key"] = json!("") }

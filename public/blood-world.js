@@ -25,6 +25,8 @@ async function instantiate(src = DEFAULT_WASM_URL) {
 export function wrapBloodWorld(instance) {
   const e = instance.exports;
   if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors();
+  const ver = typeof e.bw_abi_version === 'function' ? (e.bw_abi_version() >>> 0) : 0;
+  if (ver !== EXPECTED_ABI_VERSION) throw new Error(`Blood world ABI mismatch: expected ${EXPECTED_ABI_VERSION}, got ${ver}`);
   let buf = null, u8 = null;
   const memoryU8 = () => (e.memory.buffer === buf ? u8 : (u8 = new Uint8Array((buf = e.memory.buffer))));
 

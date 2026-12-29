@@ -20,13 +20,15 @@ default_branch = "main"
 submodules = true
 
 [shadow]
-mode = "shadow"
+mode = "native"
 required_consecutive_matches = 5
 compare_artifacts = true
+pre_cutover_rollback_sha = "209a3df7258fab34ed81cb647940100c246955db"
+phase2_cutover_utc = "2026-12-29T05:25:00Z"
 github_workflows = [
-  ".github/workflows/check.yml",
-  ".github/workflows/designs.yml",
-  ".github/workflows/trip.yml",
+  ".github/workflows-archive/check.yml",
+  ".github/workflows-archive/designs.yml",
+  ".github/workflows-archive/trip.yml",
 ]
 
 [placement]
@@ -263,7 +265,7 @@ docker stop --time 60 "$cname"
 test "$(docker inspect -f '{{.State.ExitCode}}' "$cname")" = 0
 docker logs "$cname" 2>&1 | grep -Fx 'Shutdown processed 1 dungeon saves, 0 failed'
 docker cp "$cname:/tmp/games/$code.json" "${CE_RUNNER_TEMP:-/tmp}/room.json"
-jq -e '.gen == 16 and (.seed | type == "string") and (.players | type == "array")' "${CE_RUNNER_TEMP:-/tmp}/room.json"
+jq -e '.gen == 17 and (.seed | type == "string") and (.players | type == "array")' "${CE_RUNNER_TEMP:-/tmp}/room.json"
 rm -f "${CE_RUNNER_TEMP:-/tmp}/room.json"
 docker rm "$cname"
 rm -f dream-dungeon
@@ -357,6 +359,18 @@ id = "test-wave4-audio-wrist"
 name = "Run Wave-4 audio and wrist radar verification"
 shell = "bash"
 run = "node tools/test-wave4-audio-wrist.mjs"
+
+[[jobs.wave4.steps]]
+id = "test-wave4-focus-wasm"
+name = "Check focus recovery and browser engine modules"
+shell = "bash"
+run = """
+set -eu
+node tools/test-wave4-focus-guard.mjs
+node tools/test-wave4-crisp-ui.mjs
+node tools/test-wave4-blood-wasm.mjs
+node tools/test-wave4-blood-world-wasm.mjs
+"""
 
 [[jobs.wave4.steps]]
 id = "test-wave4-trana-ci"
@@ -715,7 +729,9 @@ test -s out/public/harmony-audio/emberwild-acoustics.js
 rm -rf out/public/*/.git
 test -s out/public/index.html
 test -s out/public/room-sound/index.js
-for mod in netcode.js trana-share.js wave4-bridge.js; do
+test -s out/public/dungeon-blood.wasm
+test -s out/public/dungeon-world-blood.wasm
+for mod in netcode.js trana-share.js wave4-bridge.js focus-guard.js crisp-ui-overlay.js blood-engine.js blood-world.js; do
   test -s "out/public/$mod"
   node --check "out/public/$mod"
 done
@@ -783,7 +799,7 @@ on_push_paths = [
   "server/Cargo.toml",
   "server/Cargo.lock",
   "tools/vitruvian/**",
-  ".github/workflows/designs.yml",
+  ".github/workflows-archive/designs.yml",
   "ce-ci.toml",
 ]
 concurrency_group = "designs"
@@ -938,7 +954,7 @@ on_push_paths = [
   "public/complex/**",
   "tools/rooms*",
   "tools/picture.py",
-  ".github/workflows/trip.yml",
+  ".github/workflows-archive/trip.yml",
   "ce-ci.toml",
 ]
 concurrency_group = "trip-${ref}"

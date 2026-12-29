@@ -229,7 +229,7 @@ export function createWave4Bridge(deps = {}) {
 
     if (res.accepted) {
       if (state.send && res.wire) {
-        try { state.send(res.wire); } catch {}
+        try { state.send(local?.pid ? { ...res.wire, pid: local.pid } : res.wire); } catch {}
       }
       if (state.snd) {
         if (typeof state.snd.ping === 'function') {
@@ -325,6 +325,7 @@ export function createWave4Bridge(deps = {}) {
         menuTarget.act.shareTrana ??= onShareTrana;
       } catch {}
     }
+    safeCall(menuTarget, 'setHandlers', { onDropPing, onShareTrana });
     safeCall(menuTarget, 'setWave4Hooks', { onDropPing, onShareTrana });
     return true;
   }
@@ -536,7 +537,7 @@ export function createWave4Bridge(deps = {}) {
       maxDist,
       thr,
       p => (p && p.pid !== local?.pid && !(p.dead > 0)
-        ? { id: p.pid, kind: 'teammate', label: p.name || 'Ally', pos: p.p }
+        ? { id: p.pid, kind: 'teammate', label: p.name || 'Ally', name: p.name || 'Ally', color: p.color, pos: p.p }
         : null),
     );
     const threats = [
@@ -572,6 +573,7 @@ export function createWave4Bridge(deps = {}) {
       pos: [round2(pos[0]), round2(pos[1]), round2(pos[2])],
       yaw: round2(yaw),
       depthM: round2(Math.max(0, -(Number(pos[1]) || 0))),
+      nightmare: !!state.S?.w?.nightmare,
       mode: state.S?.w?.nightmare ? 'nightmare' : 'dream',
       rangeM: maxDist,
       pings: relPings,
@@ -605,7 +607,8 @@ export function createWave4Bridge(deps = {}) {
   }
 
   function getStreamingStats() {
-    const raw = safeCall(state.streaming, 'getStats')
+    const raw = safeCall(state.streaming, 'getStreamingStats')
+      ?? safeCall(state.streaming, 'getStats')
       ?? safeCall(state.streaming, 'stats')
       ?? (state.streaming && typeof state.streaming === 'object' ? state.streaming.metrics : null);
     if (raw && typeof raw === 'object') {

@@ -1,8 +1,9 @@
-// The sound of the place: Harmony 0.6.0 Physically Based PBR Stereo Convolution Reverb,
-// Multi-Band Wall Transmission Occlusion, 116-Feature Composable Room/Water Ambience,
+// The sound of the place: Harmony 0.7.0 Pure Blood 0.0.26 WASM Ray-Traced PBR Convolution Reverb,
+// 8-Line Hadamard FDN Hall Acoustics, Multi-Band Wall Transmission Occlusion, 116-Feature Room/Water Ambience,
 // Velocity-Coupled Surface Foley, Hydrostatic Minnaert Water Depth Acoustics,
 // Head-Tracked Binaural Early Reflections, Spatial Co-op Pings, Loot Resonance Beacons,
-// Automatic Weapon-Ducking Sidechain & Adaptive Music (harmony-audio@0.6.0, music.ce-net.com).
+// Automatic Weapon-Ducking Sidechain & Rare 3D Diegetic PA Speaker Music ONLY (ZERO background music!)
+// (harmony-audio@0.7.0, music.ce-net.com).
 import {
   createGameSfx,
   createMasterCeiling,
@@ -24,7 +25,16 @@ import {
   applyOcclusionToNodes,
   minnaertFrequency,
   minnaertRadiusMm,
+  paHornEqGain,
+  processHadamardLongHall,
+  readyBloodDsp,
+  isBloodDspReady,
+  getBloodDspSync,
 } from 'harmony-audio/pbr-acoustics';
+import {
+  createDiegeticSpeakerMusic,
+  DIEGETIC_SPEAKER_DEFAULTS,
+} from 'harmony-audio/game-music';
 
 export {
   DUNGEON_PBR_MATERIAL_MAP,
@@ -34,6 +44,13 @@ export {
   applyOcclusionToNodes,
   minnaertFrequency,
   minnaertRadiusMm,
+  paHornEqGain,
+  processHadamardLongHall,
+  readyBloodDsp,
+  isBloodDspReady,
+  getBloodDspSync,
+  createDiegeticSpeakerMusic,
+  DIEGETIC_SPEAKER_DEFAULTS,
   AMBIENCE_FEATURES,
   evaluateAmbienceFeatures,
 };
@@ -60,6 +77,7 @@ let asked = false;
 let footVariantRR = 0;
 let lastPingAt = -9;
 let lastBeaconAt = -9;
+let lastSpeakerRoomId = null;
 
 const mixState = {
   master: 1,
@@ -261,7 +279,8 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
       return tapStates;
     }
     const prof = analyzeRaytracedProbe(probeData, rightVec, pbrScratch);
-    const tapGainScale = (compact ? 0.14 : 0.18) * reverbMix;
+    // Boost realistic 6-tap directional early reflections so chamber walls ring vividly around the listener
+    const tapGainScale = (compact ? 0.24 : 0.34) * reverbMix;
     const panTau = panOnly ? 0.032 : 0.14;
     for (let i = 0; i < pbrTaps.length; i++) {
       const q = pbrTaps[i];
@@ -271,7 +290,7 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
         const dt = clamp(tap.dt, 0.004, 0.24);
         const hfCut = clamp(tap.hfCut, 800, Math.min(12500, nyq));
         const qVal = tap.metal > 0.25 ? 0.7 + tap.metal * 1.8 : 0.7;
-        const gainVal = clamp(tap.gain * tapGainScale, 0, 0.26);
+        const gainVal = clamp(tap.gain * tapGainScale, 0, 0.46);
         const panVal = clamp(tap.pan, -0.92, 0.92);
         if (!panOnly) {
           safeParam(q.d.delayTime, dt, now, 0.16);
@@ -393,6 +412,7 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
   set(10, 0, true);
   return {
     input,
+    wetInput: rig.wetInput || input,
     output,
     set,
     hear,
@@ -400,6 +420,7 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
     setReverbMix,
     setWet: v => rig.setWet(clamp(Number(v), 0, 1) * reverbMix),
     getAcoustics: () => lastAcoustics || rig.getAcoustics(),
+    bloodWasmActive: () => rig.bloodWasmActive?.() ?? isBloodDspReady(),
     getTapStates: () => tapStates.map(t => ({ ...t })),
     getIrUpdateCount: () => irUpdateCount,
     getHeadPanUpdates: () => headPanUpdates,
@@ -651,6 +672,7 @@ export function ready(opts = {}) {
   }
 
   const compact = isCompactBudget();
+  readyBloodDsp();
   const useWorker = opts?.worker !== undefined ? Boolean(opts.worker) : !customCtx;
   const bufMaker = typeof opts?.bufferMaker === 'function'
     ? opts.bufferMaker
@@ -670,12 +692,12 @@ export function ready(opts = {}) {
   hydroFilter.connect(master);
   curHydroCutoffHz = nyq;
 
-  // Room reverb bus (SFX + spatial drips + pings): Harmony 0.6.0 PBR Stereo Convolution IR Rig
+  // Room reverb bus (100% of SFX + drips + pings + rare PA speaker): Harmony 0.7.0 Pure Blood WASM PBR Convolver Rig
   roomSpace = makeSpace(A, { compact, reverbMix: mixState.reverb });
   if (manualSpace) roomSpace.set(wantedSpace[0], wantedSpace[1], true);
   roomSpace.output.connect(hydroFilter);
 
-  // Ambience bus (base mood balance + non-weapon cues + user mix gain; weapons duck via amb.duck() sidechain!)
+  // Ambience bus (pure chamber ambience dominates 90%+ of gameplay; weapons duck via amb.duck() sidechain!)
   ambDuck = A.createGain();
   ambDuck.gain.value = 1;
   ambMixGain = A.createGain();
@@ -690,12 +712,29 @@ export function ready(opts = {}) {
     });
   } catch (e) { console.warn('ambience', e); }
 
+  // Rare Diegetic 3D In-World PA Speaker Music ONLY (ZERO dry non-diegetic background soundtrack EVER!)
   try {
-    tones = createGameSfx(A, roomSpace.input, master, {
+    musicDuck = A.createGain();
+    musicDuck.gain.value = 1;
+    musicDuck.connect(roomSpace.wetInput || roomSpace.input);
+    musicGain = A.createGain();
+    musicGain.gain.value = 1;
+    musicGain.connect(hydroFilter);
+    music = createDiegeticSpeakerMusic(A, musicDuck, {
+      dryOut: musicGain,
+      compact,
+      seed: opts?.seed,
+    });
+    asked = true;
+    if (muted) music.setMuted?.(true);
+  } catch (e) { console.warn('diegetic-speaker-music', e); }
+
+  try {
+    tones = createGameSfx(A, roomSpace.input, hydroFilter, {
       maxVoices: compact ? 14 : 24,
       seed: opts?.seed,
     });
-    // Automatic weapon-ducking sidechain (`setDuckTarget`): gunshots/booms/roars/slams duck ambience & music cleanly!
+    // Automatic weapon-ducking sidechain (`setDuckTarget`): gunshots/booms/roars/slams duck ambience & PA speaker cleanly!
     if (tones && amb) {
       tones.setDuckTarget((depth, rel) => {
         amb?.duck?.(depth, rel);
@@ -707,9 +746,9 @@ export function ready(opts = {}) {
   if (curWaterDepthM > 0) setWaterDepth(curWaterDepthM, { silent: true });
 }
 
-// Adaptive Harmony procedural music (Dream, Deep, Nightmare, Boss rage, and Sky).
+// Rare Diegetic 3D PA Speaker Music ONLY (no continuous background soundtrack ever!)
 async function needMusic() {
-  if (asked || !A) return;
+  if (asked || !A || music) return;
   asked = true;
   const context = A;
   try {
@@ -717,15 +756,46 @@ async function needMusic() {
     if (context !== A || !asked || music) return;
     musicDuck = A.createGain();
     musicDuck.gain.value = 1;
+    musicDuck.connect(roomSpace?.wetInput || roomSpace?.input || master);
     musicGain = A.createGain();
-    musicGain.gain.value = 0.22;
-    musicGain.connect(musicDuck).connect(master);
-    music = m.createGameMusic(A, musicGain, {
-      maxVoices: isCompactBudget() ? 10 : 18,
+    musicGain.gain.value = 1;
+    musicGain.connect(hydroFilter || master);
+    const factory = m.createDiegeticSpeakerMusic || m.makeMusic;
+    music = factory(A, musicDuck, {
+      dryOut: musicGain,
+      compact: isCompactBudget(),
     });
     if (muted) music.setMuted?.(true);
     moodNow = {};
   } catch (e) { console.warn('music', e); }
+}
+
+export function getSpeakerMusicState() {
+  return music?.getState?.() || {
+    mode: 'diegetic-pa-speaker',
+    nonDiegeticActive: false,
+    active: false,
+    activeVoices: 0,
+    wetSend: DIEGETIC_SPEAKER_DEFAULTS.wetSendDefault,
+    drySend: DIEGETIC_SPEAKER_DEFAULTS.drySendDefault,
+  };
+}
+
+export function notifyRoomEnter(roomId, speakerPos = null, opts = {}) {
+  if (!music || !A) return { spawned: false, reason: 'inactive' };
+  const pos = Array.isArray(speakerPos) && speakerPos.length >= 3
+    ? speakerPos
+    : (lastListenerPos ? [lastListenerPos[0] + 10, lastListenerPos[1] + 2.4, lastListenerPos[2] + 8] : [10, 3.8, 8]);
+  lastSpeakerRoomId = String(roomId ?? '');
+  return music.onRoomEnter(lastSpeakerRoomId, pos, opts);
+}
+
+export function triggerRareSpeaker(speakerPos = null, opts = {}) {
+  if (!music || !A) return { spawned: false, reason: 'inactive' };
+  const pos = Array.isArray(speakerPos) && speakerPos.length >= 3
+    ? speakerPos
+    : (lastListenerPos ? [lastListenerPos[0] + 10, lastListenerPos[1] + 2.4, lastListenerPos[2] + 8] : [10, 3.8, 8]);
+  return music.triggerSpeaker(pos, opts);
 }
 
 export function updateHeadOrientation(rightVec) {
@@ -1461,12 +1531,8 @@ export function ambience(s) {
     }
 
     const dramatic = mood.boss > 0.05 || mood.sky > 0.05;
-    setAmbBase(dramatic ? 0.78 : 0.94);
-    if (!A.startRendering && typeof window !== 'undefined') needMusic();
-    if (musicGain && A) {
-      const targetMusicGain = (mood.boss > 0.05 ? 0.30 : mood.sky > 0.05 ? 0.28 : 0.19) * mixState.ambience;
-      safeParam(musicGain.gain, targetMusicGain, Math.max(0, A.currentTime || 0), 0.9);
-    }
+    setAmbBase(dramatic ? 0.86 : 0.96);
+    if (!music && !A.startRendering && typeof window !== 'undefined') needMusic();
     const m = {
       lit: Math.round(clamp(s.lit ?? 0.5) * 20) / 20,
       dark: Math.round(clamp(inDark) * 20) / 20,
@@ -1484,6 +1550,26 @@ export function ambience(s) {
       moodNow.k = k;
       music.setMood(m);
     }
+    // Rare diegetic ceiling PA speaker roll on room transition + real-time 3D distance/wall occlusion tracking!
+    if (music) {
+      if (s.roomId != null && String(s.roomId) !== lastSpeakerRoomId) {
+        const ceilH = Array.isArray(s.dims) && s.dims.length >= 2 ? Number(s.dims[1]) : 4.2;
+        const spPos = Array.isArray(s.speakerPos) && s.speakerPos.length >= 3
+          ? s.speakerPos
+          : (lastListenerPos
+            ? [lastListenerPos[0] + 10, lastListenerPos[1] + Math.max(1.8, ceilH - 1.8), lastListenerPos[2] + 9]
+            : [10, Math.max(3.2, ceilH - 0.35), 9]);
+        notifyRoomEnter(s.roomId, spPos);
+      }
+      const spState = music.getState?.();
+      if (spState?.active && spState.speakerPos && lastListenerPos) {
+        const occ = worldCellSampler
+          ? traceOcclusion(lastListenerPos, spState.speakerPos, { submerged: curSubmerged, maxDist: 56 })
+          : computeOcclusion({ submerged: curSubmerged });
+        music.updateListener?.(lastListenerPos, lastListenerRight, occ);
+      }
+      music.tick?.();
+    }
     return solvedAcoustics;
   } catch { return null; }
 }
@@ -1496,7 +1582,7 @@ export function getDiagnostics() {
   const now = A ? Math.max(0, A.currentTime || 0) : 0;
   pruneManagedVoices(now);
   return {
-    version: '0.6.0',
+    version: '0.7.0',
     compact: isCompactBudget(),
     muted,
     sampleRate: A?.sampleRate ?? null,
@@ -1511,6 +1597,9 @@ export function getDiagnostics() {
     taps: roomSpace?.getTapStates?.() || [],
     ambience: amb?.getDiagnostics?.() || null,
     activeSfxVoices: tones?.getActiveVoices?.() ?? 0,
+    sfxRouting: tones?.getRoutingStats?.() || null,
+    speakerMusic: music?.getState?.() || null,
+    bloodDsp: getBloodDspSync()?.stats?.() || { active: false },
     activeManagedVoices: managedVoices.size,
     activeBeaconVoices: beaconVoices.size,
     lastOcclusion,
@@ -1552,6 +1641,7 @@ export function reset() {
   footVariantRR = 0;
   lastPingAt = -9;
   lastBeaconAt = -9;
+  lastSpeakerRoomId = null;
   mixState.master = mixState.weapons = mixState.ambience = mixState.reverb = 1;
   mood.boss = mood.bossRage = mood.dark = mood.sky = 0;
   ambDuckState.target = ambDuckState.base = 1; ambDuckState.until = 0;

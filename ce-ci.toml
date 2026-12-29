@@ -368,6 +368,7 @@ run = """
 set -eu
 node tools/test-wave4-focus-guard.mjs
 node tools/test-wave4-crisp-ui.mjs
+node tools/test-wave4-harmony-070.mjs
 node tools/test-wave4-blood-wasm.mjs
 node tools/test-wave4-blood-world-wasm.mjs
 """
@@ -721,6 +722,8 @@ rm -rf out/public/harmony-audio
 cp -RL public/harmony-audio out/public/harmony-audio
 cp node_modules/harmony-audio/LICENSE out/public/harmony-audio/
 test ! -L out/public/harmony-audio
+test -s out/public/harmony-audio/blood-dsp.js
+test -s out/public/harmony-audio/harmony-blood-dsp.wasm
 test -s out/public/harmony-audio/pbr-acoustics.js
 test -s out/public/harmony-audio/game-sfx.js
 test -s out/public/harmony-audio/game-ambience.js

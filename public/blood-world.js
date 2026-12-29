@@ -5,24 +5,23 @@ export const DEFAULT_WASM_URL = new URL('./dungeon-world-blood.wasm', import.met
 let _singleton, totalCalls = 0, samples = 0, elapsed = 0;
 const modules = new Set();
 
-// Sample 1/256 facade calls. Direct .raw calls have no instrumentation.
+const trackOn = () => !!(globalThis.__ddProfile || (typeof location !== 'undefined' && /profile/.test(location.hash)) || globalThis.process?.versions?.node);
 export function getBloodTelemetry() {
   return { active: !!modules.size, totalCalls, avgNs: samples ? elapsed * 1e6 / samples : 0, modules: modules.size };
 }
 
 export function trackBlood(raw, prefix) {
-  const api = {};
+  const api = {}, on = trackOn();
   for (const [name, fn] of Object.entries(raw)) {
     if (!name.startsWith(prefix) || typeof fn !== 'function') continue;
     modules.add(prefix);
-    api[name] = function () {
+    api[name] = on ? function () {
       if ((totalCalls++ & 255) !== 0) return fn.apply(null, arguments);
-      const start = performance.now();
-      const value = fn.apply(null, arguments);
+      const start = performance.now(), value = fn.apply(null, arguments);
       elapsed += performance.now() - start;
       samples++;
       return value;
-    };
+    } : fn;
   }
   return api;
 }

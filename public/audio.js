@@ -226,8 +226,18 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
   const output = ctx.createGain();
   const nyq = nyquistOf(ctx);
 
-  // Bound synchronous synthesis and retained stereo samples on smaller devices.
-  const irOptions = compact ? { maxDurationSec: 0.65 } : { maxDurationSec: 2.4 };
+  // Bound synchronous synthesis and retained stereo samples on all devices:
+  // 0.65s compact, 1.4s standard rooms, 1.8s max for cathedral-scale halls.
+  const irOptionsCompact = { maxDurationSec: 0.65 };
+  const irOptionsStandard = { maxDurationSec: 1.4 };
+  const irOptionsCathedral = { maxDurationSec: 1.8 };
+  const resolveIrOptions = (spec, sizeHint = 0) => {
+    if (compact) return irOptionsCompact;
+    const dims = Array.isArray(spec?.dims) ? spec.dims : null;
+    const maxDim = dims ? Math.max(Number(dims[0]) || 0, Number(dims[1]) || 0, Number(dims[2]) || 0) : 0;
+    if (spec?.cathedral || sizeHint >= 45 || maxDim >= 40) return irOptionsCathedral;
+    return irOptionsStandard;
+  };
   const rig = createPbrConvolverRig(ctx, output, {
     compact,
     maxEntries: opts.maxEntries ?? (compact ? 8 : 14),
@@ -261,6 +271,9 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
 
   let curSize = NaN, curSoft = NaN;
   let lastIrAt = -9;
+  let lastIrRoomId = null;
+  let lastIrPos = null;
+  let lastIrSubmerged = null;
   let lastAcoustics = null;
   let lastProbeData = null;
   let lastRight = [1, 0];
@@ -348,11 +361,14 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
       dims: [sz, clamp(sz * 0.45, 2.4, 52), sz * 1.12],
       material: mat,
       open: sf > 0.55 ? clamp((sf - 0.55) * 0.5, 0, 0.35) : 0,
-    }, irOptions);
+    }, resolveIrOptions(null, sz));
     irUpdateCount++;
     if (reverbMix < 0.999) rig.setWet((lastAcoustics?.wetMix ?? 0.42) * reverbMix);
     // Keep lastIrAt unset so the very next live ray-traced hear() always upgrades the IR immediately.
     lastIrAt = -9;
+    lastIrRoomId = null;
+    lastIrPos = null;
+    lastIrSubmerged = null;
     return lastAcoustics;
   };
 
@@ -364,13 +380,39 @@ export function makeSpace(ctx, makeOrOpts, maybeOpts) {
     lastRight = normR;
     curSize = NaN;
 
-    const minGap = compact ? 0.32 : 0.14;
-    if (lastIrAt < 0 || specOrProbe.force || now < lastIrAt || now - lastIrAt >= minGap) {
-      lastAcoustics = rig.update(specOrProbe, irOptions);
+    const minGap = compact ? 1.4 : 0.9;
+    const roomId = specOrProbe.roomId !== undefined && specOrProbe.roomId !== null ? String(specOrProbe.roomId) : null;
+    const pos = Array.isArray(specOrProbe.pos) && specOrProbe.pos.length >= 3
+      ? specOrProbe.pos
+      : (Array.isArray(specOrProbe.listenerPos) && specOrProbe.listenerPos.length >= 3 ? specOrProbe.listenerPos : null);
+    const submergedFlag = (Number(specOrProbe.submerged) || 0) >= 0.5;
+    const roomChanged = roomId !== null && roomId !== lastIrRoomId;
+    const submergedChanged = lastIrSubmerged !== null && submergedFlag !== lastIrSubmerged;
+    let movedFar = false;
+    if (pos) {
+      if (!lastIrPos) {
+        movedFar = true;
+      } else {
+        const dx = pos[0] - lastIrPos[0];
+        const dy = pos[1] - lastIrPos[1];
+        const dz = pos[2] - lastIrPos[2];
+        movedFar = (dx * dx + dy * dy + dz * dz) > 16; // > 4m
+      }
+    }
+    const hasSpatialKey = roomId !== null || pos !== null;
+    const triggerChange = !hasSpatialKey || roomChanged || movedFar || submergedChanged;
+    const timeReady = lastIrAt < 0 || now < lastIrAt || now - lastIrAt >= minGap;
+    const shouldUpdateRig = lastIrAt < 0 || Boolean(specOrProbe.force) || submergedChanged || (triggerChange && timeReady);
+
+    if (shouldUpdateRig) {
+      lastAcoustics = rig.update(specOrProbe, resolveIrOptions(specOrProbe));
       irUpdateCount++;
       lastIrAt = now;
+      lastIrRoomId = roomId;
+      lastIrSubmerged = submergedFlag;
+      if (pos) lastIrPos = [pos[0], pos[1], pos[2]];
       if (reverbMix < 0.999) rig.setWet((lastAcoustics?.wetMix ?? 0.42) * reverbMix);
-    } else {
+    } else if (!lastAcoustics) {
       lastAcoustics = solveRoomAcoustics(specOrProbe);
     }
 
@@ -1410,6 +1452,8 @@ export const sfx = (n, v = 1, from) => {
 function buildPbrRoomSpec(s, isOpen) {
   const slideSpeed = Math.max(0, Number(s.slide) || 0);
   const right = s.right || s.listenerRight || lastListenerRight;
+  const pos = s.listenerPos || s.pos || lastListenerPos;
+  const roomId = s.roomId !== undefined && s.roomId !== null ? s.roomId : undefined;
   const submerged = s.submerged ? 1 : 0;
   const deep = clamp(Number(s.depth) || 0, 0, 1);
   const waterCoverage = clamp(Number(s.waterCoverage ?? (clamp(s.water) * 0.65)), 0, 1);
@@ -1423,6 +1467,8 @@ function buildPbrRoomSpec(s, isOpen) {
       submerged,
       deep,
       right,
+      ...(pos ? { pos } : null),
+      ...(roomId !== undefined ? { roomId } : null),
     };
   }
 
@@ -1438,6 +1484,8 @@ function buildPbrRoomSpec(s, isOpen) {
       open,
       submerged,
       deep,
+      ...(pos ? { pos } : null),
+      ...(roomId !== undefined ? { roomId } : null),
     };
     if (Array.isArray(s.dims) && s.dims.length >= 3) spec.dims = s.dims;
     return spec;
@@ -1454,6 +1502,8 @@ function buildPbrRoomSpec(s, isOpen) {
     submerged,
     deep,
     right,
+    ...(pos ? { pos } : null),
+    ...(roomId !== undefined ? { roomId } : null),
   };
   if (s.roomMaterials && typeof s.roomMaterials === 'object') {
     spec.materials = s.roomMaterials;

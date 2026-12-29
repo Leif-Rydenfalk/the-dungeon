@@ -54,9 +54,16 @@ export function mountCrispUiCanvas(opts = {}) {
   const worldCanvas = opts.worldCanvas || worldRenderer?.domElement || doc?.querySelector?.('#c') || null;
   const insertAfter = opts.insertAfter ?? doc?.querySelector?.('#pause-backdrop') ?? worldCanvas ?? null;
   const tier = opts.tier || (opts.compact ? 'compact' : opts.weak ? 'standard' : detectTier());
+  const isLight = Boolean(opts.compact || opts.weak || tier === 'compact');
   const width = Math.max(1, Number(opts.width ?? win?.innerWidth ?? 960));
   const height = Math.max(1, Number(opts.height ?? win?.innerHeight ?? 540));
-  const maxDpr = Math.min(2.0, Math.max(1.0, Number(opts.maxDpr ?? 2.0)));
+  const maxDpr = Math.min(2.0, Math.max(1.0, Number(opts.maxDpr ?? 1.5)));
+  const preferDedicatedWebGL = opts.preferDedicatedWebGL !== undefined
+    ? Boolean(opts.preferDedicatedWebGL)
+    : !isLight;
+  const antialias = opts.antialias !== undefined
+    ? Boolean(opts.antialias)
+    : !isLight;
 
   const overlay = createCrispOverlayRenderer({
     worldRenderer,
@@ -72,16 +79,43 @@ export function mountCrispUiCanvas(opts = {}) {
     height,
     deviceDpr: opts.deviceDpr ?? win?.devicePixelRatio ?? 1,
     maxDpr,
-    antialias: opts.antialias !== false,
+    antialias,
     crispText: true,
-    preferDedicatedWebGL: opts.preferDedicatedWebGL !== false,
+    preferDedicatedWebGL,
   });
 
-  const slots = new Map(); // slotId -> { visible, surface }
+  if (overlay.dedicated && overlay.canvas && !opts.canvas) {
+    overlay.canvas.hidden = true;
+  }
+
+  const slots = new Map(); // slotId -> { visible, surface, renderedOnce, lastRect, lastClip }
   let lastFrameNow = NaN;
+  let clearedThisFrame = false;
+  const skippedThisFrame = [];
   let resizeHandler = null;
 
+  function rectDiffers(prev, next) {
+    if (!prev && !next) return false;
+    if (!prev || !next) return true;
+    return Math.abs(prev[0] - next[0]) > 0.5 ||
+      Math.abs(prev[1] - next[1]) > 0.5 ||
+      Math.abs(prev[2] - next[2]) > 0.5 ||
+      Math.abs(prev[3] - next[3]) > 0.5;
+  }
+
+  function copyRect(dst, src) {
+    if (!src) return null;
+    const out = dst || [0, 0, 0, 0];
+    out[0] = src[0]; out[1] = src[1]; out[2] = src[2]; out[3] = src[3];
+    return out;
+  }
+
+  function resetAllRendered() {
+    for (const s of slots.values()) s.renderedOnce = false;
+  }
+
   function syncSize(w = win?.innerWidth ?? overlay.width, h = win?.innerHeight ?? overlay.height, deviceDpr = opts.deviceDpr ?? win?.devicePixelRatio ?? 1) {
+    resetAllRendered();
     return overlay.resize(w, h, deviceDpr);
   }
 
@@ -95,8 +129,19 @@ export function mountCrispUiCanvas(opts = {}) {
     return false;
   }
 
+  function clearIfEmpty() {
+    if (!hasAnyVisibleSlot()) {
+      if (overlay._hasPixels) overlay.clear();
+      if (overlay.dedicated && overlay.canvas) overlay.canvas.hidden = true;
+      resetAllRendered();
+      lastFrameNow = NaN;
+      clearedThisFrame = false;
+      skippedThisFrame.length = 0;
+    }
+  }
+
   function registerSlot(slotId, surface) {
-    slots.set(slotId, { visible: false, surface });
+    slots.set(slotId, { visible: false, surface, renderedOnce: false, lastRect: null, lastClip: null });
   }
 
   function setSlotVisible(slotId, visible) {
@@ -105,32 +150,77 @@ export function mountCrispUiCanvas(opts = {}) {
     const next = Boolean(visible);
     if (entry.visible === next) return;
     entry.visible = next;
-    if (!next && !hasAnyVisibleSlot() && overlay._hasPixels) {
-      overlay.clear();
-      lastFrameNow = NaN;
+    if (!next) {
+      entry.renderedOnce = false;
+      clearIfEmpty();
     }
   }
 
   function unregisterSlot(slotId) {
     slots.delete(slotId);
-    if (!hasAnyVisibleSlot() && overlay._hasPixels) {
-      overlay.clear();
-      lastFrameNow = NaN;
-    }
+    clearIfEmpty();
   }
 
   function renderSlot(slotId, surface, nowMs, renderOpts = {}) {
     if (overlay.disposed || !surface) return false;
-    const entry = slots.get(slotId);
-    if (entry) entry.visible = true;
-    else slots.set(slotId, { visible: true, surface });
+    let entry = slots.get(slotId);
+    if (!entry) {
+      entry = { visible: true, surface, renderedOnce: false, lastRect: null, lastClip: null };
+      slots.set(slotId, entry);
+    } else {
+      entry.visible = true;
+      entry.surface = surface;
+    }
 
-    const firstInFrame = nowMs !== lastFrameNow;
-    lastFrameNow = nowMs;
+    if (nowMs !== lastFrameNow) {
+      lastFrameNow = nowMs;
+      clearedThisFrame = false;
+      skippedThisFrame.length = 0;
+    }
+
     const seconds = Number.isFinite(nowMs) ? nowMs / 1000 : 0;
-    return renderCrispOverlay(overlay, [{ surface, ...renderOpts }], seconds, {
-      clear: firstInFrame,
-    });
+    const rectChanged = rectDiffers(entry.lastRect, renderOpts?.rect) || rectDiffers(entry.lastClip, renderOpts?.clip);
+    // Dedicated overlay preserves its previous frame when no WebGL commands run,
+    // so only clear & draw when at least one visible panel is dirty/animating/moved.
+    // Shared fallback draws over the freshly rendered world framebuffer every frame.
+    const forceDraw = Boolean(renderOpts?.force) || !overlay.dedicated || !entry.renderedOnce || rectChanged || clearedThisFrame;
+    const drew = renderCrispOverlay(
+      overlay,
+      [{ surface, ...renderOpts, force: forceDraw }],
+      seconds,
+      { clear: !clearedThisFrame },
+    );
+
+    if (drew) {
+      entry.renderedOnce = true;
+      entry.lastRect = copyRect(entry.lastRect, renderOpts?.rect);
+      entry.lastClip = copyRect(entry.lastClip, renderOpts?.clip);
+      if (overlay.dedicated && overlay.canvas && overlay.canvas.hidden) {
+        overlay.canvas.hidden = false;
+      }
+      if (!clearedThisFrame) {
+        clearedThisFrame = true;
+        // If a sibling slot was skipped earlier in this frame before we cleared,
+        // re-composite it onto the freshly cleared dedicated overlay.
+        if (skippedThisFrame.length) {
+          for (let i = 0; i < skippedThisFrame.length; i++) {
+            const prev = skippedThisFrame[i];
+            if (!prev.entry.visible || !prev.entry.surface) continue;
+            renderCrispOverlay(
+              overlay,
+              [{ surface: prev.entry.surface, ...prev.renderOpts, force: true }],
+              seconds,
+              { clear: false },
+            );
+            prev.entry.renderedOnce = true;
+          }
+          skippedThisFrame.length = 0;
+        }
+      }
+    } else if (!clearedThisFrame && overlay.dedicated) {
+      skippedThisFrame.push({ entry, renderOpts });
+    }
+    return drew;
   }
 
   function getStats() {
@@ -161,7 +251,7 @@ export function mountCrispUiCanvas(opts = {}) {
     get dedicated() { return overlay.dedicated; },
     get mode() { return overlay.mode; },
     resize: syncSize,
-    clear: () => { overlay.clear(); lastFrameNow = NaN; },
+    clear: () => { overlay.clear(); resetAllRendered(); lastFrameNow = NaN; clearedThisFrame = false; skippedThisFrame.length = 0; },
     registerSlot,
     setSlotVisible,
     unregisterSlot,
@@ -197,7 +287,7 @@ export function getSharedCrispOverlay(worldRen, opts = {}) {
     width: opts.width,
     height: opts.height,
     deviceDpr: opts.deviceDpr,
-    maxDpr: opts.maxDpr ?? 2.0,
+    maxDpr: opts.maxDpr ?? 1.5,
     zIndex: opts.zIndex ?? 6,
     renderer: opts.overlayRenderer || null,
     canvas: opts.overlayCanvas || null,
@@ -220,7 +310,7 @@ export function createCrispInstrumentSurface(worldRen, snd, weak, opts = {}) {
     width: opts.width,
     height: opts.height,
     deviceDpr: opts.deviceDpr,
-    maxDpr: opts.maxDpr ?? 2.0,
+    maxDpr: opts.maxDpr ?? 1.5,
     overlayRenderer: opts.overlayRenderer,
     overlayCanvas: opts.overlayCanvas,
     preferDedicatedWebGL: opts.preferDedicatedWebGL,
@@ -248,8 +338,8 @@ export function createCrispInstrumentSurface(worldRen, snd, weak, opts = {}) {
     screenDim: 0.04,
     light: [-0.85, 0.45, 0.64],
     direct: opts.direct !== false,
-    onDemand: opts.onDemand === true,
-    shadows: profile.shadows && !weak,
+    onDemand: opts.onDemand !== false,
+    shadows: opts.shadows === true,
     motion: true,
     quality: profile.quality,
     crispText: opts.crispText !== false,
@@ -282,7 +372,7 @@ export function createCrispInstrumentSurface(worldRen, snd, weak, opts = {}) {
         overlayHandle.resize(winW, winH);
         ui.resize(w, h, overlayHandle.dpr);
       } else {
-        const dpr = resolveCrispOverlayDpr(w, h, { tier: resolvedTier, maxDpr: opts.maxDpr ?? 2.0 });
+        const dpr = resolveCrispOverlayDpr(w, h, { tier: resolvedTier, maxDpr: opts.maxDpr ?? 1.5 });
         ui.resize(w, h, dpr);
       }
     },
@@ -405,10 +495,15 @@ export function createCrispHudLayer(opts = {}) {
     const mag = s.mag ?? local?.data?.mag?.[local.w] ?? radar.ammo ?? 0;
     const ammoHidden = local?.q?.am?.hidden;
     const cap = ammoHidden ? 0 : s.magSize ?? (local ? hud.bh_mag_capacity(local.w) : radar.magSize ?? 0);
-    const pulse = hud.bh_low_ammo_pulse(mag, cap, now);
+    // Quantize animated HUD values so macOS/iOS doesn't redraw a full-screen Retina canvas at 60Hz:
+    // pulse @ 12Hz, reload arc @ 24 steps, banner alpha @ 20 steps, compass x @ 2px.
+    const pulseNow = Math.floor(now * 12 / 1000) * (1000 / 12);
+    const pulse = hud.bh_low_ammo_pulse(mag, cap, pulseNow);
     const arc = !ammoHidden && s.reloading ? hud.bh_reload_arc_rad(s.reloadProgress) : 0;
+    const arcKey = arc > 0 ? Math.max(1, Math.round((arc / (Math.PI * 2)) * 24)) : 0;
     const title = s.chamber ?? bridge.chamber ?? '';
     const alpha = title ? hud.bh_banner_alpha(now - (s.discoveryAt ?? bridge.discoveryAt)) : 0;
+    const alphaKey = alpha > 0 ? Math.max(1, Math.round(alpha * 20)) : 0;
     const action = s.prompt?.replace(/^\[E\] /, '') ?? '';
     // Keep native use verbs for chests, shops, levers and sealed doors.
     const bits = action ? ACTION_BITS[action] ?? 0 : s.prompts ?? bridge.prompts ?? 0;
@@ -425,11 +520,25 @@ export function createCrispHudLayer(opts = {}) {
       arrow = hud.bh_compass_vert_arrow(dy);
       meters = hud.bh_snap(hud.bh_compass_dist_m(dx, dy, dz), 1);
     }
-    track(0, mag); track(1, cap); track(2, pulse); track(3, arc); track(4, alpha);
-    track(5, title); track(6, prompt); track(7, x); track(8, arrow); track(9, meters);
+    const xKey = target ? Math.round(x / 2) : 0;
+    const hasContent = cap > 0 || arc > 0 || alpha > 0 || Boolean(prompt) || Boolean(target);
+    if (!hasContent) {
+      if (!canvas.hidden) {
+        c.clearRect(0, 0, width, height);
+        canvas.hidden = true;
+      }
+      dirty = true;
+      return false;
+    }
+    if (canvas.hidden) {
+      canvas.hidden = false;
+      dirty = true;
+    }
+    track(0, mag); track(1, cap); track(2, pulse); track(3, arcKey); track(4, alphaKey);
+    track(5, title); track(6, prompt); track(7, xKey); track(8, arrow); track(9, meters);
     track(10, target?.kind); track(11, !!target);
     if (!dirty) return false;
-    c.clearRect(0, 0, canvas.width, canvas.height);
+    c.clearRect(0, 0, width, height);
     const cx = layout(0), cy = layout(1);
     const y = layout(5), w = layout(6), h = layout(7);
     c.globalAlpha = pulse;

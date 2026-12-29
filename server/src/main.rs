@@ -64,7 +64,7 @@ struct Game {
     discovered: HashSet<usize>,
     crates: Vec<exploration::SupplyCrate>,
     broken: HashSet<usize>,
-    lvl: Value, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
+    lvl: Value, lvl_json: Arc<String>, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
     players: Vec<Player>, mobs: Vec<Mob>, sleeping: Vec<Mob>, nightmare: bool, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
     taken: HashSet<usize>, veins: HashMap<usize, i64>, doors: HashSet<String>, lamps: [bool; 3], dark: [bool; 3], dark_cd: f32, hunt_cd: f32, zones: [f32; 2], voids: Vec<[f32; 5]>, leaf: HashMap<(i32, i32, i32), Vec<([f32; 6], String)>>, crumbs: HashMap<u32, std::collections::VecDeque<V3>>, crumb_t: f32, 
     turns_at: Turns, elev: f32, won: bool, time: f64, pvp: bool, turns: bool, turn: u32, dirty: bool, save_dirty: bool, stopping: bool,
@@ -84,9 +84,10 @@ impl Game {
         Self::from_level(seed, lvl)
     }
     fn from_level(seed: u64, lvl: Value) -> Self {
+        let lvl_json = Arc::new(lvl.to_string());
         let g = Grid::new(lvl.clone());
         let turns_at = Turns::new(&lvl); let mut s = Game { discovered: HashSet::new(), crates: vec![], broken: HashSet::new(),
-            loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], sleeping: vec![], nightmare: false, bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, stopping: false, conns: HashMap::new(), lob: HashMap::new() };
+            loot: loot::Loot::new(&lvl), lvl, lvl_json, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], sleeping: vec![], nightmare: false, bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, stopping: false, conns: HashMap::new(), lob: HashMap::new() };
         s.populate();
         s.place_crates(); s.sleeping = std::mem::take(&mut s.mobs); s
     }
@@ -724,7 +725,7 @@ fn hold(g: &App) -> std::sync::MutexGuard<'_, Game> { g.lock().unwrap_or_else(|e
 fn beat(g: &App) { let mut g = hold(g); if g.stopping { return; } g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } }
 
 type App = Arc<Mutex<Game>>;
-const HOT_LIMIT: usize = 64;
+const HOT_LIMIT: usize = 256;
 type HotBlocks = std::collections::VecDeque<((i32, i32, i32), Arc<Vec<u8>>)>;
 /// finished blocks of the current dungeon. Whatever a player is waiting for is built first, the rest in the background.
 struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, list_set: HashSet<(i32, i32, i32)>, hot: Mutex<HotBlocks>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, disk: Option<std::fs::File>, end: Mutex<u64>, stop: std::sync::atomic::AtomicBool }
@@ -951,7 +952,7 @@ async fn static_cache(req: axum::extract::Request, next: axum::middleware::Next)
     let path = req.uri().path();
     let library = !path.trim_start_matches('/').contains('/') && (path.starts_with("/three.") || path.starts_with("/creatures."));
     let asset = (path.starts_with("/mat/") || path.starts_with("/arms/")) && !path.ends_with(".js");
-    let cache = (library || asset || path == "/join.jpg") && !path.ends_with(".html") && !path.ends_with(".json");
+    let cache = (library || asset || path == "/join.jpg" || path.ends_with(".wasm")) && !path.ends_with(".html") && !path.ends_with(".json");
     let mut res = next.run(req).await;
     if cache && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED) {
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
@@ -963,7 +964,7 @@ fn pages(root: PathBuf) -> Router {
     Router::new().route("/ws", get(ws)).route("/map.bin", get(|Extension(h): Extension<Here>| async move { let s = h.shops.get_async(&h.g).await; let mut o: Vec<u8> = vec![]; for (b, d) in s.list.iter().zip(&s.sides) { for v in [b.0, b.1, b.2] { o.extend((v as i16).to_le_bytes()) } o.push(*d); o.push(0) } bytes(o) }))
         .route("/bs/{ids}", get(|Extension(h): Extension<Here>, axum::extract::Path(ids): axum::extract::Path<String>| async move { let s = h.shops.get_async(&h.g).await; let want: Vec<(i32, i32, i32)> = ids.split(',').take(12).filter_map(|id| { let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() == 3 && s.list_set.contains(&(n[0], n[1], n[2])) { Some((n[0], n[1], n[2])) } else { None } }).collect(); if want.is_empty() { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || { let mut o: Vec<u8> = vec![]; let mut eye = bake::Eye::new(&s.world); for c in want { let v = s.make(&mut eye, c); for n in [c.0, c.1, c.2, v.len() as i32] { o.extend_from_slice(&n.to_le_bytes()) } o.extend_from_slice(&v); while o.len()%4 != 0 { o.push(0) } } o }).await.unwrap(); bytes(v) }))
         .route("/b/{id}", get(|Extension(h): Extension<Here>, axum::extract::Path(id): axum::extract::Path<String>| async move { let s = h.shops.get_async(&h.g).await; let n: Vec<i32> = id.split('.').filter_map(|v| v.parse().ok()).collect(); if n.len() != 3 || !s.list_set.contains(&(n[0], n[1], n[2])) { return StatusCode::NOT_FOUND.into_response() } let v = tokio::task::spawn_blocking(move || s.make(&mut bake::Eye::new(&s.world), (n[0], n[1], n[2]))).await.unwrap(); bytes(v.to_vec()) }))
-        .route("/world.json", get(|Extension(h): Extension<Here>| async move { let w = hold(&h.g).lvl.to_string(); ([(header::CONTENT_TYPE, "application/json")], w) })).route("/url", get(|Extension(h): Extension<Here>| async move { h.link }))
+        .route("/world.json", get(|Extension(h): Extension<Here>| async move { let w = hold(&h.g).lvl_json.clone(); ([(header::CONTENT_TYPE, "application/json")], (*w).clone()) })).route("/url", get(|Extension(h): Extension<Here>| async move { h.link }))
         .route("/qr.svg", get(|Extension(h): Extension<Here>| async move { let s = qrcode::QrCode::new(h.link.as_bytes()).unwrap().render::<qrcode::render::svg::Color>().min_dimensions(220, 220).build(); ([(header::CONTENT_TYPE, "image/svg+xml")], s) }))
         .route("/report", axum::routing::post(|Extension(h): Extension<Here>, b: axum::body::Bytes| async move { let g = h.g.clone(); let dir = h.shops.dir.join("reports"); match tokio::task::spawn_blocking(move || reports::store(&dir, &b, &g)).await.unwrap_or(Err(500)) { Ok(id) => (StatusCode::OK, id), Err(c) => (StatusCode::from_u16(c).unwrap(), String::new()) } }).layer(axum::extract::DefaultBodyLimit::max(reports::MOST)))
         .fallback_service(Router::new().fallback_service(tower_http::services::ServeDir::new(root)).layer(axum::middleware::from_fn(static_cache))).layer(tower_http::compression::CompressionLayer::new()).layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-cache")))
@@ -1117,7 +1118,7 @@ mod progression_tests {
         let disk = std::fs::OpenOptions::new().read(true).write(true).create_new(true)
             .open(&file).unwrap();
         std::fs::remove_file(&file).unwrap(); // private anonymous file until the handle drops
-        let list: Vec<_> = (0..200).map(|x| (x, 0, 0)).collect();
+        let list: Vec<_> = (0..(HOT_LIMIT as i32 + 64)).map(|x| (x, 0, 0)).collect();
         let shop = Shop {
             seed: "test".into(), file, disk: Some(disk), end: Mutex::new(0),
             world: bake::World::new(&json!({"rooms":[],"cuts":[],"solids":[],"decor":[],
@@ -1136,7 +1137,7 @@ mod progression_tests {
         for b in &shop.list[2..] {
             assert_eq!(shop.have(b).unwrap().as_slice(), &[b.0 as u8; 128]);
             assert!(Arc::ptr_eq(&recent, &shop.have(&shop.list[0]).unwrap()));
-            assert!(shop.hot.lock().unwrap().len() <= 64);
+            assert!(shop.hot.lock().unwrap().len() <= HOT_LIMIT);
         }
         let reloaded = shop.have(&shop.list[1]).unwrap();
         assert!(!Arc::ptr_eq(&cold, &reloaded));

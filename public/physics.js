@@ -6,7 +6,7 @@ const CELL = .5; export let slides = []; export const setSlides = s => slides = 
 export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, CRAWL = .44, RIDE = R - 0.12;
 export const COYOTE_TIME = 0.11, JUMP_BUFFER_TIME = 0.12, MANTLE_MIN = 0.45, MANTLE_MAX = 1.35, STEP_SMOOTH_DECAY = 14;
 export class World {
-  constructor(layout) { this.l = layout; this.dyn = []; }
+  constructor(layout) { this.l = layout; this.dyn = []; this._rayHit = { t: 0, n: [0, 1, 0], c: null, m: 0 }; this._rayCell = [0, 0, 0]; }
   cell(x, y, z) { return this.l.cell(x, y, z); }
   at(x, y, z) { const c = this.cell(Math.floor(x/CELL), Math.floor(y/CELL), Math.floor(z/CELL)); return c !== 0 && c !== 255; }
   box(x0, y0, z0, x1, y1, z1) {
@@ -42,22 +42,69 @@ export class World {
     const spawn = data.spawns?.[level-1]?.p || data.spawns?.[0]?.p;
     return spawn && !this.hit(spawn,TALL) ? [...spawn] : null;
   }
-  // distance along a ray to the first wall
-  ray(o, d, max = 120) {
-    let t = 0, x = Math.floor(o[0]/CELL), y = Math.floor(o[1]/CELL), z = Math.floor(o[2]/CELL);
-    const s = d.map(v => v > 0 ? 1 : -1), dt = d.map(v => Math.abs(CELL/(v || 1e-9)));
-    const c = [x, y, z], m = [0,1,2].map(i => { const f = o[i]/CELL - c[i]; return (d[i] > 0 ? 1-f : f) * dt[i]; }); let ax = 0;
+  // distance along a ray to the first wall (zero-alloc on the hot path via reusable scratch output)
+  ray(o, d, max = 120, out = this._rayHit) {
+    const ox = o[0], oy = o[1], oz = o[2];
+    const dx = d[0], dy = d[1], dz = d[2];
+    let t = 0, cx = Math.floor(ox/CELL), cy = Math.floor(oy/CELL), cz = Math.floor(oz/CELL);
+    const sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+    const dtx = Math.abs(CELL/(dx || 1e-9)), dty = Math.abs(CELL/(dy || 1e-9)), dtz = Math.abs(CELL/(dz || 1e-9));
+    const fx = ox/CELL - cx, fy = oy/CELL - cy, fz = oz/CELL - cz;
+    let mx = (dx > 0 ? 1-fx : fx) * dtx, my = (dy > 0 ? 1-fy : fy) * dty, mz = (dz > 0 ? 1-fz : fz) * dtz;
+    let ax = 0;
+    const n = out.n;
     while (t < max) {
-      const v = this.cell(c[0], c[1], c[2]);
-      if (v !== 0 && v !== 255) { const n = [0,0,0]; n[ax] = -s[ax]; return this.rayDyn(o, d, { t, n, c: [...c], m: v }); }
-      ax = m[0] < m[1] ? (m[0] < m[2] ? 0 : 2) : (m[1] < m[2] ? 1 : 2); t = m[ax]; m[ax] += dt[ax]; c[ax] += s[ax];
+      const v = this.cell(cx, cy, cz);
+      if (v !== 0 && v !== 255) {
+        n[0] = ax === 0 ? -sx : 0; n[1] = ax === 1 ? -sy : 0; n[2] = ax === 2 ? -sz : 0;
+        const rc = out === this._rayHit ? this._rayCell : (out.c || (out.c = [0, 0, 0]));
+        rc[0] = cx; rc[1] = cy; rc[2] = cz;
+        out.t = t; out.c = rc; out.m = v;
+        return this.rayDyn(o, d, out);
+      }
+      if (mx < my) {
+        if (mx < mz) { ax = 0; t = mx; mx += dtx; cx += sx; }
+        else { ax = 2; t = mz; mz += dtz; cz += sz; }
+      } else if (my < mz) {
+        ax = 1; t = my; my += dty; cy += sy;
+      } else {
+        ax = 2; t = mz; mz += dtz; cz += sz;
+      }
     }
-    return this.rayDyn(o, d, { t: max, n: [0,1,0], c: null, m: 0 });
+    out.t = max; n[0] = 0; n[1] = 1; n[2] = 0; out.c = null; out.m = 0;
+    return this.rayDyn(o, d, out);
   }
   rayDyn(o, d, best) {
-    for (const b of this.dyn) { let a = 0, z = best.t, ax = 0; const r = [b.x, b.y, b.z];
-      for (let i = 0; i < 3; i++) { const iv = 1/(d[i] || 1e-9); let p = (r[i][0]-o[i])*iv, q = (r[i][1]-o[i])*iv; if (p > q) [p, q] = [q, p]; if (p > a) { a = p; ax = i; } z = Math.min(z, q); }
-      if (a < z && a > 0 && a < best.t) { const n = [0,0,0]; n[ax] = -Math.sign(d[ax]); best = { t: a, n, c: null, m: 3 }; } }
+    const dyn = this.dyn, len = dyn.length;
+    if (!len) return best;
+    const ox = o[0], oy = o[1], oz = o[2];
+    const ivx = 1/(d[0] || 1e-9), ivy = 1/(d[1] || 1e-9), ivz = 1/(d[2] || 1e-9);
+    for (let k = 0; k < len; k++) {
+      const b = dyn[k];
+      let a = 0, z = best.t, ax = 0;
+      let p = (b.x[0]-ox)*ivx, q = (b.x[1]-ox)*ivx;
+      if (p > q) { const tmp = p; p = q; q = tmp; }
+      if (p > a) { a = p; ax = 0; }
+      if (q < z) z = q;
+      if (a >= z) continue;
+      p = (b.y[0]-oy)*ivy; q = (b.y[1]-oy)*ivy;
+      if (p > q) { const tmp = p; p = q; q = tmp; }
+      if (p > a) { a = p; ax = 1; }
+      if (q < z) z = q;
+      if (a >= z) continue;
+      p = (b.z[0]-oz)*ivz; q = (b.z[1]-oz)*ivz;
+      if (p > q) { const tmp = p; p = q; q = tmp; }
+      if (p > a) { a = p; ax = 2; }
+      if (q < z) z = q;
+      if (a < z && a > 0 && a < best.t) {
+        best.t = a;
+        best.n[0] = ax === 0 ? -Math.sign(d[0]) : 0;
+        best.n[1] = ax === 1 ? -Math.sign(d[1]) : 0;
+        best.n[2] = ax === 2 ? -Math.sign(d[2]) : 0;
+        best.c = null;
+        best.m = 3;
+      }
+    }
     return best;
   }
 }

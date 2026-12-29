@@ -101,12 +101,19 @@ function parseAmmoPair(ammo, magSize) {
 }
 
 export class Wrist {
-  constructor(snd, ren, weak, compact = false, act = null) {
+  constructor(snd, ren, weak, compact = false, act = null, opts = null) {
     this.weak = weak;
     this.compact = Boolean(compact);
     this.act = act || {};
     this.snd = snd;
     this.ren = ren;
+    const cfg = opts && typeof opts === 'object' ? opts : {};
+    const hudOpt = cfg.hudLayer !== undefined ? cfg.hudLayer : this.act.hudLayer;
+    const createHud = cfg.createHudLayer !== undefined
+      ? Boolean(cfg.createHudLayer)
+      : (this.act.createHudLayer !== undefined ? Boolean(this.act.createHudLayer) : true);
+    this._ownsHudLayer = false;
+    this.hudLayer = null;
     this.g = new T.Group();
     this.g.visible = false;
     this.up = 0;
@@ -167,8 +174,11 @@ export class Wrist {
     if (!ren) return;
     this.ui = createCrispInstrumentSurface(ren, snd, weak, { down: .9, up: .6, compact: this.compact, crispText: true, slotId: 'wrist' });
     this.panel = this.ui.panel;
-    if (globalThis.document?.body) {
+    if (hudOpt) {
+      this.hudLayer = hudOpt;
+    } else if (createHud && globalThis.document?.body) {
       this.hudLayer = createCrispHudLayer({ compact: this.compact, autoResize: false });
+      this._ownsHudLayer = true;
     }
   }
 
@@ -286,7 +296,9 @@ export class Wrist {
   }
 
   drop(parent) {
-    this.hudLayer?.dispose();
+    if (this._ownsHudLayer) this.hudLayer?.dispose();
+    this.hudLayer = null;
+    this._ownsHudLayer = false;
     this.local = null;
     parent.remove(this.g);
     this.ui?.dispose();
@@ -513,7 +525,7 @@ export class Wrist {
       this._newsReload = sRel;
       this.quiet = 0;
     }
-    if (this.paPulse || full || line || s.boss || s.reloading || this.radar.reloading || this.radar.pingCount > 0 || this.said.length || s.hint || s.look || s.wait > 0 || j) this.quiet = 0;
+    if (full || line || s.boss || s.reloading || this.radar.reloading || this.radar.pingCount > 0 || this.said.length || s.hint || s.look || s.wait > 0 || j) this.quiet = 0;
     else this.quiet += dt;
     const up = this.quiet < 2.6 ? 1 : 0;
     this.out += (up - this.out) * Math.min(1, dt * (up ? 11 : 4));

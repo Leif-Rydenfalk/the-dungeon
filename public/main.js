@@ -8,7 +8,7 @@ import * as snd from './audio.js'; import { probe, march, propagate } from './ro
 import { DUNGEON_PBR_MATERIAL_MAP, resolvePbrMaterial } from 'harmony-audio/pbr-acoustics';
 import { Menu, PauseController, PauseConsole, suit } from './menu.js';
 import { detectTier } from '3d-ui/tier';
-import { Rooms, planBlocks, resolveMemoryTier } from './rooms.js';
+import { Rooms, planBlocks, resolveMemoryTier, unpackBlockBuffer } from './rooms.js';
 import { props, byBlock, doorMesh, setDoorVisualState, ladderMesh, openings, casing, chestRig, idolRig, hunterRig, leverRig, speakerMesh, updateSpeakerPulse, crateMesh, pingBeaconMesh, updatePingBeacon } from './things.js';
 import { Reports } from './report.js'; import { solid } from './slabs.js';
 import { Wrist, surround } from './wrist.js'; import { loadArms, arms, mirror, lightArms, animateReload, updateAmmoLED } from './arms.js';
@@ -26,14 +26,16 @@ const canvas = $('#c'), ren = new T.WebGLRenderer({ canvas, antialias: false, po
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); try { const again = Date.now()-(+localStorage.gfxLost || 0) < 6e4; localStorage.gfxLost = Date.now(); if (!again) setTimeout(() => location.reload(), 2500); } catch {} }); ren.debug.checkShaderErrors = /shaders/.test(location.hash); ren.outputColorSpace = T.LinearSRGBColorSpace; T.ColorManagement.enabled = false; canvas.tabIndex = 0;
 // small graphics chips (2019 iPads, phones, Intel laptops, TVs, Nintendo Switch/Tegra) get the lighter drawing. #lite, #switch and #full decide by hand
 const chip = (() => { try { const g = ren.getContext(), x = g.getExtension('WEBGL_debug_renderer_info'); return String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)); } catch { return ''; } })(); const tier = detectTier({ renderer: chip }); const lowMemory = navigator.deviceMemory > 0 && navigator.deviceMemory <= 4; const sw = /nintendo/i.test(navigator.userAgent) || /switch/.test(location.hash) || /tegra|nvgpu|nintendo/i.test(chip), compact = tier === 'compact' || sw || /lite/.test(location.hash), weak = compact || tier === 'standard' || (!/full/.test(location.hash) && (lowMemory || touch || /intel|mali|adreno|powervr|videocore|swiftshader|llvmpipe/i.test(chip)));
+const appleBase = /apple\s*(gpu|m[1-4]\b)/i.test(chip) && !/\b(pro|max|ultra)\b/i.test(chip) && !(navigator.deviceMemory > 8);
 if (weak) setLite(compact);
+if (!/full/.test(location.hash) && (weak || appleBase)) LD.NO_SSR = 1;
 if (compact) document.documentElement.classList.add('compact');
 snd.configure({ compact: compact || (weak && touch) });
 const scene = new T.Scene(), water = new T.Scene(), gunScene = new T.Scene(), post = new Post(ren), vfx = new Vfx(scene, water, gunScene, { compact, weak }), TOP = (sw || compact) ? 1 : Math.min(devicePixelRatio, 1.25); // start modest and let a fast machine climb
-const budget = p => Math.min(TOP, Math.sqrt(p*1e6/(innerWidth*innerHeight))); let scale = budget(compact ? .30 : weak ? .38 : .55), roof = budget(compact ? .68 : weak ? .92 : 1.6), world, L, sky, cubes, soft, ready = false;
+const budget = p => Math.min(TOP, Math.sqrt(p*1e6/(innerWidth*innerHeight))); let scale = budget(compact ? .30 : weak ? .38 : .65), roof = budget(compact ? .68 : weak ? .92 : 1.15), world, L, sky, cubes, soft, ready = false;
 const gunCam = new T.PerspectiveCamera(60, 1, .01, 10); gunCam.rotation.y = Math.PI; for (const s of [scene, water, gunScene]) s.matrixWorldAutoUpdate = false; // settle() in gfx.js does it, only for what moves
 const resize = () => { ren.setPixelRatio(scale); ren.setSize(innerWidth, innerHeight, false); post.size(canvas.width, canvas.height); post.css = [innerWidth, innerHeight]; pauseUI?.size(innerWidth, innerHeight); layout(); }; addEventListener('resize', () => {
-  roof = budget(compact ? .68 : weak ? .92 : 1.6);
+  roof = budget(compact ? .68 : weak ? .92 : 1.15);
   scale = Math.min(scale, roof);
   resize();
 });
@@ -140,7 +142,32 @@ const blocks = new Map(), statics = [], sides = new Map(); let gen = 0, sent = 0
 const fru = new T.Frustum(), pm = new T.Matrix4(), bb = new T.Box3();
 // spread out from the camera through openings, never turning back, and stop where the picture ends
 let stamp = 0; const NONE = new Map(), touched = () => { stamp++; };
-function visibleFrom(p, cam, reach, pad = 0) { const out = new Map(), s = blockOf(p); if (cam) { cam.updateMatrixWorld(); fru.setFromProjectionMatrix(pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); } const q = [[s, 0, 0]]; out.set(bkey(...s), s); for (let h = 0; h < q.length && h < 900; h++) { const [b, dirs, n] = q[h]; for (let d = 0; d < 6; d++) { if (dirs >> (d^1) & 1) continue; const c = [b[0]+NB[d][0], b[1]+NB[d][1], b[2]+NB[d][2]], k = bkey(...c); if (out.has(k) || Math.hypot((c[0]-s[0])*12, (c[1]-s[1])*12, (c[2]-s[2])*12) > reach || !openTo(b, d)) continue; if (cam) { bb.min.set(c[0]*12-pad, c[1]*12-2-pad, c[2]*12-pad); bb.max.set(c[0]*12+12+pad, c[1]*12+10+pad, c[2]*12+12+pad); if (!fru.intersectsBox(bb)) continue; } out.set(k, c); q.push([c, dirs | 1 << d, n+1]); } } return out; }
+const _bfsX = new Int32Array(2048), _bfsY = new Int32Array(2048), _bfsZ = new Int32Array(2048), _bfsD = new Int32Array(2048);
+const _NBX = [1, -1, 0, 0, 0, 0], _NBY = [0, 0, 1, -1, 0, 0], _NBZ = [0, 0, 0, 0, 1, -1];
+function visibleFrom(p, cam, reach, pad = 0) {
+  const out = new Map(), sx = fl(p[0]/12), sy = fl((p[1]+2)/12), sz = fl(p[2]/12), reach2 = (reach/12)*(reach/12);
+  if (cam) { cam.updateMatrixWorld(); fru.setFromProjectionMatrix(pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); }
+  _bfsX[0] = sx; _bfsY[0] = sy; _bfsZ[0] = sz; _bfsD[0] = 0;
+  let tail = 1;
+  out.set(bkey(sx, sy, sz), [sx, sy, sz]);
+  for (let h = 0; h < tail && h < 900; h++) {
+    const bx = _bfsX[h], by = _bfsY[h], bz = _bfsZ[h], dirs = _bfsD[h];
+    const mask = sides.get(bkey(bx, by, bz)) || 0;
+    if (!mask) continue;
+    for (let d = 0; d < 6; d++) {
+      if (!(mask >> d & 1) || (dirs >> (d^1) & 1)) continue;
+      const cx = bx + _NBX[d], cy = by + _NBY[d], cz = bz + _NBZ[d];
+      const dx = cx - sx, dy = cy - sy, dz = cz - sz;
+      if (dx*dx + dy*dy + dz*dz > reach2) continue;
+      const k = bkey(cx, cy, cz);
+      if (out.has(k)) continue;
+      if (cam) { bb.min.set(cx*12-pad, cy*12-2-pad, cz*12-pad); bb.max.set(cx*12+12+pad, cy*12+10+pad, cz*12+12+pad); if (!fru.intersectsBox(bb)) continue; }
+      out.set(k, [cx, cy, cz]);
+      if (tail < 2048) { _bfsX[tail] = cx; _bfsY[tail] = cy; _bfsZ[tail] = cz; _bfsD[tail] = dirs | (1 << d); tail++; }
+    }
+  }
+  return out;
+}
 const wide = new T.PerspectiveCamera(74, 1, .06, 900), fw = new T.Vector3(), upv = new T.Vector3();
 function seen(f, cam, cp) { const e = cam.matrixWorld.elements; fw.set(e[8], e[9], e[10]); upv.set(e[4], e[5], e[6]); const nL = locals.length, reach = nL >= 3 ? 62 : nL === 2 ? 78 : 96, move2 = nL >= 3 ? 1.2 : .64, dotMin = nL >= 3 ? .991 : .9945, q = f.seen, b = bkeyAt(cp); if (q && q.b === b && q.r === reach && Math.abs(cam.fov-q.fov) < 2 && cam.aspect === q.as && (cp[0]-q.p[0])**2+(cp[1]-q.p[1])**2+(cp[2]-q.p[2])**2 < move2 && fw.dot(q.f) > dotMin && upv.dot(q.u) > dotMin) return q.vis; wide.fov = Math.min(150, cam.fov+15); wide.aspect = cam.aspect; wide.updateProjectionMatrix(); wide.position.copy(cam.position); wide.quaternion.copy(cam.quaternion); const vis = visibleFrom(cp, wide, reach, .9); f.seen = { b, r: reach, fov: cam.fov, as: cam.aspect, p: [cp[0], cp[1], cp[2]], f: fw.clone(), u: upv.clone(), vis }; return vis; }
 let strT = 0, strN = 0, close = NONE;
@@ -170,7 +197,58 @@ function stream(points, now = performance.now(), previews = []) {
 let asks = [], single = false; function fetchRoom(b) { return new Promise((ok, no) => { asks.push({ b, ok, no }); if (asks.length === 1) queueMicrotask(sendAsks); }); }
 async function sendAsks() { const all = asks; asks = []; const one = async q => { try { const r = await fetch('b/'+q.b.join('.')); if (!r.ok) throw r.status; q.ok(await r.arrayBuffer()); } catch (e) { q.no(e); } }; for (let i = 0; i < all.length; i += 6) { const part = all.slice(i, i+6); if (part.length === 1 || single) { part.forEach(one); continue; } (async () => { try { const r = await fetch('bs/'+part.map(q => q.b.join('.')).join(',')); if (!r.ok) { single = true; part.forEach(one); return; } const d = await r.arrayBuffer(), got = new Map(); for (let o = 0; o < d.byteLength;) { const h = new Int32Array(d, o, 4); got.set(h[0]+'.'+h[1]+'.'+h[2], d.slice(o+16, o+16+h[3])); o = o+16+h[3]+3 & ~3; } for (const q of part) { const v = got.get(q.b.join('.')); v ? q.ok(v) : q.no(404); } } catch (e) { part.forEach(q => q.no(e)); } })(); } }
 // the light panels of three by three blocks are one thing to draw
-const lampsOf = new Map(), lampList = new Map(), lampKey = b => bkey(fl(b[0]/3), b[1], fl(b[2]/3)), fresh = [], panelsIn = new Map(); let guest = null; async function load(k, b) { const e = { b, at: gen, parts: [] }; blocks.set(k, e); sent++; try { const d = await fetchRoom(b), h = new Uint32Array(d, 0, 2), nv = h[0], ni = h[1]; let o = 8; if (nv) { const pos = new Int16Array(d, o, nv*3); o += nv*6; o = o+3 & ~3; const idx = new Uint32Array(d, o, ni); o += ni*4; const col = new Uint8Array(d, o, nv*4); o += nv*4; const nor = new Int8Array(d, o, nv*3); o += nv*3; const mat = new Uint8Array(d, o, nv); o += nv; const raw = { pos, nor, mat, col }; rooms?.dress(b, raw); const q = blockMesh(b, { pos, idx, col, nor, mat }); e.d = raw; e.geo = q.geometry; q.visible = false; e.parts.push(q); scene.add(q); fresh.push([q, k]); } e.probe = new Float32Array(192); const p = new Uint8Array(d, o, 192); for (let i = 0; i < 192; i++) e.probe[i] = (p[i]/255)**2*6; const pl = panelsIn.get(k); if (pl && !lampsOf.has(e.c = lampKey(b))) { const q = panelMesh(lampList.get(e.c)); q.visible = false; lampsOf.set(e.c, q); scene.add(q); } e.done = 1; touched(); for (const s of statics) if (s.k === k) relight(s); } catch { blocks.delete(k); } sent--; }
+const lampsOf = new Map(), lampList = new Map(), lampKey = b => bkey(fl(b[0]/3), b[1], fl(b[2]/3)), fresh = [], panelsIn = new Map(), readyChunks = []; let guest = null;
+function commitChunk(item) {
+  const { k, b, e, dec } = item;
+  if (blocks.get(k) !== e) return;
+  if (dec.nv) {
+    const raw = { pos: dec.pos, nor: dec.nor, mat: dec.mat, col: dec.col };
+    const q = blockMesh(b, dec);
+    e.d = raw;
+    e.geo = q.geometry;
+    e.gpuBytes = dec.gpuBytes;
+    q.visible = false;
+    e.parts.push(q);
+    scene.add(q);
+    fresh.push([q, k]);
+  }
+  e.probe = dec.probe;
+  const pl = panelsIn.get(k);
+  if (pl && !lampsOf.has(e.c = lampKey(b))) {
+    const q = panelMesh(lampList.get(e.c));
+    q.visible = false;
+    lampsOf.set(e.c, q);
+    scene.add(q);
+  }
+  e.done = 1;
+  touched();
+  for (let i = 0; i < statics.length; i++) if (statics[i].k === k) relight(statics[i]);
+}
+function drainReadyChunks(max = 2) {
+  let n = 0;
+  while (n < max && readyChunks.length) {
+    commitChunk(readyChunks.shift());
+    n++;
+  }
+  return n;
+}
+async function load(k, b) {
+  const e = { b, at: gen, parts: [] };
+  blocks.set(k, e);
+  sent++;
+  try {
+    const d = await fetchRoom(b);
+    if (blocks.get(k) !== e) { sent--; return; }
+    const dec = rooms
+      ? await rooms.decodeBlock(k, b, d)
+      : unpackBlockBuffer(d, b, null);
+    if (blocks.get(k) !== e) { sent--; return; }
+    readyChunks.push({ k, b, e, dec });
+  } catch {
+    if (blocks.get(k) === e) blocks.delete(k);
+  }
+  sent--;
+}
 const relight = s => { const l = lightAt(...s.p, []); (s.m.userData.m || s.m.material).uniforms.uTint.value.set(...l); };
 const keysOf = (x0, x1, y0, y1, z0, z1) => { const k = []; for (let x = fl(x0/12); x <= fl(x1/12); x++) for (let y = fl((y0+2)/12); y <= fl((y1+2)/12); y++) for (let z = fl(z0/12); z <= fl(z1/12); z++) k.push(bkey(x,y,z)); return k; };
 const lazy = []; // water, pipes, doors: made the first time somebody could see them
@@ -193,7 +271,7 @@ const flash = (p, c, r, t) => flashes.push({ p: [...p], c, r, t, T: t }), quake 
 // ------------------------------------------------ a player on this screen
 class Local { constructor(src, name, pad) { Object.assign(this, { src, name, pi: pad, pid: 0, yaw: 0, pitch: 0, w: 0, red: 0, shake: 0, cd: 0, bob: 0, kick: 0, rel: 0, relDur: 1, relW: -1, reloading: false, reloadProgress: 0, prev: {}, dip: 0, shop: -1, asked: 0, slot: Math.random().toString(36).slice(2), eh: 1.5, roll: 0, fade: 1, dead: 0 });
     const el = this.el = document.createElement('div'); el.className = 'v'; el.innerHTML = '<div class="fl"></div><div class="x"></div><div class="bars"><i class="go"><b></b></i></div><div class="am" hidden role="group"><span></span><strong></strong><em></em></div><div class="hi"></div><div class="pr"></div><div class="sh"></div><div class="bk"></div>'; $('#hud').append(el); this.q = {}; for (const k of ['hi','fl','x','go','am','pr','sh','bk']) this.q[k] = el.querySelector('.'+k);
-    this.q.pr.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.useTap = true; }); this.q.am.addEventListener('pointerdown', e => { if (!touch) return; e.preventDefault(); e.stopPropagation(); this.reloadTap = true; }); this.cam = new T.PerspectiveCamera(74, 1, .06, 900); this.guns = [0,1,2,3,4,5,6].map(w => { const m = arms(w); m.visible = false; gunScene.add(m); return m; }); this.wr = new Wrist(snd, ren, weak, compact, { ping: () => wave4?.dropPing({ player: this }), use: () => { this.useTap = true; }, weap: () => { T1.next = true; }, lamp: () => { this.lampTap = true; }, menu: () => menu(true, 'wrist') }); gunScene.add(this.wr.g); }
+    this.q.pr.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.useTap = true; }); this.q.am.addEventListener('pointerdown', e => { if (!touch) return; e.preventDefault(); e.stopPropagation(); this.reloadTap = true; }); this.cam = new T.PerspectiveCamera(74, 1, .06, 900); this._eye = [0, 0, 0]; this.guns = [0,1,2,3,4,5,6].map(w => { const m = arms(w); m.visible = false; gunScene.add(m); return m; }); this.wr = new Wrist(snd, ren, weak, compact, { createHudLayer: false, ping: () => wave4?.dropPing({ player: this }), use: () => { this.useTap = true; }, weap: () => { T1.next = true; }, lamp: () => { this.lampTap = true; }, menu: () => menu(true, 'wrist') }, { createHudLayer: false }); gunScene.add(this.wr.g); }
   bar(k, v) { const e = this.q[k].querySelector('b'), w = (Math.max(0, Math.min(1, v))*100).toFixed(1)+'%'; if (e.style.width !== w) e.style.width = w; } set(k, t) { const e = this.q[k]; if (e.dataset.t !== t) { e.dataset.t = t; e.textContent = t; } } css(k, p, v) { const c = this.wrote ||= {}, id = k+p; if (c[id] === v) return; c[id] = v; const s = this.q[k].style; p[0] === '-' ? s.setProperty(p, v) : s[p] = v; } get data() { return S.pl.get(this.pid); } }
 // ------------------------------------------------ input & rock-solid pause/focus guard
 import { bindGameMouse, readCrouch, clampDelta, DEFAULT_ESC_DEDUP_MS, DEFAULT_FIRE_GUARD_MS } from './focus-guard.js';
@@ -334,8 +412,9 @@ function readPad(g) { const kind = padKind(g);
   // single sideways Joy-Con (L or R): 1 stick moves & turns (hold SL to strafe), SR fires, bottom jumps, right uses, top swaps gun
   if (kind === 'joy-l' || kind === 'joy-r') { const s = kind === 'joy-l' ? 1 : -1, rawX = _pa(g, 0), rawY = _pa(g, 1), sx = g.axes.length > 2 ? rawX : -s*rawY, sy = g.axes.length > 2 ? -rawY : s*rawX, sl = _pb(g, 4), sr = _pb(g, 5); return { kind, mx: sl ? sx : 0, mz: sy, lx: sl ? 0 : sx*.92, ly: 0, jump: _pb(g, 0), duck: _pb(g, 2), use: _pb(g, 1), next: _pb(g, 3), last: false, fire: sr || _pb(g, 7), menu: _pb(g, 8) || _pb(g, 9), join: _pb(g, 0) || _pb(g, 1) || _pb(g, 8) || _pb(g, 9), lamp: _pb(g, 10) || _pb(g, 6), cast: sl && sr, up: sy > .6, down: sy < -.6 }; }
   const std = g.mapping === 'standard' || g.buttons.length >= 17, m = std ? _pmS : _pmA; return { kind, mx: _pa(g, 0), mz: -_pa(g, 1), lx: _pa(g, 2), ly: std ? _pa(g, 3) : _pa(g, 5), jump: _pb(g, m[0]), duck: _pb(g, m[1]), use: _pb(g, m[2]), next: _pb(g, m[3]) || _pb(g, m[5]), last: _pb(g, m[4]), fire: _pb(g, m[7]), menu: _pb(g, m[8]), join: kind === 'switch' ? (_pb(g, m[1]) || _pb(g, m[0]) || _pb(g, m[8])) : (_pb(g, m[0]) || _pb(g, m[8])), lamp: _pb(g, 11), cast: _pb(g, 10), up: _pb(g, 12) || _pa(g, 1) < -.6, down: _pb(g, 13) || _pa(g, 1) > .6 }; }
-function readInput(l, dt) { const i = { mx: 0, mz: 0, jump: false, duck: false, run: false, use: false, reload: false, next: 0, fire: false, up: false, down: false }, edge = (k, v) => { const p = l.prev[k]; l.prev[k] = v; return v && !p; };
-  if (l.src === 'pad') { const g = gamepads()[l.pi]; if (!g || !g.connected) return i; l.pad = g; const p = readPad(g), c = v => v*Math.abs(v)*.6+v*.4, as = l.tgt ? .55 : 1; l.yaw -= c(p.lx)*3.1*sens*dt*as; l.pitch += (inv ? 1 : -1)*c(p.ly)*2.1*sens*dt*as; Object.assign(i, { mx: p.mx, mz: p.mz, jump: edge('j', p.jump), hold: p.jump, lamp: edge('lp', p.lamp), cast: edge('ca', p.cast), use: edge('u', p.use), fire: p.fire, run: Math.hypot(p.mx, p.mz) > .97, next: edge('n', p.next) ? 1 : edge('b', p.last) ? -1 : 0, up: edge('up', p.up), down: edge('dn', p.down) }); readCrouch(i, l.prev, p.duck); if (edge('m', p.menu)) menu($('#menu').hidden); }
+const _inp = { mx: 0, mz: 0, jump: false, hold: false, duck: false, dismissShop: false, run: false, use: false, reload: false, lamp: false, cast: false, next: 0, fire: false, canShoot: false, up: false, down: false };
+function readInput(l, dt) { const i = _inp; i.mx = 0; i.mz = 0; i.jump = false; i.hold = false; i.duck = false; i.dismissShop = false; i.run = false; i.use = false; i.reload = false; i.lamp = false; i.cast = false; i.next = 0; i.fire = false; i.canShoot = false; i.up = false; i.down = false; const edge = (k, v) => { const p = l.prev[k]; l.prev[k] = v; return v && !p; };
+  if (l.src === 'pad') { const g = gamepads()[l.pi]; if (!g || !g.connected) return i; l.pad = g; const p = readPad(g), c = v => v*Math.abs(v)*.6+v*.4, as = l.tgt ? .55 : 1; l.yaw -= c(p.lx)*3.1*sens*dt*as; l.pitch += (inv ? 1 : -1)*c(p.ly)*2.1*sens*dt*as; i.mx = p.mx; i.mz = p.mz; i.jump = edge('j', p.jump); i.hold = p.jump; i.lamp = edge('lp', p.lamp); i.cast = edge('ca', p.cast); i.use = edge('u', p.use); i.fire = p.fire; i.run = Math.hypot(p.mx, p.mz) > .97; i.next = edge('n', p.next) ? 1 : edge('b', p.last) ? -1 : 0; i.up = edge('up', p.up); i.down = edge('dn', p.down); readCrouch(i, l.prev, p.duck); if (edge('m', p.menu)) menu($('#menu').hidden); }
   else { const hit = k => { const v = keys['+'+k]; keys['+'+k] = false; return !!v; }; i.mx = (keys.KeyD ? 1 : 0)-(keys.KeyA ? 1 : 0)+T1.mx; i.mz = (keys.KeyW ? 1 : 0)-(keys.KeyS ? 1 : 0)+T1.mz; let turn = (keys.ArrowRight ? 1 : 0)-(keys.ArrowLeft ? 1 : 0); if (!touchActive && document.pointerLockElement !== canvas && mouse.in) { const c = mouse.cx; if (c > .88) turn += (c-.88)/.12; if (c < .12) turn -= (.12-c)/.12; } l.yaw -= mouse.x*.0026*sens+T1.x*.0062*sens+turn*2.4*dt; l.pitch -= (inv ? -1 : 1)*(mouse.y*.0026+T1.y*.0052)*sens; if (l.shop < 0) l.pitch += ((keys.ArrowUp ? 1 : 0)-(keys.ArrowDown ? 1 : 0))*1.7*dt; i.up = hit('ArrowUp') || hit('KeyW') && l.shop >= 0; i.down = hit('ArrowDown') || hit('KeyS') && l.shop >= 0; i.jump = hit('Space') || T1.jump; i.hold = !!keys.Space || T1.hold; i.lamp = hit('KeyT') || T1.lamp || !!l.lampTap; i.cast = hit('KeyG'); i.reload = hit('KeyR') || !!l.reloadTap; if (hit('Digit5') || hit('KeyV')) l.w = 4; readCrouch(i, l.prev, keys.KeyC, T1); i.run = !!(keys.ShiftLeft || keys.ShiftRight) || touch && Math.hypot(T1.mx, T1.mz) > .94; i.use = hit('KeyE') || hit('Enter') || !!l.useTap; const canShoot = pauseCtrl.canFire({ now: performance.now(), inGame: inGameNow(), touch: touchActive || T1.fire, locked: pointerReady(), modalOpen: !!reports?.up }); i.canShoot = canShoot; i.fire = canShoot && (mouse.b || T1.fire || !!keys.KeyF); i.next = (hit('KeyQ') || T1.next ? 1 : 0)+Math.sign(mouse.wheel); for (let k = 0; k < 4; k++) if (hit('Digit'+(k+1)) && l.data?.guns[k]) l.w = k; mouse.x = mouse.y = T1.x = T1.y = mouse.wheel = 0; T1.jump = T1.next = T1.lamp = false; l.useTap = l.lampTap = l.reloadTap = false; }
   l.pitch = Math.max(-1.45, Math.min(1.45, l.pitch)); return i; }
 // Gamepad access can be unavailable or blocked in embedded browsers.
@@ -343,7 +422,7 @@ function gamepads() {
   try { return navigator.getGamepads?.() || []; } catch { return []; }
 }
 const padWait = {}; function scanPads() { const pads = gamepads(); for (let pi = 0; pi < pads.length; pi++) { const g = pads[pi]; if (!g || !g.connected) continue; let used = false; for (let j = 0; j < locals.length; j++) if (locals[j].src === 'pad' && locals[j].pi === g.index) { used = true; break; } if (used) continue; const p = readPad(g), k = p.join || p.jump || p.menu; if (!locals.length) lobbyPad(g, p, k && !padWait[g.index]); else if (k && !padWait[g.index] && ready && locals.length < 4) { let n = 0; for (let j = 0; j < locals.length; j++) if (locals[j].src === 'pad') n++; add('pad', padName(n), g.index); } padWait[g.index] = k; } }
-const splitRoof = n => budget(n >= 3 ? (sw ? .42 : .62) : n === 2 ? (sw ? .68 : 1.15) : (sw ? .92 : 1.6));
+const splitRoof = n => budget(n >= 3 ? (sw ? .42 : .62) : n === 2 ? (sw ? .68 : 1.0) : (sw ? .92 : 1.15));
 function add(src, name, pi, lvl = 0) { snd.start(); const l = new Local(src, name.slice(0, 12), pi); l.pickLvl = lvl; if (src !== 'pad') kb = l; locals.push(l); l.prev = { j: true, m: true }; document.activeElement?.blur?.(); $('#title').hidden = true; clearDeck(); wake(); $('#t').hidden = !(touch && kb); const cap = splitRoof(locals.length); if (scale > cap) scale = cap; resize(); join(l); }
 function layout() { const n = locals.length, A = innerWidth, B = innerHeight, g = n < 2 ? [[0,0,1,1]] : n === 2 ? (A > B*1.2 ? [[0,0,.5,1],[.5,0,.5,1]] : [[0,0,1,.5],[0,.5,1,.5]]) : [[0,0,.5,.5],[.5,0,.5,.5],[0,.5,.5,.5],[.5,.5,.5,.5]]; locals.forEach((l, i) => { l.r = g[i].map((v, k) => v*(k%2 ? B : A)); l.el.style.cssText = `left:${l.r[0]}px;top:${l.r[1]}px;width:${l.r[2]}px;height:${l.r[3]}px`; l.cam.aspect = l.r[2]/l.r[3]; l.cam.updateProjectionMatrix(); }); }
 // ------------------------------------------------ pause (proper PBR 3d-ui console + focus guard)
@@ -552,15 +631,18 @@ function tintAt(e, p, dt) { e.lt = (e.lt || 0)-dt; if (e.lt <= 0) { e.lt = .25+M
   }
   u.x += (tw[0]+.006-u.x)*.2; u.y += (tw[1]+.006-u.y)*.2; u.z += (tw[2]+.006-u.z)*.2; }
 const _oldEnt = (arr, id) => { if (!arr) return undefined; for (let i = 0; i < arr.length; i++) if (arr[i][0] === id) return arr[i]; return undefined; };
-const _mix3 = (a, b, k) => a ? [a[0]+(b[0]-a[0])*k, a[1]+(b[1]-a[1])*k, a[2]+(b[2]-a[2])*k] : [b[0], b[1], b[2]];
+const _mix3To = (out, a, b, k) => { if (a) { out[0] = a[0]+(b[0]-a[0])*k; out[1] = a[1]+(b[1]-a[1])*k; out[2] = a[2]+(b[2]-a[2])*k; } else { out[0] = b[0]; out[1] = b[1]; out[2] = b[2]; } return out; };
 const _keepEnts = (m, ids) => { for (const [id, e] of m) if (!ids.has(id)) { scene.remove(e.o); m.delete(id); } };
-const _legPh = [0, 3.14, 3.5, .4], _bTintP = [0, 0, 0];
+const _legPh = [0, 3.14, 3.5, .4], _bTintP = [0, 0, 0], _seenIds = new Set();
 function syncEnts(dt, now) { if (!S.buf.length) return; { const t = clock(now)-100, B = S.buf; let i = B.length-1; while (i > 0 && B[i].n > t) i--; S.a = B[i]; S.b = B[Math.min(i+1, B.length-1)]; if (S.a === S.b && i > 0) S.a = B[i-1]; } const span = S.a ? Math.max(20, S.b.n-S.a.n) : 50, invSpan = 1000/span, k = S.a ? Math.max(0, Math.min(1.5, (clock(now)-100-S.a.n)/span)) : 1, K = Math.min(1, k), aPl = S.a?.pl, aMo = S.a?.mo, aBo = S.a?.bo;
-  S.pl.clear(); for (const p of S.b.pl) { const a = _oldEnt(aPl, p[0]), far = a && dist(a[3], p[3]) > 6; const mag = Array.isArray(p[21]) ? p[21].slice() : [MAG_CAP[0], Math.min(MAG_CAP[1], p[14][1] || 0), Math.min(MAG_CAP[2], p[14][2] || 0), 0]; const flags = p[6] | (p[24] ? 256 : 0); S.pl.set(p[0], { pid: p[0], name: p[1], p: far ? p[3] : _mix3(a?.[3], p[3], k), yaw: a ? lerpA(a[4], p[4], K) : p[4], pitch: p[5], f: flags, torch: !!(flags & 256), w: p[7], hp: p[8], max: p[9], ar: p[10], gold: p[11], lvl: p[12], guns: p[13], ammo: p[14], abil: p[20] || 0, mag, rel: p[22] || 0, relW: p[23] ?? -1, dead: p[15], sp: far || !a ? 0 : Math.hypot(p[3][0]-a[3][0], p[3][2]-a[3][2])*invSpan }); }
+  _seenIds.clear(); for (let pi = 0; pi < S.b.pl.length; pi++) { const p = S.b.pl[pi], id = p[0]; _seenIds.add(id); const a = _oldEnt(aPl, id), far = a && dist(a[3], p[3]) > 6, flags = p[6] | (p[24] ? 256 : 0); let rec = S.pl.get(id); if (!rec) { rec = { pid: id, _p: [0,0,0], p: null, mag: [0,0,0,0] }; S.pl.set(id, rec); } const rp = rec._p; if (far) { rp[0] = p[3][0]; rp[1] = p[3][1]; rp[2] = p[3][2]; } else _mix3To(rp, a?.[3], p[3], k); rec.p = rp; const rm = rec.mag; if (Array.isArray(p[21])) { rm[0] = p[21][0] || 0; rm[1] = p[21][1] || 0; rm[2] = p[21][2] || 0; rm[3] = p[21][3] || 0; } else { rm[0] = MAG_CAP[0]; rm[1] = Math.min(MAG_CAP[1], p[14][1] || 0); rm[2] = Math.min(MAG_CAP[2], p[14][2] || 0); rm[3] = 0; } rec.name = p[1]; rec.yaw = a ? lerpA(a[4], p[4], K) : p[4]; rec.pitch = p[5]; rec.f = flags; rec.torch = !!(flags & 256); rec.w = p[7]; rec.hp = p[8]; rec.max = p[9]; rec.ar = p[10]; rec.gold = p[11]; rec.lvl = p[12]; rec.guns = p[13]; rec.ammo = p[14]; rec.abil = p[20] || 0; rec.rel = p[22] || 0; rec.relW = p[23] ?? -1; rec.dead = p[15]; rec.sp = far || !a ? 0 : Math.hypot(p[3][0]-a[3][0], p[3][2]-a[3][2])*invSpan; }
+  if (S.pl.size > _seenIds.size) for (const id of S.pl.keys()) if (!_seenIds.has(id)) S.pl.delete(id);
   _keepEnts(ents.pl, S.pl); for (const p of S.pl.values()) { let e = ents.pl.get(p.pid); if (!e) { e = { o: playerRig(), suit: new T.Color(suit(p.name)), ph: 0, g: -1 }; scene.add(e.o); ents.pl.set(p.pid, e); } const l = mine(p.pid); if (l?.body) p.p = l.body.p; const j = e.o.userData.j, sl = p.f & 4, du = p.f & 2; e.o.position.set(p.p[0], p.p[1], p.p[2]); e.o.rotation.y = l ? l.yaw : p.yaw; e.hide = p.dead > 0; e.ph += Math.min(9, p.sp)*dt*1.5; const s = Math.sin(e.ph)*Math.min(1, p.sp/5)*.55, gn = p.guns.some(Boolean); j.l.rotation.x = sl ? -1.35 : s; j.r.rotation.x = sl ? -1.25 : -s; j.al.rotation.x = sl ? -2.5 : -s*.5; j.ar.rotation.x = sl ? -2.7 : gn ? -1.35-p.pitch : s*.5; j.head.rotation.x = -p.pitch*.5; e.o.scale.y = du ? .62 : 1; const gw = gn ? p.w : -1; if (e.g !== gw) { if (e.gm) e.o.remove(e.gm); e.g = gw; if (gw >= 0) { for (const m of e.gone || []) m.dispose(); e.gm = arms(gw, true); e.gone = [...new Set(e.gm.children.map(m => m.material))]; e.gm.position.set(.26,1.30,.52); e.o.add(e.gm); } else e.gm = null; } if (e.gm) e.gm.userData.m.uniforms.uTint.value.copy(e.o.userData.m.uniforms.uTint.value); if (sl) e.o.position.y -= .5; tintAt(e, p.p, dt); }
-  S.mo.clear(); for (const m of S.b.mo) { const a = _oldEnt(aMo, m[0]); S.mo.set(m[0], { id: m[0], k: m[1], p: _mix3(a?.[2], m[2], k), yaw: a ? lerpA(a[3], m[3], K) : m[3], hp: m[4], atk: m[5], sp: a ? Math.hypot(m[2][0]-a[2][0], m[2][2]-a[2][2])*invSpan : 0 }); }
+  _seenIds.clear(); for (let mi = 0; mi < S.b.mo.length; mi++) { const m = S.b.mo[mi], id = m[0]; _seenIds.add(id); const a = _oldEnt(aMo, id); let rec = S.mo.get(id); if (!rec) { rec = { id, p: [0,0,0] }; S.mo.set(id, rec); } _mix3To(rec.p, a?.[2], m[2], k); rec.k = m[1]; rec.yaw = a ? lerpA(a[3], m[3], K) : m[3]; rec.hp = m[4]; rec.atk = m[5]; rec.sp = a ? Math.hypot(m[2][0]-a[2][0], m[2][2]-a[2][2])*invSpan : 0; }
+  if (S.mo.size > _seenIds.size) for (const id of S.mo.keys()) if (!_seenIds.has(id)) S.mo.delete(id);
   _keepEnts(ents.mo, S.mo); for (const m of S.mo.values()) { let e = ents.mo.get(m.id); if (!e) { e = { o: m.k === 'n' ? hunterRig() : mobRig(m.k), ph: Math.random()*6, hp: m.hp }; scene.add(e.o); ents.mo.set(m.id, e); } const f = e.o.userData.m.uniforms.uFlash, j = e.o.userData.j, b = e.o.userData.base; if (m.hp < e.hp) { f.value = .12; e.hp = m.hp; } f.value = Math.max(0, f.value-dt); e.o.position.set(m.p[0], m.p[1], m.p[2]); e.o.rotation.y = m.yaw; e.ph += (m.sp*(m.k === 'c' ? 2.4 : 1.7)+.7)*dt; const w = Math.min(1, m.sp/2+.05), bn = m.k === 'b' || m.k === 'n', amp = (m.k === 'b' ? .45 : .55)*w, freq = bn ? 1 : 1.7; for (let i = 0; i < 4; i++) if (j['leg'+i]) { j['leg'+i].rotation.x = Math.sin(e.ph*freq+(bn ? i*3.14 : _legPh[i]))*amp; } j.body.position.y = b.body[1]+Math.sin(e.ph*2)*.025+(m.k === 's' ? Math.sin(e.ph*.7)*.09 : 0); j.body.rotation.x = m.atk ? .28 : 0; if (j.al) { if (m.k === 'n') { j.head.rotation.z = Math.sin(e.ph*.37)*.22+(Math.random() < .02 ? .5 : 0); j.head.position.y = b.head[1]+Math.sin(e.ph*2)*.04; j.body.rotation.x = .18+(m.atk ? .4 : 0); } const r = m.atk ? -2.0 : m.k === 's' ? -.25+Math.sin(e.ph*.6)*.12 : 0; j.al.rotation.x = r+Math.sin(e.ph)*.3*w; j.ar.rotation.x = r-Math.sin(e.ph)*.3*w; } tintAt(e, m.p, dt); }
-  S.bo.clear(); for (const b of S.b.bo) { const a = _oldEnt(aBo, b[0]); S.bo.set(b[0], { id: b[0], p: _mix3(a?.[1], b[1], k), yaw: a ? lerpA(a[2], b[2], K) : b[2], hp: b[3], st: b[4], atk: b[5], size: b[6] || 1, sp: a ? Math.hypot(b[1][0]-a[1][0], b[1][2]-a[1][2])*invSpan : 0 }); }
+  _seenIds.clear(); for (let bi = 0; bi < S.b.bo.length; bi++) { const b = S.b.bo[bi], id = b[0]; _seenIds.add(id); const a = _oldEnt(aBo, id); let rec = S.bo.get(id); if (!rec) { rec = { id, p: [0,0,0] }; S.bo.set(id, rec); } _mix3To(rec.p, a?.[1], b[1], k); rec.yaw = a ? lerpA(a[2], b[2], K) : b[2]; rec.hp = b[3]; rec.st = b[4]; rec.atk = b[5]; rec.size = b[6] || 1; rec.sp = a ? Math.hypot(b[1][0]-a[1][0], b[1][2]-a[1][2])*invSpan : 0; }
+  if (S.bo.size > _seenIds.size) for (const id of S.bo.keys()) if (!_seenIds.has(id)) S.bo.delete(id);
   _keepEnts(ents.bo, S.bo); for (const b of S.bo.values()) { let e = ents.bo.get(b.id); if (!e) { e = { o: bossRig(b.id), ph: 0, hp: b.hp, z: 1 }; scene.add(e.o); ents.bo.set(b.id, e); } const u = e.o.userData.m.uniforms.uFlash, au = e.o.userData.m.uniforms.uAura.value; if (b.hp < e.hp-.0005) u.value = .06; e.hp = b.hp; u.value = Math.max(0, u.value-dt*.6); e.ph += dt*(b.st ? 1.6+b.sp*.7 : .7); const j = e.o.userData.j, B = e.o.userData.base; e.z += ((b.st ? 0 : 1)-e.z)*Math.min(1, dt*1.4); const z = e.z; e.o.scale.setScalar(b.size); e.o.position.set(b.p[0], b.p[1]-z*1.15*b.size, b.p[2]); e.o.rotation.y = b.yaw; j.body.rotation.x = z*.35; j.head.position.set(0, B.head[1]-z*1.0+Math.sin(e.ph)*.05, B.head[2]+z*.5); j.head.rotation.x = z*.7; j.jaw.position.set(0, B.jaw[1]-z*1.1, B.jaw[2]+z*.5); j.jaw.rotation.x = z*.7+(b.atk === 1 || b.st === 1 ? .5 : .08); j.leg0.rotation.x = z*-.9+Math.sin(e.ph*1.6)*.4*Math.min(1, b.sp/2); j.leg1.rotation.x = z*-.9-Math.sin(e.ph*1.6)*.4*Math.min(1, b.sp/2); const up = b.atk === 3 ? -2.3 : b.atk === 2 ? -1.7 : z*.2-.12; j.al.rotation.x += (up-j.al.rotation.x)*.14; j.ar.rotation.x += (up-j.ar.rotation.x)*.14; if (b.st) { const rage = b.hp < .45, pu = .66+.34*Math.sin(now*(rage ? .011 : .0055)); if (b.atk === 1) au.set(1.9,.55,.12,.95*pu); else if (b.atk === 2) au.set(1.25,.22,1.95,1.0*pu); else if (b.atk === 3) au.set(2.0,.20,.16,1.15*pu); else if (rage) au.set(1.6,.18,.35,.72*pu); else au.set(.75,.18,1.25,.28*pu); } else au.set(0,0,0,0); _bTintP[0] = b.p[0]; _bTintP[1] = b.p[1]+3*b.size; _bTintP[2] = b.p[2]; tintAt(e, _bTintP, dt); } }
 // is the room around this place there to be looked at? Nothing is drawn where the walls are still missing
 const built = p => { const k = bkeyAt(p); return !sides.has(k) || !!blocks.get(k)?.done; };
@@ -623,13 +705,13 @@ const SOFT = { 32: .7, 33: .9, 34: .7, 37: .8, 38: .75, 43: .8 }; // floors that
 // Physically based PBR wall absorption LUT derived directly from Harmony 0.6.0's DUNGEON_PBR_MATERIAL_MAP (zero copied constants!)
 const SOAK = new Float32Array(256).fill(.08);
 for (const idStr of Object.keys(DUNGEON_PBR_MATERIAL_MAP)) { const id = Number(idStr) | 0; if (id > 0 && id < 256) SOAK[id] = resolvePbrMaterial(id).alphaMid; }
-const echo = march((x, y, z) => { const c = L.cell(fl(x*2), fl(y*2), fl(z*2)); return c === 0 || c === 255 ? null : SOAK[c]; }), blocked = (x, y, z) => { const c = L.cell(fl(x*2), fl(y*2), fl(z*2)); return c === 0 || c === 255 ? 0 : 1; }; let rays = null, raysT = 0;
+const echo = march((x, y, z) => { const c = L.cell(fl(x*2), fl(y*2), fl(z*2)); return c === 0 || c === 255 ? null : SOAK[c]; }), blocked = (x, y, z) => { const c = L.cell(fl(x*2), fl(y*2), fl(z*2)); return c === 0 || c === 255 ? 0 : 1; }; let rays = null, raysT = 0, raysX = 1e9, raysY = 1e9, raysZ = 1e9, raysRoom = -2, raysSub = -1;
 let hearT = 0, inRoom = null, audioRoomId = null, speakerPos = null, stepB = 0; function hear(v) { const l = locals.find(l => l.cp); if (!l) return { water: 0, waterCoverage: 0, slide: 0, lit: 0, dark: 0, ice: 0, lava: 0, fall: 0, big: 0, wind: 0, submerged: 0, nightmare: !!S.w?.nightmare }; const p = l.cp, tn = performance.now(); const right = [-Math.cos(l.yaw), Math.sin(l.yaw)]; snd.setListener(p, right); const ins = b => p[0] > b[0]-.6 && p[0] < b[1]+.6 && p[1] > b[2]-1.2 && p[1] < b[3]+.5 && p[2] > b[4]-.6 && p[2] < b[5]+.6; const roomHit = (inRoom && ins(inRoom.b)) ? inRoom : L.w.rooms.find(q => ins(q.b)) || null; if (roomHit && roomHit !== inRoom) {
       inRoom = roomHit;
       audioRoomId = L.w.rooms.indexOf(roomHit);
       const bounds = roomHit.b;
       speakerPos = [(bounds[0]+bounds[1])/2, bounds[3]-.35, (bounds[4]+bounds[5])/2];
-    } const curRoom = roomHit || inRoom; if (tn-raysT > (compact ? 380 : 220)) { raysT = tn; try { rays = probe(echo, ...p); if (rays?.walls) { const fbMat = curRoom?.m?.[1] || 4; for (let wi = 0; wi < rays.walls.length; wi++) { const w = rays.walls[wi], c = L.cell(fl((p[0]+w[2]*w[0])*2), fl((p[1]+w[3]*w[0])*2), fl((p[2]+w[4]*w[0])*2)); w[5] = (c && c !== 255) ? c : fbMat; } } } catch { rays = null; } } const b = curRoom?.b || [0,5,0,5,0,5], D3 = [Math.max(1.5, b[1]-b[0]), Math.max(2.0, b[3]-b[2]), Math.max(1.5, b[5]-b[4])], floorArea = Math.max(1, D3[0]*D3[2]), vol = D3[0]*D3[1]*D3[2], g = lightAt(...p, []), off = gloom(p[1]) < .5, li = off ? 0 : Math.min(1, g[1]*1.4); let wa = 0, la = 0, fa = 0, waterArea = 0, submerged = false, headUnder = false, waterPos = null, lavaPos = null; for (const q of L.w.water) { if (Math.abs(q.y-p[1]) > 14) continue; const cx = Math.max(q.b[0], Math.min(p[0], q.b[1])), cz = Math.max(q.b[2], Math.min(p[2], q.b[3])); const d = Math.hypot(cx-p[0], cz-p[2])+Math.abs(q.y-p[1])*.5, k = Math.max(0, 1-d/14); if (q.k === 1) { if (k > la) { la = k; lavaPos = [cx, q.y, cz]; } } else {
+    } const curRoom = roomHit || inRoom; const b = curRoom?.b || [0,5,0,5,0,5], D3 = [Math.max(1.5, b[1]-b[0]), Math.max(2.0, b[3]-b[2]), Math.max(1.5, b[5]-b[4])], floorArea = Math.max(1, D3[0]*D3[2]), vol = D3[0]*D3[1]*D3[2], g = lightAt(...p, []), off = gloom(p[1]) < .5, li = off ? 0 : Math.min(1, g[1]*1.4); let wa = 0, la = 0, fa = 0, waterArea = 0, submerged = false, headUnder = false, waterPos = null, lavaPos = null; for (const q of L.w.water) { if (Math.abs(q.y-p[1]) > 14) continue; const cx = Math.max(q.b[0], Math.min(p[0], q.b[1])), cz = Math.max(q.b[2], Math.min(p[2], q.b[3])); const d = Math.hypot(cx-p[0], cz-p[2])+Math.abs(q.y-p[1])*.5, k = Math.max(0, 1-d/14); if (q.k === 1) { if (k > la) { la = k; lavaPos = [cx, q.y, cz]; } } else {
       const wk = Math.sqrt(k); if (wk > wa) { wa = wk; waterPos = [cx, q.y, cz]; }
       if (q.y >= b[2]-1.5 && q.y <= b[3]+1.0) { const ox = Math.max(0, Math.min(q.b[1], b[1])-Math.max(q.b[0], b[0])), oz = Math.max(0, Math.min(q.b[3], b[5])-Math.max(q.b[2], b[4])); if (ox > 0 && oz > 0) waterArea += ox*oz; }
       const feet = l.body?.p;
@@ -649,6 +731,12 @@ let hearT = 0, inRoom = null, audioRoomId = null, speakerPos = null, stepB = 0; 
       else if (spW <= 1.0 && tn > (l.lastSwim || 0)+1350) { snd.sfx('tread_water', .38); l.lastSwim = tn; }
     }
     l.inWater = submerged;
+    const curRoomId = roomHit ? audioRoomId : -1, curSub = (submerged || headUnder) ? 1 : 0;
+    const probeMoved = (p[0]-raysX)**2 + (p[1]-raysY)**2 + (p[2]-raysZ)**2 >= 0.5625;
+    if (curRoomId !== raysRoom || curSub !== raysSub || (tn - raysT > (compact ? 750 : 450) && probeMoved)) {
+      raysT = tn; raysX = p[0]; raysY = p[1]; raysZ = p[2]; raysRoom = curRoomId; raysSub = curSub;
+      try { rays = probe(echo, p[0], p[1], p[2]); if (rays?.walls) { const fbMat = curRoom?.m?.[1] || 4; for (let wi = 0; wi < rays.walls.length; wi++) { const w = rays.walls[wi], c = L.cell(fl((p[0]+w[2]*w[0])*2), fl((p[1]+w[3]*w[0])*2), fl((p[2]+w[4]*w[0])*2)); w[5] = (c && c !== 255) ? c : fbMat; } } } catch { rays = null; }
+    }
     for (const q of slides) { const e = q.C[q.n-1], d = dist(e, p); if (d < 16) fa = Math.max(fa, 1-d/16); }
     const th = curRoom?.th, mArr = curRoom?.m, sl = l.body?.sl, op = sl ? !!slides[sl.k]?.open[Math.min(slides[sl.k].n-1, Math.floor(sl.s*2))] : false;
     let foli = 0, wood = 0, met = 0, iceM = 0, snowM = 0, mTot = 0;
@@ -723,12 +811,13 @@ function drawShop(l) { const e = l.q.sh; if (l.shop < 0) { if (e.dataset.k) { e.
 const WORD = { lamp: 'pull', lever: 'pull', shop: 'trade', chest: 'open it', idol: 'take it', heart: 'take the heart', elev: 'raise it. it only goes once' };
 const HINT = { main: [['walk', 'W A S D to walk'], ['look', 'one finger on the trackpad, or the arrow keys, to look around'], ['jump', 'space to jump'], ['ride', 'step into the water and let it take you'], ['run', 'hold shift to run']], touch: [['walk', 'left thumb walks'], ['look', 'right thumb looks around'], ['jump', 'jump'], ['ride', 'step into the water and let it take you']], pad: [['walk', 'left stick walks'], ['look', 'right stick looks around'], ['jump', '✕ jumps'], ['ride', 'step into the water and let it take you']], sw: [['walk', 'left stick walks'], ['look', 'right stick looks around'], ['jump', 'B jumps'], ['ride', 'step into the water and let it take you']] };
 const inp_run = l => !!(keys.ShiftLeft || keys.ShiftRight); function hint(l, dt, i) { if ((l.toast = (l.toast || 0)-dt) > 0) { l.set('hi', l.told); l.css('hi', 'opacity', Math.min(.95, l.toast*1.5).toFixed(2)); return; } const k = l.src === 'pad' ? (l.pad && padKind(l.pad) !== 'std' ? 'sw' : 'pad') : touch ? 'touch' : 'main'; l.hk ||= { n: +store.get('knows.'+k, 0), done: 0, t: 0, y: l.yaw, x: 0 }; const h = l.hk, H = HINT[k]; if (h.n >= H.length || l.dead) { l.set('hi', ''); return; } const [w, text] = H[h.n]; h.t += dt; if (w === 'walk') h.done += Math.hypot(i.mx, i.mz) > .3 ? dt : 0; if (w === 'look') { h.done += Math.abs(lerpA(h.y, l.yaw, 1)-h.y) > .004 && !l.body.sl ? dt*2 : 0; } if (w === 'jump' && i.jump) h.done = 1; if (w === 'ride' && (l.body.sl || h.t > 14)) h.done = 1; if (w === 'run' && (inp_run(l) || h.t > 9)) h.done = 1; h.y = l.yaw; if (h.done >= .9 && h.t > 1.2) { h.n++; h.done = h.t = 0; h.rest = .7; store.set('knows.'+k, h.n); } h.rest = Math.max(0, (h.rest || 0)-dt); l.set('hi', h.rest ? '' : text); l.css('hi', 'opacity', h.rest ? '0' : Math.min(.85, h.t*.8).toFixed(2)); }
-function play(l, dt, now) { const prevW = l.w, inp = readInput(l, dt), inp0 = { ...inp }, p = l.data, b = l.body; l.red = Math.max(0, l.red-dt*1.6); l.shake = Math.max(0, l.shake-dt*2.2); l.kick = Math.max(0, l.kick-dt*7); l.hitT = (l.hitT || 0)-dt; l.cd -= dt; pauseCtrl.guardWeapon(l, now); if (l.rel > 0) { l.rel = Math.max(0, l.rel-dt); if (l.rel === 0) l.relW = -1; } l.held = (l.fade === 1 && (l.wait ?? 9) > 0 || l.lost) && (l.held || 0) < 20 ? (l.held || 0)+dt : 0; l.fade = l.dead ? Math.min(1, l.fade+dt*1.1) : l.held ? Math.min(1, l.fade+dt*(l.fade < 1 ? 7 : 0)) : Math.max(0, l.fade-dt*(l.blink ? 3 : .9)); if (l.held && l.lost) l.blink = true; else if (l.fade === 0) l.blink = false; l.css('bk', 'opacity', l.fade.toFixed(2)); l.css('bk', 'display', l.fade > .004 ? '' : 'none'); if (!p || !b) { l.q.am.hidden = true; l.cp = null; return; } const wait = S.w?.turns && S.turn !== l.pid;
+const _inp0 = { mx: 0, mz: 0, jump: false }, _stepI = { mx: 0, mz: 0, yaw: 0, jump: false, hold: false, duck: false, level: 1, abil: 0, run: false, t: 0 }, _camD = [0, 0, 0], _fd = [0, 0, 0];
+function play(l, dt, now) { const prevW = l.w, inp = readInput(l, dt); _inp0.mx = inp.mx; _inp0.mz = inp.mz; _inp0.jump = inp.jump; const p = l.data, b = l.body; l.red = Math.max(0, l.red-dt*1.6); l.shake = Math.max(0, l.shake-dt*2.2); l.kick = Math.max(0, l.kick-dt*7); l.hitT = (l.hitT || 0)-dt; l.cd -= dt; pauseCtrl.guardWeapon(l, now); if (l.rel > 0) { l.rel = Math.max(0, l.rel-dt); if (l.rel === 0) l.relW = -1; } l.held = (l.fade === 1 && (l.wait ?? 9) > 0 || l.lost) && (l.held || 0) < 20 ? (l.held || 0)+dt : 0; l.fade = l.dead ? Math.min(1, l.fade+dt*1.1) : l.held ? Math.min(1, l.fade+dt*(l.fade < 1 ? 7 : 0)) : Math.max(0, l.fade-dt*(l.blink ? 3 : .9)); if (l.held && l.lost) l.blink = true; else if (l.fade === 0) l.blink = false; l.css('bk', 'opacity', l.fade.toFixed(2)); l.css('bk', 'display', l.fade > .004 ? '' : 'none'); if (!p || !b) { l.q.am.hidden = true; l.cp = null; return; } const wait = S.w?.turns && S.turn !== l.pid;
   if (l.dead && now-l.dead > 2200) { if (locals.length === 1) { toHall(); return; } if (inp.jump || inp.use) { l.dead = now+9e9; send({ t: 'again', pid: l.pid }); } }
   if (l.shop >= 0) { if (inp.up) { l.shop = (l.shop+6)%7; l.wr.tap('up'); } if (inp.down) { l.shop = (l.shop+1)%7; l.wr.tap('down'); } if (inp.use || inp.jump) { const it = l.shop; l.wr.press('use', () => { if (it === 6) l.shop = -1; else send({ t: 'buy', pid: l.pid, item: it < 2 ? it : it+1 }); /* the second place in the shop's list is no longer sold */ }); } if (inp.dismissShop) l.shop = -1; } if (l.shop >= 0 || l.dead || wait || !$('#menu').hidden || reports?.up) { inp.mx = inp.mz = 0; inp.jump = inp.hold = inp.cast = inp.fire = inp.use = false; }
   const kill = why => { if (l.dead) return; l.dead = now; send({ t: 'burn', pid: l.pid, why }); if (why === 'lava') { snd.sfx('lava_hiss', .9); snd.sfx('steam_burst', .75); l.fade = .5; } };
   { const go = inp.run && Math.hypot(inp.mx, inp.mz) > .2 && !b.sl && !b.duck; l.air ??= 1; if (go && !l.tired) l.air -= dt/12; else l.air += dt/(l.tired ? 5 : 6); if (l.air <= 0) { l.air = 0; l.tired = true; } if (l.air > .35) l.tired = false; l.air = Math.min(1, l.air); inp.run = go && !l.tired; const out = l.tired ? Math.max(.7, 1-l.air) : 1-l.air; l.puff = (l.puff || 0)+(out-(l.puff || 0))*Math.min(1, dt*2); l.br = (l.br || 0)-dt; if (l.puff > .3 && l.br <= 0 && !l.dead) { l.br = 1.5-.8*l.puff; snd.sfx('pant', .10+.55*l.puff); } } // no bar: you hear yourself run out of breath
-  if (!wait && !l.dead) { const was = b.sl; let y0 = 0; if (was) { const F = frame(slides[was.k], was.s); y0 = Math.atan2(F.T[0], F.T[2]); } let t = Math.min(dt, .1); while (t > 1e-5) { const h = Math.min(t, 1/60); const I = { mx: inp.mx, mz: inp.mz, yaw: l.yaw, jump: inp.jump, hold: inp.hold, duck: inp.duck, level: p.lvl, abil: p.abil, run: inp.run, t: clock(now)/1000 }; step(b, I, h, world); inp.jump = false;
+  if (!wait && !l.dead) { const was = b.sl; let y0 = 0; if (was) { const F = frame(slides[was.k], was.s); y0 = Math.atan2(F.T[0], F.T[2]); } let t = Math.min(dt, .1); _stepI.mx = inp.mx; _stepI.mz = inp.mz; _stepI.yaw = l.yaw; _stepI.hold = inp.hold; _stepI.duck = inp.duck; _stepI.level = p.lvl; _stepI.abil = p.abil; _stepI.run = inp.run; _stepI.t = clock(now)/1000; while (t > 1e-5) { const h = Math.min(t, 1/60); _stepI.jump = inp.jump; step(b, _stepI, h, world); inp.jump = false;
       if (b.transferred) { b.transferred = false; l.lastSplash = now; snd.sfx('portal_hum', .82); snd.sfx('splash', 1); vfx.splash(b.p[0], b.p[1], b.p[2], 1.5, lit3(b.p[0], b.p[1], b.p[2])); l.fade = 1; l.dip = 0; l.fogL = null; }
       if (b.kicked) { l.shake = Math.max(l.shake,.12); l.swing = 1; snd.sfx('dash', .72); }
       if (b.hop && !b.kicked) snd.sfx(b.twice ? 'double_jump' : 'jump', b.twice ? .8 : .55); b.twice = false;
@@ -739,14 +828,14 @@ function play(l, dt, now) { const prevW = l.w, inp = readInput(l, dt), inp0 = { 
     if (was && b.sl === was) { const F = frame(slides[b.sl.k], b.sl.s), y1 = Math.atan2(F.T[0], F.T[2]); l.yaw += lerpA(y0, y1, 1)-y0; l.lookT = (l.lookT || 0)+dt; if (l.lookT < .9) { l.yaw = lerpA(l.yaw, y1, dt*4); l.pitch += (F.T[1]*.7-l.pitch)*dt*3; } } if (!was && b.sl) { l.lookT = 0; snd.sfx('slide_enter', .92); vfx.splash(b.p[0], b.p[1], b.p[2], 1.1, lit3(b.p[0], b.p[1], b.p[2])); } if (b.shot) { b.shot = false; snd.sfx('slide_exit', 1); vfx.splash(b.p[0], b.p[1], b.p[2], 1.45, lit3(b.p[0], b.p[1], b.p[2])); l.shake = .4; } if (b.land) { snd.sfx('land', Math.min(1, Math.max(.35, b.land/14))); l.dip = Math.min(.5, b.land*.02); b.land = 0; }
     { let wetPool = null; for (let wi = 0; wi < waterPools.length; wi++) { const q = waterPools[wi]; if (b.p[1] < q.y+.05 && b.p[1] > q.y-4 && b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3]) { wetPool = q; break; } } const nowWet = !!wetPool; if (nowWet !== !!l._wetVfx && !b.sl && now > (l._splashVfxT || 0)+280) { l._splashVfxT = now; const sy = wetPool ? wetPool.y : (l._wetY ?? b.p[1]); const pw = nowWet ? Math.min(1.8, .75+Math.abs(b.v[1])*.14) : .65; vfx.splash(b.p[0], sy, b.p[2], pw, lit3(b.p[0], sy, b.p[2])); } l._wetVfx = nowWet; if (wetPool) l._wetY = wetPool.y; }
     for (const q of L.w.water) if (q.k === 1 && b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3] && b.p[1] < q.y+.12 && b.p[1] > q.y-1) kill('lava'); if (S.w?.won && b.p[1] > 100 && b.p[1] < L.sea+.3) kill('sea'); if (!b.p.every(Number.isFinite)) kill('lost'); }
-  const spec = wait ? S.pl.get(S.turn) : null, C = l.cam; let eye, yaw = l.yaw, pit = l.pitch, roll = 0; const stepN = Math.floor(l.bob/2.35); if (stepN !== l.stepN) { if (l.stepN !== undefined && b.ground && !b.sl && !l.dead) snd.sfx(L.w.water.some(q => q.k !== 1 && b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3] && q.y-b.p[1] > .02 && q.y-b.p[1] < 1.6) ? 'st_wet' : FEET[inRoom?.m?.[0]] || 'st_stone', b.duck ? .15 : inp.run ? .46 : .34); l.stepN = stepN; } l.bob += (b.ground && !b.sl ? 2.35*Math.hypot(b.v[0], b.v[2])/(.65+.22*Math.hypot(b.v[0], b.v[2])) : 0)*dt; l.dip = Math.max(0, (l.dip || 0)-dt*2); // a step is as long as a body of this size takes it at this speed
-  if (spec) { const o = [spec.p[0], spec.p[1]+1.6, spec.p[2]], d = [-Math.sin(spec.yaw)*3, .8, -Math.cos(spec.yaw)*3], n = Math.hypot(...d), h = world.ray(o, d.map(v => v/n), n); eye = o.map((v, i) => v+d[i]/n*Math.max(.2, h.t-.35)); yaw = spec.yaw; pit = -.15; } else if (b.sl) { const F = frame(slides[b.sl.k], b.sl.s), q = [0,1,2].map(i => F.C[i]-b.p[i]), n = Math.hypot(...q) || 1; eye = b.p.map((v, i) => v+q[i]/n*Math.min(1.15, n)); roll = b.sl.th*.35; l.eh = 1; } else { l.eh += ((l.dead ? .3 : b.h-.18)-l.eh)*Math.min(1, dt*12); eye = [b.p[0], b.p[1]+l.eh+Math.sin(l.bob*2.674)*(.012+.004*Math.min(7, Math.hypot(b.v[0], b.v[2])))-l.dip-.07*(l.pain || 0)*Math.max(0, Math.sin(l.bob*1.336))+.018*(l.puff || 0)*Math.sin(now/1000*6.5), b.p[2]]; if (b.duck) eye[1] = Math.max(b.p[1]+.12, Math.min(eye[1], b.p[1]+b.h-.08)); roll += .035*(l.pain || 0)*Math.sin(l.bob*1.336); }
-  l.roll += (roll-l.roll)*Math.min(1, dt*8); l.eye = eye; const sh = l.shake*l.shake*.05, d = fwd(yaw+(Math.random()-.5)*sh, pit+(Math.random()-.5)*sh); C.position.set(...eye); C.lookAt(eye[0]+d[0], eye[1]+d[1], eye[2]+d[2]); C.rotateZ(l.roll+(l.dead ? .6 : 0)); const fv = (l.r[2]/l.r[3] > 1.2 ? 70 : 82)+(b.sl ? Math.min(12, b.sl.v*.7) : 0); if (Math.abs(C.fov-fv) > .1) { C.fov += (fv-C.fov)*Math.min(1, dt*5); C.updateProjectionMatrix(); } l.cp = eye;
+  const spec = wait ? S.pl.get(S.turn) : null, C = l.cam, eye = l._eye || (l._eye = [0, 0, 0]); let yaw = l.yaw, pit = l.pitch, roll = 0; const stepN = Math.floor(l.bob/2.35); if (stepN !== l.stepN) { if (l.stepN !== undefined && b.ground && !b.sl && !l.dead) snd.sfx(L.w.water.some(q => q.k !== 1 && b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3] && q.y-b.p[1] > .02 && q.y-b.p[1] < 1.6) ? 'st_wet' : FEET[inRoom?.m?.[0]] || 'st_stone', b.duck ? .15 : inp.run ? .46 : .34); l.stepN = stepN; } l.bob += (b.ground && !b.sl ? 2.35*Math.hypot(b.v[0], b.v[2])/(.65+.22*Math.hypot(b.v[0], b.v[2])) : 0)*dt; l.dip = Math.max(0, (l.dip || 0)-dt*2); // a step is as long as a body of this size takes it at this speed
+  if (spec) { const ox = spec.p[0], oy = spec.p[1]+1.6, oz = spec.p[2], dx = -Math.sin(spec.yaw)*3, dy = .8, dz = -Math.cos(spec.yaw)*3, n = Math.hypot(dx, dy, dz); _p3[0] = ox; _p3[1] = oy; _p3[2] = oz; _d3[0] = dx/n; _d3[1] = dy/n; _d3[2] = dz/n; const h = world.ray(_p3, _d3, n), k = Math.max(.2, h.t-.35); eye[0] = ox+_d3[0]*k; eye[1] = oy+_d3[1]*k; eye[2] = oz+_d3[2]*k; yaw = spec.yaw; pit = -.15; } else if (b.sl) { const F = frame(slides[b.sl.k], b.sl.s), qx = F.C[0]-b.p[0], qy = F.C[1]-b.p[1], qz = F.C[2]-b.p[2], n = Math.hypot(qx, qy, qz) || 1, sc = Math.min(1.15, n)/n; eye[0] = b.p[0]+qx*sc; eye[1] = b.p[1]+qy*sc; eye[2] = b.p[2]+qz*sc; roll = b.sl.th*.35; l.eh = 1; } else { l.eh += ((l.dead ? .3 : b.h-.18)-l.eh)*Math.min(1, dt*12); eye[0] = b.p[0]; eye[1] = b.p[1]+l.eh+Math.sin(l.bob*2.674)*(.012+.004*Math.min(7, Math.hypot(b.v[0], b.v[2])))-l.dip-.07*(l.pain || 0)*Math.max(0, Math.sin(l.bob*1.336))+.018*(l.puff || 0)*Math.sin(now/1000*6.5); eye[2] = b.p[2]; if (b.duck) eye[1] = Math.max(b.p[1]+.12, Math.min(eye[1], b.p[1]+b.h-.08)); roll += .035*(l.pain || 0)*Math.sin(l.bob*1.336); }
+  l.roll += (roll-l.roll)*Math.min(1, dt*8); l.eye = eye; const sh = l.shake*l.shake*.05; fwdTo(yaw+(Math.random()-.5)*sh, pit+(Math.random()-.5)*sh, _camD); C.position.set(eye[0], eye[1], eye[2]); C.lookAt(eye[0]+_camD[0], eye[1]+_camD[1], eye[2]+_camD[2]); C.rotateZ(l.roll+(l.dead ? .6 : 0)); const fv = (l.r[2]/l.r[3] > 1.2 ? 70 : 82)+(b.sl ? Math.min(12, b.sl.v*.7) : 0); if (Math.abs(C.fov-fv) > .1) { C.fov += (fv-C.fov)*Math.min(1, dt*5); C.updateProjectionMatrix(); } l.cp = eye;
   if (b.fly) { l.jet = (l.jet || 0)-dt; if (l.jet <= 0) { l.jet = .05; burst([b.p[0]-Math.sin(l.yaw)*.25, b.p[1]+.5, b.p[2]-Math.cos(l.yaw)*.25], '#ff9a3c', 3, 1.4); } if ((l.jetS = (l.jetS || 0)-dt) <= 0) { l.jetS = .34; snd.sfx('sizzle', .5); } } if (b.wall && (l.climbS = (l.climbS || 0)-dt) <= 0) { l.climbS = .28; snd.sfx('ladder_climb', .62); }
   // the light in your other hand. The first time it gets too dark to see it comes on by itself
   if (inp.lamp) { l.torch = !l.torch; l.knowT = true; snd.sfx('key', .7); const lb = $('#t .l'); if (lb) lb.setAttribute('aria-pressed', String(!!l.torch)); } if (l.torch === undefined && !spec && !l.dead && l.tw && (l.tw[0]+l.tw[1]+l.tw[2])/3*gloom(eye[1]) < .035) { l.dim = (l.dim || 0)+dt; if (l.dim > .8) { l.torch = true; snd.sfx('key', .7); const lb = $('#t .l'); if (lb) lb.setAttribute('aria-pressed', 'true'); if (!touch) { l.told = l.src === 'pad' ? 'press the right stick for your light' : 'T turns your light on and off'; l.toast = 6; } } }
   if (inp.cast && p.abil & 4 && now > (l.castT || 0) && !l.dead && !spec) { l.castT = now+2250; const q = fwd(l.yaw, l.pitch); send({ t: 'cast', pid: l.pid, d: q.map(v => +v.toFixed(3)) }); l.shake = Math.min(1, l.shake+.2); l.swing = 1; flash([eye[0]+q[0], eye[1]+q[1], eye[2]+q[2]], [2.4,1,.3], 9, .25); snd.sfx('gun3', .6); }
-  if (inp.next) { const g = [0,1,2,3].filter(k => p.guns[k]).concat(4); if (g.length) l.w = g[(g.indexOf(l.w)+inp.next+g.length)%g.length]; } if (l.w !== prevW) { l.rel = 0; l.relW = -1; } if (inp.reload && !l.dead && !spec && l.shop < 0) startReload(l); l.reloading = l.w < 3 && ((l.rel > 0 && l.relW === l.w) || (p.rel > .05 && p.relW === l.w)); l.reloadProgress = l.reloading ? (l.rel > 0 ? 1 - l.rel / Math.max(.05, l.relDur) : 1 - p.rel / Math.max(.05, RELOAD_TIME[l.w] || 1)) : 0; const fd = fwd(l.yaw, l.pitch); l.at = (l.at || 0)-dt; if (l.at <= 0) { l.at = .12; l.tgt = (l.src === 'pad' || auto) && l.w < 4 && p.guns.some(Boolean) && assist(l, eye, fd, targets(l, eye).filter(t => t[0] !== 'l')); } if (auto && inp.canShoot && (touchActive || !mouse.blockAuto && document.hasFocus()) && !reports?.up && l.src !== 'pad' && l.tgt && l.shop < 0 && $('#menu').hidden) inp.fire = true; if (l.w < 4 && !p.guns[l.w]) l.w = [0,1,2,3].find(k => p.guns[k]) ?? 4; l.swing = Math.max(0, (l.swing || 0)-dt*(p.abil & 16 ? 2.1 : 3.2)); if (inp.fire && l.cd <= 0 && !l.dead && !spec) l.w === 4 ? strike(l, fd) : shoot(l, fd);
+  if (inp.next) { const g = [0,1,2,3].filter(k => p.guns[k]).concat(4); if (g.length) l.w = g[(g.indexOf(l.w)+inp.next+g.length)%g.length]; } if (l.w !== prevW) { l.rel = 0; l.relW = -1; } if (inp.reload && !l.dead && !spec && l.shop < 0) startReload(l); l.reloading = l.w < 3 && ((l.rel > 0 && l.relW === l.w) || (p.rel > .05 && p.relW === l.w)); l.reloadProgress = l.reloading ? (l.rel > 0 ? 1 - l.rel / Math.max(.05, l.relDur) : 1 - p.rel / Math.max(.05, RELOAD_TIME[l.w] || 1)) : 0; fwdTo(l.yaw, l.pitch, _fd); l.at = (l.at || 0)-dt; if (l.at <= 0) { l.at = .12; l.tgt = (l.src === 'pad' || auto) && l.w < 4 && p.guns.some(Boolean) && assist(l, eye, _fd, targets(l, eye).filter(t => t[0] !== 'l')); } if (auto && inp.canShoot && (touchActive || !mouse.blockAuto && document.hasFocus()) && !reports?.up && l.src !== 'pad' && l.tgt && l.shop < 0 && $('#menu').hidden) inp.fire = true; if (l.w < 4 && !p.guns[l.w]) l.w = [0,1,2,3].find(k => p.guns[k]) ?? 4; l.swing = Math.max(0, (l.swing || 0)-dt*(p.abil & 16 ? 2.1 : 3.2)); if (inp.fire && l.cd <= 0 && !l.dead && !spec) l.w === 4 ? strike(l, _fd) : shoot(l, _fd);
   let u = null, ud = 2.4; if (l.shop < 0 && !l.dead && !spec) for (const q of L.w.uses) { if (q.kind === 'door') {
       const door = doorBounds.get(q.id);
       if (!door || b.p[1]+1 < door.y[0]-.75 || b.p[1]+1 > door.y[1]+.75) continue;
@@ -758,7 +847,7 @@ function play(l, dt, now) { const prevW = l.w, inp = readInput(l, dt), inp0 = { 
       continue;
     }
     if (Math.abs(q.p[1]-b.p[1]-1) > 2) continue; if (q.kind === 'elev' && (S.w?.elev !== 0 || S.w?.won) || q.kind === 'lamp' && S.open.puzzle || q.kind === 'lever' && S.w?.dark[0] || (q.kind === 'chest' || q.kind === 'idol' || q.kind === 'heart') && S.got?.has(q.id)) continue; const n = Math.hypot(q.p[0]-b.p[0], q.p[2]-b.p[2]); if (n < ud) { ud = n; u = q; } } let shut = null; if (!u && l.shop < 0 && !l.dead && !spec) shut = L.w.doors.find(d => !S.open[d.id] && !doorActions.has(d.id) && b.p[0] > d.x[0]-1.8 && b.p[0] < d.x[1]+1.8 && b.p[2] > d.z[0]-1.8 && b.p[2] < d.z[1]+1.8 && b.p[1] > d.y[0]-1 && b.p[1] < d.y[1]); let tx = ''; if (shut) { tx = (kb === l && !touch ? '[E] ' : '')+'sealed'; if (inp.use && now > (l.tryT || 0)) { l.tryT = now+900; l.wr.press('use', () => { doorM[shut.id].userData.shake = now; snd.sfx('locked', .9); l.shake = Math.min(1, l.shake+.12); l.told = shut.id.startsWith('boss') ? 'it will not move. whatever sleeps in the great hall holds it shut' : shut.id === 'puzzle' ? 'light all three lamps to open the gate' : 'it will not move from this side'; l.toast = 4.5; }); } } if (u) { tx = u.kind === 'door' ? S.open[u.id] ? 'close' : 'open' : WORD[u.kind]; if (kb === l && !touch) tx = '[E] '+tx; if (inp.use) { const q = u; l.wr.press('use', () => { const u = q; if (u.kind === 'shop') l.shop = 0; else send({ t: 'use', pid: l.pid, id: u.id }); if (u.kind === 'lamp') { snd.sfx('lever', .72); useM[u.id].userData.j.h.rotation.x = useM[u.id].userData.j.h.rotation.x ? 0 : 1.7; } else if (u.kind === 'lever') snd.sfx('lever', .85); }); } } l.set('pr', tx); if (tx && now > (l.cueT || 0)) { l.cueT = now+260; const d = u ? u.p : shut ? [(shut.x[0]+shut.x[1])/2, b.p[1]+1.2, (shut.z[0]+shut.z[1])/2] : null, n = d && Math.hypot(d[0]-eye[0], d[2]-eye[2]) || 1; if (d) flash([d[0]+(eye[0]-d[0])/n*.5, d[1]+.25, d[2]+(eye[2]-d[2])/n*.5], shut ? [.50,.10,.05] : [.62,.46,.24], 2.6, .5); } if (tx && inp.use) l.reach = 1; l.shut = !!shut; l.css('pr', '--e', S.el > 0 ? (S.el/15).toFixed(2) : 0); drawShop(l);
-  hint(l, dt, inp0);
+  hint(l, dt, _inp0);
   { const h = l.dead ? 0 : Math.min(1, Math.max(0, (1-p.hp/p.max-.3)/.7)); l.pain = (l.pain || 0)+(h-(l.pain || 0))*Math.min(1, dt*3); l.pulse = Math.max(0, (l.pulse || 0)-dt*2.4); if (l.plate > 0 && !p.ar) snd.sfx('clunk', .8); l.plate = p.ar; } // health is not a number either: the edges close in red with every heartbeat, and you limp
   { const f = Math.min(1, Math.max(l.red*.8, l.pain*(.55+.45*l.pulse))); l.css('fl', 'opacity', f.toFixed(2)); l.css('fl', 'display', f > .01 ? '' : 'none'); } let bo = null; for (const q of S.bo.values()) if (q.st && dist(q.p, b.p) < 46*Math.sqrt(q.size)) bo = q; if (bo) { const q = Math.ceil(bo.hp*4); if (l.bq > q && q > 0) { snd.sfx('roar', .7); l.shake = Math.min(1, l.shake+.4); } l.bq = q; } else l.bq = 0; l.boss = !!bo; l.bossAt = bo && { name: ['', 'THE WARDEN OF THE FIRST DARK', 'THE ONE THEY BUILT IT FOR', 'THE LAST GOD'][bo.id] || 'IT', hp: bo.hp }; l.fear = Math.max(0, (l.fear || 0)-dt*.22); l.beat = (l.beat || 0)-dt; { const u = Math.max(l.fear, l.pain); if (u > .12 && l.beat <= 0 && !l.dead) { l.beat = 1.05-.6*u; l.pulse = 1; snd.sfx('beat', .25+.7*u); } }
   l.lt = (l.lt || 0)-dt; if (l.lt <= 0) { l.lt = .15; l.tw = lightAt(...eye, l.tw || []); } holdUp(l, dt, p, eye, spec); wear(l, dt, now, p, b, eye, spec); }
@@ -848,35 +937,76 @@ function setLights(cp, lamp, bounce, f) { const cx = cp[0], cy = cp[1], cz = cp[
 const now0 = () => performance.now();
 function _setGuns(l, cam) { if (!l) return; applyArmLight(l); for (let i = 0; i < locals.length; i++) { const q = locals[i], isL = q === l, gs = q.guns; for (let j = 0; j < gs.length; j++) gs[j].visible = isL && gs[j].userData.on; q.wr.g.visible = isL && q.wr.on > .01; } vfx.setGunMuzzle(l.guns[l.w], l.w); gunCam.aspect = cam.aspect; gunCam.updateProjectionMatrix(); }
 function _setEntsVis(vis, l, cy) { const hasPl = locals.length > 0; for (const [id, e] of ents.pl) { const p = e.o.position; e.o.visible = hasPl && !e.hide && !(l && id === l.pid) && vis.has(bkey3(p.x, p.y+1, p.z)); } for (const e of ents.mo.values()) { const p = e.o.position; e.o.visible = vis.has(bkey3(p.x, p.y+1, p.z)); } for (const e of ents.bo.values()) { const p = e.o.position; e.o.visible = vis.has(bkey3(p.x, p.y+1, p.z)); } for (let i = 0; i < liftM.length; i++) liftM[i].visible = Math.abs(liftM[i].position.y-cy) < 60; }
-function viewOf(cam, r, l, dim = 1) { const f = (l || cam.userData), cp = f._cp || (f._cp = [0, 0, 0]); cp[0] = cam.position.x; cp[1] = cam.position.y; cp[2] = cam.position.z; cam.updateMatrixWorld(); const vis = seen(f, cam, cp), t = lightAt(cp[0], cp[1], cp[2], _lt); if (f.fogL) { f.fogL[0] += (t[0]-f.fogL[0])*.06; f.fogL[1] += (t[1]-f.fogL[1])*.06; f.fogL[2] += (t[2]-f.fogL[2])*.06; } else f.fogL = [t[0], t[1], t[2]]; made += ensure(vis); if (f.waitV !== vis || f.waitS !== stamp) { f.waitV = vis; f.waitS = stamp; let wait = 0; for (const [k, b] of vis) { if (Math.hypot(b[0]*12+6-cp[0], (b[1]*12+4-cp[1])*1.5, b[2]*12+6-cp[2]) > 32) continue; const e = blocks.get(k); if (!e || !e.done) wait++; } f.wait = wait; const own = bkeyAt(cp); f.lost = cp[1] < 100 && sides.has(own) && !blocks.get(own)?.done; }
+function viewOf(cam, r, l, dim = 1) {
+  const f = (l || cam.userData), cp = f._cp || (f._cp = [0, 0, 0]);
+  cp[0] = cam.position.x; cp[1] = cam.position.y; cp[2] = cam.position.z;
+  cam.updateMatrixWorld();
+  const vis = seen(f, cam, cp), t = lightAt(cp[0], cp[1], cp[2], _lt);
+  if (f.fogL) { f.fogL[0] += (t[0]-f.fogL[0])*.06; f.fogL[1] += (t[1]-f.fogL[1])*.06; f.fogL[2] += (t[2]-f.fogL[2])*.06; }
+  else f.fogL = [t[0], t[1], t[2]];
+  made += ensure(vis);
+  if (f.waitV !== vis || f.waitS !== stamp) {
+    f.waitV = vis; f.waitS = stamp; let wait = 0;
+    for (const [k, b] of vis) { if (Math.hypot(b[0]*12+6-cp[0], (b[1]*12+4-cp[1])*1.5, b[2]*12+6-cp[2]) > 32) continue; const e = blocks.get(k); if (!e || !e.done) wait++; }
+    f.wait = wait; const own = bkeyAt(cp); f.lost = cp[1] < 100 && sides.has(own) && !blocks.get(own)?.done;
+  }
   const out = cp[1] > 100, z = gloom(cp[1]), m = (f.fogL[0]+f.fogL[1]+f.fogL[2])/3*z;
-  const applyEnv = () => { const nm = U.uMood.value; if (out) { U.uFog.value.set(.10,.11,.13); U.uFogD.value = .004; } else { U.uFog.value.set(f.fogL[0]*(.20-.04*nm)*z+.0008, f.fogL[1]*(.22-.03*nm)*z+.001, f.fogL[2]*(.23+.01*nm)*z+.0012); U.uFogD.value = (m > .12 ? .0055 : .026)*(1+nm*.28); } if (l) { const d0 = m < .08 ? 1 : 0; _lampCol[0] = .13+.10*d0; _lampCol[1] = .10+.08*d0; _lampCol[2] = .075+.05*d0; setLights(cp, _lampCol, l.bounce, f); } else setLights(cp, null, null, f); };
-  return { cam, r, gun: l ? gunScene : null, gunCam,
-    before() { const beam = l && l.torch && !l.dead && cp[1] < 100 ? 1 : 0;
-      if (l) { const t0 = now0(), dt = Math.min(.1, (t0-(l.beamT || t0))/1000); l.beamT = t0;
-        if (!beam && (l.beamK || 0) < .001) { l.beamK = 0; l.beamD = null; l.beamL = undefined; l.bounce = null; l._toW = 0; U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); }
-        else { const e = cam.matrixWorld.elements; l.beamK = (l.beamK || 0)+(beam-(l.beamK || 0))*Math.min(1, dt*18);
-          // organic hand-sway lag: gentle figure-8 stride sway + breathing drift + recoil dip
-          const swX = Math.sin(l.bob*1.337)*.014 + Math.sin(t0*.0014)*.005, swY = Math.cos(l.bob*2.674)*.008 + Math.cos(t0*.0011)*.004 - (l.kick || 0)*.032;
-          const wx = -e[8]+e[0]*(.032+swX)+e[4]*swY, wy = -e[9]+e[1]*(.032+swX)+e[5]*swY-.018, wz = -e[10]+e[2]*(.032+swX)+e[6]*swY;
-          const bd = l.beamD || (l.beamD = [wx, wy, wz]), lk = 1-Math.exp(-dt*8.5); bd[0] += (wx-bd[0])*lk; bd[1] += (wy-bd[1])*lk; bd[2] += (wz-bd[2])*lk;
-          const n = Math.hypot(bd[0], bd[1], bd[2]) || 1, D = l._bDir || (l._bDir = [0, 0, 0]); D[0] = bd[0]/n; D[1] = bd[1]/n; D[2] = bd[2]/n;
-          const P = l._bP || (l._bP = [0, 0, 0]); P[0] = cp[0]-e[0]*.21-e[4]*.24; P[1] = cp[1]-e[1]*.21-e[5]*.24; P[2] = cp[2]-e[2]*.21-e[6]*.24;
-          if (world.at(P[0], P[1], P[2])) P[0] = cp[0]; if (world.at(P[0], P[1], P[2])) P[2] = cp[2];
-          const h = world.ray(P, D, 40); l.beamL = (l.beamL ?? h.t)+(h.t-(l.beamL ?? h.t))*Math.min(1, dt*5);
-          const w = l.beamK*(.11+Math.min(1.45, l.beamL*l.beamL*.028+l.beamL*.048));
-          l._toX = P[0]; l._toY = P[1]; l._toZ = P[2]; l._toW = w; l._tdX = D[0]; l._tdY = D[1]; l._tdZ = D[2]; l._beamH = h.t;
-          U.uTo.value.set(P[0], P[1], P[2], w); U.uTd.value.set(D[0], D[1], D[2]);
-          vfx.setFlashlightCone(P[0], P[1], P[2], D[0], D[1], D[2], w, h.t, !!post.gloss && locals.length < 3);
-          if (w > .01 && h.t < 39) { const bp = l._bPos || (l._bPos = [0,0,0]), bc = l._bCol || (l._bCol = [0,0,0]), bo = l._bounce || (l._bounce = [bp, bc, 0]), ht = h.t-.1, sc = w*3.2/(.85+h.t*h.t*.16); bp[0] = P[0]+D[0]*ht+h.n[0]*.55; bp[1] = P[1]+D[1]*ht+h.n[1]*.55; bp[2] = P[2]+D[2]*ht+h.n[2]*.55; bc[0] = .64*sc; bc[1] = .58*sc; bc[2] = .49*sc; bo[2] = 6.5+h.t*.45; l.bounce = bo; } else l.bounce = null; } }
-      else { U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); }
-      sky.sky.visible = sky.sea.visible = sky.top.visible = out; applyEnv(); showIn(vis); invite(vis); _setEntsVis(vis, l, cp[1]); _setGuns(l, cam); },
-    waterBefore(needScene) { if (l && l._toW > 0) { U.uTo.value.set(l._toX, l._toY, l._toZ, l._toW); U.uTd.value.set(l._tdX, l._tdY, l._tdZ); vfx.setFlashlightCone(l._toX, l._toY, l._toZ, l._tdX, l._tdY, l._tdZ, l._toW, l._beamH || 12, !!post.gloss && locals.length < 3); } else { U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); } applyEnv(); if (needScene) { sky.sky.visible = sky.sea.visible = sky.top.visible = out; showIn(vis); _setEntsVis(vis, l, cp[1]); } else { sky.sea.visible = out; showWaterIn(vis); } _setGuns(l, cam); },
-    gunBefore() { _setGuns(l, cam); } }; }
+  let vw = f._vw;
+  if (!vw) {
+    const applyEnv = () => {
+      const nm = U.uMood.value, vl = vw._l, vf = vw._f, vcp = vw._cp, vz = vw._z, vm = vw._m;
+      if (vw._out) { U.uFog.value.set(.10,.11,.13); U.uFogD.value = .004; }
+      else { U.uFog.value.set(vf.fogL[0]*(.20-.04*nm)*vz+.0008, vf.fogL[1]*(.22-.03*nm)*vz+.001, vf.fogL[2]*(.23+.01*nm)*vz+.0012); U.uFogD.value = (vm > .12 ? .0055 : .026)*(1+nm*.28); }
+      if (vl) { const d0 = vm < .08 ? 1 : 0; _lampCol[0] = .13+.10*d0; _lampCol[1] = .10+.08*d0; _lampCol[2] = .075+.05*d0; setLights(vcp, _lampCol, vl.bounce, vf); }
+      else setLights(vcp, null, null, vf);
+    };
+    vw = f._vw = {
+      cam, r, gun: l ? gunScene : null, gunCam,
+      _vis: vis, _out: out, _z: z, _m: m, _cp: cp, _l: l, _f: f,
+      before() {
+        const vl = vw._l, vcam = vw.cam, vcp = vw._cp, vvis = vw._vis;
+        const beam = vl && vl.torch && !vl.dead && vcp[1] < 100 ? 1 : 0;
+        if (vl) {
+          const t0 = now0(), dt = Math.min(.1, (t0-(vl.beamT || t0))/1000); vl.beamT = t0;
+          if (!beam && (vl.beamK || 0) < .001) { vl.beamK = 0; vl.beamD = null; vl.beamL = undefined; vl.bounce = null; vl._toW = 0; U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); }
+          else {
+            const e = vcam.matrixWorld.elements; vl.beamK = (vl.beamK || 0)+(beam-(vl.beamK || 0))*Math.min(1, dt*18);
+            const swX = Math.sin(vl.bob*1.337)*.014 + Math.sin(t0*.0014)*.005, swY = Math.cos(vl.bob*2.674)*.008 + Math.cos(t0*.0011)*.004 - (vl.kick || 0)*.032;
+            const wx = -e[8]+e[0]*(.032+swX)+e[4]*swY, wy = -e[9]+e[1]*(.032+swX)+e[5]*swY-.018, wz = -e[10]+e[2]*(.032+swX)+e[6]*swY;
+            const bd = vl.beamD || (vl.beamD = [wx, wy, wz]), lk = 1-Math.exp(-dt*8.5); bd[0] += (wx-bd[0])*lk; bd[1] += (wy-bd[1])*lk; bd[2] += (wz-bd[2])*lk;
+            const n = Math.hypot(bd[0], bd[1], bd[2]) || 1, D = vl._bDir || (vl._bDir = [0, 0, 0]); D[0] = bd[0]/n; D[1] = bd[1]/n; D[2] = bd[2]/n;
+            const P = vl._bP || (vl._bP = [0, 0, 0]); P[0] = vcp[0]-e[0]*.21-e[4]*.24; P[1] = vcp[1]-e[1]*.21-e[5]*.24; P[2] = vcp[2]-e[2]*.21-e[6]*.24;
+            if (world.at(P[0], P[1], P[2])) P[0] = vcp[0]; if (world.at(P[0], P[1], P[2])) P[2] = vcp[2];
+            const h = world.ray(P, D, 40); vl.beamL = (vl.beamL ?? h.t)+(h.t-(vl.beamL ?? h.t))*Math.min(1, dt*5);
+            const w = vl.beamK*(.11+Math.min(1.45, vl.beamL*vl.beamL*.028+vl.beamL*.048));
+            vl._toX = P[0]; vl._toY = P[1]; vl._toZ = P[2]; vl._toW = w; vl._tdX = D[0]; vl._tdY = D[1]; vl._tdZ = D[2]; vl._beamH = h.t;
+            U.uTo.value.set(P[0], P[1], P[2], w); U.uTd.value.set(D[0], D[1], D[2]);
+            vfx.setFlashlightCone(P[0], P[1], P[2], D[0], D[1], D[2], w, h.t, !!post.gloss && locals.length < 3);
+            if (w > .01 && h.t < 39) { const bp = vl._bPos || (vl._bPos = [0,0,0]), bc = vl._bCol || (vl._bCol = [0,0,0]), bo = vl._bounce || (vl._bounce = [bp, bc, 0]), ht = h.t-.1, sc = w*3.2/(.85+h.t*h.t*.16); bp[0] = P[0]+D[0]*ht+h.n[0]*.55; bp[1] = P[1]+D[1]*ht+h.n[1]*.55; bp[2] = P[2]+D[2]*ht+h.n[2]*.55; bc[0] = .64*sc; bc[1] = .58*sc; bc[2] = .49*sc; bo[2] = 6.5+h.t*.45; vl.bounce = bo; } else vl.bounce = null;
+          }
+        } else { U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); }
+        sky.sky.visible = sky.sea.visible = sky.top.visible = vw._out; applyEnv(); showIn(vvis); invite(vvis); _setEntsVis(vvis, vl, vcp[1]); _setGuns(vl, vcam);
+      },
+      waterBefore(needScene) {
+        const vl = vw._l, vcam = vw.cam, vcp = vw._cp, vvis = vw._vis;
+        if (vl && vl._toW > 0) { U.uTo.value.set(vl._toX, vl._toY, vl._toZ, vl._toW); U.uTd.value.set(vl._tdX, vl._tdY, vl._tdZ); vfx.setFlashlightCone(vl._toX, vl._toY, vl._toZ, vl._tdX, vl._tdY, vl._tdZ, vl._toW, vl._beamH || 12, !!post.gloss && locals.length < 3); }
+        else { U.uTo.value.w = 0; vfx.setFlashlightCone(0,0,0,0,0,1,0,0,false); }
+        applyEnv();
+        if (needScene) { sky.sky.visible = sky.sea.visible = sky.top.visible = vw._out; showIn(vvis); _setEntsVis(vvis, vl, vcp[1]); }
+        else { sky.sea.visible = vw._out; showWaterIn(vvis); }
+        _setGuns(vl, vcam);
+      },
+      gunBefore() { _setGuns(vw._l, vw.cam); }
+    };
+  }
+  vw.cam = cam; vw.r = r; vw.gun = l ? gunScene : null; vw.gunCam = gunCam;
+  vw._vis = vis; vw._out = out; vw._z = z; vw._m = m; vw._cp = cp; vw._l = l; vw._f = f;
+  return vw;
+}
 // Sharpness follows the graphics chip, both ways. If the chip is not what holds the picture up, a blurrier one would not help, so it stays
 // Use actual callback intervals. ProMotion-capable hardware can still run at 60 Hz
 // in Safari or Low Power Mode. Frame timing never changes the physics timestep.
-const beats = new Float32Array(60), works = new Float32Array(60);
+const beats = new Float32Array(30), works = new Float32Array(30);
 let sample = 0, calm = 0, lid = 9, fastFor = 0, targetHz = 60;
 function judge(dt, js) {
   if (!locals.length || document.hidden) {
@@ -893,17 +1023,17 @@ function judge(dt, js) {
   beats.sort();
   works.sort();
   // Require sustained fast callbacks, then tolerate short stalls before reverting.
-  if (beats[15] < 9.6) fastFor = 5;
+  if (beats[7] < 9.6) fastFor = 5;
   targetHz = fastFor > 0 ? 120 : 60;
-  const frame = 1000/targetHz, gpu = post.ms, gap = beats[44], cpu = works[30];
+  const frame = 1000/targetHz, gpu = post.ms, gap = beats[22], cpu = works[15];
   const low = budget(locals.length >= 3 ? .18 : .24);
   if (calm > 40) lid = 9;
   const top = Math.min(TOP, roof, lid, splitRoof(locals.length));
   let to = scale;
   const missed = gap > frame*1.18;
-  // Do not repeatedly shrink the picture for a CPU bottleneck.
-  if (gpu ? gpu > frame*.8 || missed && gpu > frame*.63 : missed && cpu < frame*.75) {
-    if (calm > (targetHz === 120 ? .75 : 1.5)) {
+  // Do not repeatedly shrink the picture for a CPU bottleneck; when gpu timer query is unavailable (0), compare CPU against actual frame gap.
+  if (gpu ? gpu > frame*.8 || missed && gpu > frame*.63 : missed && cpu < gap*.85) {
+    if (calm > (targetHz === 120 ? .5 : .9)) {
       to *= gpu ? Math.max(.7, Math.min(.93, Math.sqrt(frame*.63/gpu))) : .82;
       lid = Math.max(low, scale*.97);
     }
@@ -922,19 +1052,13 @@ function judge(dt, js) {
 const pre = (() => { const cut = frameSlide({ pts: [[0,9,0],[0,8,6],[0,7,12],[0,6,18]], kind: '' }); Object.assign(cut, { first: true, last: false }); const hide = new T.Group(), wet = new T.Group(), P = { x: [0,1], z: [0,1], y: 0 }, b = { pos: new Int16Array(9), nor: new Int8Array(9), mat: new Uint8Array(3), col: new Uint8Array(12), idx: new Uint32Array([0,1,2]) };
   hide.add(blockMesh([0,0,0], b), panelMesh([[0,0,0,1,1,1,4]]), ...[1,2,3].map(l => slidePipe(cut, lightAt, l)), obstacle({ t: 'saw', a: 0, m: 0 }), obstacle({ t: 'wall', a: 1, m: 0 })); pool(wet, P, lightAt); wet.add(lavaPool(P), slideWater(cut, lightAt)); fall(wet, { p: [0,1,0], d: [0,0,1], w: 1, y: 0 }, lightAt); for (const k of ['coin','gem']) { const q = new Cubes(hide, 1, k); q.begin(); q.add(0,0,0,1,1,1,1); q.end(); } const c1 = new Cubes(hide, 1), s1 = new Soft(wet, 1); c1.begin(); c1.add(0,0,0,1,1,1,1); c1.end(); s1.begin(); s1.add(0,0,0,1,1,1,1,1); s1.end(); hide.traverse(o => o.frustumCulled = false); wet.traverse(o => o.frustumCulled = false); scene.add(hide); water.add(wet);
   const c = new T.PerspectiveCamera(66, 1.6, .06, 900); c.position.set(6, 1.7, 6); c.updateMatrixWorld(); const done = Promise.all([ren.compileAsync(scene, c), ren.compileAsync(water, c), ...[post.copy, post.down, post.out].map(m => { const s = new T.Scene(); s.add(new T.Mesh(post.q.geometry, m)); return ren.compileAsync(s, post.cam); })]).catch(e => console.warn('prepare', e)); hide.visible = wet.visible = false; return { hide, wet, done }; })();
-async function warm() { const { hide, wet, done } = pre; { const c = new T.PerspectiveCamera(66, 1.6, .06, 900), lying = new T.Group(), held = new T.Group(); for (const w of [0,1,3,4,6]) { lying.add(arms(w, true)); held.add(arms(w)); } await Promise.all([ren.compileAsync(lying, c, scene), ren.compileAsync(held, gunCam, gunScene)]).catch(e => console.warn('prepare', e)); for (const o of [held, lying]) o.traverse(m => { for (const t of ['map','normalMap','roughnessMap']) if (m.material?.[t]) ren.initTexture(m.material[t]); }); } await done; post.hush = true; post.out.uniforms.uDream.value.set(1,0,0,0); const g = ren.getContext(), px = new Uint8Array(4), look = () => { g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,px); }, cam = dreamCam, size = k => { scale = k; resize(); return canvas.width*canvas.height; };
-  cam.position.set(6, 1.7, 9); cam.lookAt(6, 1.2, 20); cam.updateMatrixWorld(); stream([[[6,1.7,9], 90]]); hide.visible = wet.visible = true; vfx.prewarmGroup(water); size(budget(.2)); post.render(scene, water, [{ cam, r: [0,0,1,1], gun: gunScene, gunCam, before() {} }]); if (!weak) look(); hide.visible = wet.visible = false; vfx.finishPrewarm();
-  mark('programs'); for (let i = 0; i < 50; i++) { await new Promise(r => setTimeout(r, 40)); if ([[0,0,0],[0,0,1],[0,0,2]].every(b => !sides.has(bkey(...b)) || blocks.get(bkey(...b))?.done)) break; } // the first room and what you see from it
-  // Avoid eight synchronous GPU readbacks and the large test framebuffer on mobile.
-  if (weak) {
-    size(budget(.38));
-    window.__warm = { chip, lite: true, scale };
-    post.hush = false;
-    return;
-  }
-  // how strong is this machine? two sizes, a few pictures each. The rest is found out while you play (judge)
-  const time = async n => { let t = 99; for (let i = 0; i < n; i++) { const vw = viewOf(cam, [0,0,1,1], null), a = performance.now(); post.render(scene, water, [vw]); look(); if (i) t = Math.min(t, performance.now()-a); await new Promise(r => setTimeout(r)); } return t; };
-  const p1 = size(budget(1.1)), t1 = await time(4), p0 = size(budget(.25)), t0 = await time(4), per = Math.max(1e-7, (t1-t0)/(p1-p0)), fixed = Math.max(0, t0-per*p0); scale = Math.min(TOP, roof, Math.max(budget(.35), Math.sqrt(Math.max(.4e6, (11-Math.min(6, fixed))/(per*1.15))/(innerWidth*innerHeight)))); if (!(scale > 0)) scale = budget(.35); window.__warm = { chip, lite: !!LD.LITE, fixed, per: per*1e6, scale }; resize(); post.hush = false; }
+async function warm() { const { hide, wet, done } = pre; { const c = new T.PerspectiveCamera(66, 1.6, .06, 900), lying = new T.Group(), held = new T.Group(); for (const w of [0,1,3,4,6]) { lying.add(arms(w, true)); held.add(arms(w)); } await Promise.all([ren.compileAsync(lying, c, scene), ren.compileAsync(held, gunCam, gunScene)]).catch(e => console.warn('prepare', e)); for (const o of [held, lying]) o.traverse(m => { for (const t of ['map','normalMap','roughnessMap']) if (m.material?.[t]) ren.initTexture(m.material[t]); }); } await done; post.hush = true; post.out.uniforms.uDream.value.set(1,0,0,0); const cam = dreamCam, size = k => { scale = k; resize(); return canvas.width*canvas.height; };
+  cam.position.set(6, 1.7, 9); cam.lookAt(6, 1.2, 20); cam.updateMatrixWorld(); stream([[[6,1.7,9], 90]]); hide.visible = wet.visible = true; vfx.prewarmGroup(water); size(budget(.2)); post.render(scene, water, [{ cam, r: [0,0,1,1], gun: gunScene, gunCam, before() {} }]); hide.visible = wet.visible = false; vfx.finishPrewarm();
+  mark('programs'); for (let i = 0; i < 50; i++) { drainReadyChunks(8); if ([[0,0,0],[0,0,1],[0,0,2]].every(b => !sides.has(bkey(...b)) || blocks.get(bkey(...b))?.done)) break; await new Promise(r => setTimeout(r, 40)); } drainReadyChunks(8); // the first room and what you see from it
+  // Skip synchronous gl.readPixels() stalls at startup; start at the tier budget and let 30-frame judge() tune smoothly.
+  size(Math.min(TOP, roof, budget(compact ? .30 : weak ? .38 : .65)));
+  window.__warm = { chip, lite: !!LD.LITE, noSsr: !!LD.NO_SSR, scale };
+  post.hush = false; }
 // the way down is fetched before you are on it: along the slide you ride, or the one you stand beside
 function ahead(l) { const q = l.body?.sl, o = [], put = (S, i) => { for (const m of [36, 76, 120, 170]) if (i+m < S.n+30) o.push([S.C[Math.min(S.n-1, i+m)], 26]); }; if (q) { const S = slides[q.k]; if (S) put(S, Math.floor((q.s || 0)*2)); } else for (const S of L.slides) if (Math.abs(S.C[0][1]-l.cp[1]) < 6 && dist(S.C[0], l.cp) < 22) { put(S, 0); break; } return o; }
 let busy = 0, last = performance.now(), fps = 60, menuT = 0;
@@ -952,13 +1076,13 @@ function makeReports() { const l = () => locals.find(l => l.cp) || null; const c
   report.textContent = touch ? 'Report / request a feature' : 'Report / request a feature (Ctrl+B)';
   report.onclick = () => reports.open();
  }
-let onN = 0, aheadT = 0; const _v1 = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3(), _loc = [], _on = [], _cps = [], _V = [], _EMPTY = [], _bodyOf = pid => mine(pid)?.body;
-function loop(now) { requestAnimationFrame(loop); const t0 = performance.now(); const dt = Math.min(.1, Math.max(.001, (now-last)/1000)); last = now; if (dt < .09) { fps += (1/dt-fps)*.05; } judge(dt, busy);
+let onN = 0, aheadT = 0; const _v1 = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3(), _loc = [], _on = [], _cps = [], _V = [], _EMPTY = [], _bodyOf = pid => mine(pid)?.body, _seenP = new Set(), _hudHidden = { hidden: true }, _hudState = {}, _hudRadar = { pos: null, yaw: 0, pings: null }, _EMPTY_HUD = {};
+function loop(now) { requestAnimationFrame(loop); const t0 = performance.now(); const dt = Math.min(.1, Math.max(.001, (now-last)/1000)); last = now; if (dt < .09) { fps += (1/dt-fps)*.05; } judge(dt, busy); drainReadyChunks(2);
   U.uTime.value = now/1000%1000; U.uMood.value += ((S.w?.nightmare ? 1 : 0)-U.uMood.value)*Math.min(1, dt*1.4); boxes(dt); syncEnts(dt, now); scanPads(); const time = clock(now)/1000;
   for (let i = 0; i < saws.length; i++) { const { m, o, F } = saws[i]; if (!m.visible) continue; const u = m.userData;
     if (!u.placed) { u.placed = 1; m.position.set(F.C[0], F.C[1], F.C[2]); if (o.t === 'saw') { m.quaternion.setFromRotationMatrix(pm.makeBasis(_v1.set(F.B[0], F.B[1], F.B[2]), _v2.set(F.N[0], F.N[1], F.N[2]), _v3.set(-F.T[0], -F.T[1], -F.T[2]))); for (let j = 0; j < u.move.children.length; j++) if (u.move.children[j] !== u.blade) u.move.children[j].rotation.z = Math.PI; } else { m.quaternion.setFromRotationMatrix(pm.makeBasis(_v1.set(F.B[0]*o.a, F.B[1]*o.a, F.B[2]*o.a), _v2.set(F.N[0], F.N[1], F.N[2]), _v3.set(-F.T[0]*o.a, -F.T[1]*o.a, -F.T[2]*o.a))); } }
     if (o.t === 'saw') { const a = obsAngle(o, time); u.move.rotation.z = a; u.move.position.set(Math.sin(a)*1.72, -Math.cos(a)*1.72, 0); u.blade.rotation.z = -now*.035; } }
-  if (!locals.length) { crispHud?.render({ hidden: true }, now); if (now-menuT > (weak ? 32 : 15)) { menuT = now; dream(now); shotNow(); } return; }
+  if (!locals.length) { crispHud?.render(_hudHidden, now); if (now-menuT > (weak ? 32 : 15)) { menuT = now; dream(now); shotNow(); } return; }
   _loc.length = locals.length; for (let i = 0; i < locals.length; i++) _loc[i] = locals[i];
   for (let i = 0; i < _loc.length; i++) play(_loc[i], dt, now);
   if (touchKeys.length) solid($('#menu').hidden ? touchKeys : _EMPTY, dt); if (!locals.length) return;
@@ -966,16 +1090,25 @@ function loop(now) { requestAnimationFrame(loop); const t0 = performance.now(); 
   for (let i = 0; i < locals.length; i++) { const l = locals[i]; if (l.cp) { _on.push(l); _cps.push(l.cp); } if (l.body?.sl) v = Math.max(v, l.body.sl.v); if (l.boss) { bo = true; boRage = Math.max(boRage, l.bossAt ? Math.max(.25, 1-(l.bossAt.hp ?? 1)) : .5); } sk ||= l.body?.p[1] > 100; }
   if (rooms) rooms.update(blocks, _cps);
   wave4?.tick(dt, now);
-  { const spLv = snd.getSpeakerMusicState?.()?.active ? 1 : 0; for (let i = 0; i < speakerM.length; i++) updateSpeakerPulse(speakerM[i], spLv, dt); }
-  if (wave4) {
-    const hudS = wave4.getHudState(now), seenP = new Set();
-    for (const p of hudS.pings || []) {
-      seenP.add(p.id);
-      let pm = pingM.get(p.id);
-      if (!pm) { pm = pingBeaconMesh(p.kind); pm.position.set(p.pos[0], p.pos[1], p.pos[2]); scene.add(pm); pingM.set(p.id, pm); }
-      updatePingBeacon(pm, (now - p.createdAt) / 1000);
+  { const spLv = snd.getSpeakerMusicState?.()?.active ? 1 : 0; for (let i = 0; i < speakerM.length; i++) { const sm = speakerM[i]; if ((!spLv || !sm.visible) && !(sm.userData.pulse > .001)) continue; updateSpeakerPulse(sm, spLv, dt); } }
+  const hudS = wave4 ? wave4.getHudState(now) : null;
+  if (hudS) {
+    const pings = hudS.pings, hasPings = !!(pings && pings.length);
+    if (hasPings || pingM.size > 0) {
+      _seenP.clear();
+      if (hasPings) {
+        for (let i = 0; i < pings.length; i++) {
+          const p = pings[i];
+          _seenP.add(p.id);
+          let pm = pingM.get(p.id);
+          if (!pm) { pm = pingBeaconMesh(p.kind); pm.position.set(p.pos[0], p.pos[1], p.pos[2]); scene.add(pm); pingM.set(p.id, pm); }
+          updatePingBeacon(pm, (now - p.createdAt) / 1000);
+        }
+      }
+      if (pingM.size > _seenP.size) {
+        for (const [id, pm] of pingM) if (!_seenP.has(id)) { pm.dispose?.(); scene.remove(pm); pingM.delete(id); }
+      }
     }
-    for (const [id, pm] of pingM) if (!seenP.has(id)) { pm.dispose?.(); scene.remove(pm); pingM.delete(id); }
   }
   for (let i = flashes.length-1; i >= 0; i--) if ((flashes[i].t -= dt) <= 0) { flashes[i] = flashes[flashes.length-1]; flashes.pop(); }
   vfx.update(dt, world);
@@ -998,7 +1131,26 @@ function loop(now) { requestAnimationFrame(loop); const t0 = performance.now(); 
     _V.length = _on.length; const invW = 1/innerWidth, invH = 1/innerHeight;
     for (let i = 0; i < _on.length; i++) { const l = _on[i], lr = l.r, vr = l._vr || (l._vr = [0,0,0,0]); vr[0] = lr[0]*invW; vr[1] = 1-(lr[1]+lr[3])*invH; vr[2] = lr[2]*invW; vr[3] = lr[3]*invH; _V[i] = viewOf(l.cam, vr, l); }
     if (!made && now-aheadT > 90) { aheadT = now; ensure(close, 1); } post.render(scene, water, _V); for (let i = 0; i < _on.length; i++) _on[i].wr.render(now);
-    if (crispHud && _on.length) { const l0 = _on[0], hS = wave4?.getHudState(now) || {}; crispHud.render({ ...(l0._ws || {}), hidden: pauseCtrl.paused || !$('#menu').hidden, mag: l0.data?.mag?.[l0.w], magSize: MAG_CAP[l0.w] || 0, chamber: hS.chamber, discoveryAt: hS.discoveryAt, prompts: hS.prompts }, now, { pos: l0.body?.p, yaw: l0.yaw, pings: hS.pings }, hS, l0); }
+    if (crispHud && _on.length) {
+      const l0 = _on[0], ws0 = l0._ws;
+      _hudState.view = ws0 ? ws0.view : null;
+      _hudState.menu = ws0 ? ws0.menu : null;
+      _hudState.shop = ws0 ? ws0.shop : null;
+      _hudState.reloading = ws0 ? ws0.reloading : false;
+      _hudState.reloadProgress = ws0 ? ws0.reloadProgress : 0;
+      _hudState.prompt = ws0 ? ws0.prompt : '';
+      _hudState.p = ws0 ? ws0.p : null;
+      _hudState.hidden = pauseCtrl.paused || !$('#menu').hidden;
+      _hudState.mag = l0.data?.mag?.[l0.w];
+      _hudState.magSize = MAG_CAP[l0.w] || 0;
+      _hudState.chamber = hudS ? hudS.chamber : undefined;
+      _hudState.discoveryAt = hudS ? hudS.discoveryAt : undefined;
+      _hudState.prompts = hudS ? hudS.prompts : undefined;
+      _hudRadar.pos = l0.body?.p || null;
+      _hudRadar.yaw = l0.yaw;
+      _hudRadar.pings = hudS ? hudS.pings : undefined;
+      crispHud.render(_hudState, now, _hudRadar, hudS || _EMPTY_HUD, l0);
+    }
     if (pauseCtrl.paused && pauseUI) { pauseUI.show(pauseState()); pauseUI.render(now); }
     shotNow();
     if (meter) {
@@ -1027,7 +1179,7 @@ async function got(f, as) {
     } finally { clearTimeout(timer); }
   }
 }
-const mark = n => { performance.mark(n); load01(n); }; try { resize(); const held = loadArms().then(() => mirror(surround(ren, compact))), surf = loadSurfaces(ren), mapped = got('map.bin', 'arrayBuffer'); const [wt, cb, cj] = await Promise.all([got('world.json', 'text'), got('creatures.bin', 'arrayBuffer'), got('creatures.json', 'json'), held]); mark('fetched'); const wj = JSON.parse(wt); await new Promise(r => setTimeout(r)); setCreatures(cb, cj); U.uZ.value.set(...wj.zones); L = new Layout(wj); snd.setWorldSampler((x, y, z) => L.cell(fl(x*2), fl(y*2), fl(z*2))); if (compact) L.cacheLimit = 512; waterPools = L.w.water.filter(q => q.k === 0); lavaPools = L.w.water.filter(q => q.k === 1); world = new World(L); setSlides(L.slides); for (const l of wj.panels) { const k = bkey(fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)); panelsIn.has(k) || panelsIn.set(k, []); panelsIn.get(k).push(l); const c = lampKey([fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)]); lampList.has(c) || lampList.set(c, []); lampList.get(c).push(l); } { const m = new DataView(await mapped); for (let i = 0; i < m.byteLength; i += 8) sides.set(bkey(m.getInt16(i, true), m.getInt16(i+2, true), m.getInt16(i+4, true)), m.getUint8(i+6)); } strT = 0; stream([[[6,1.7,9], compact ? 48 : 60]]); await new Promise(r => setTimeout(r)); mark('mapped'); cubes = new Cubes(scene, compact ? 1400 : 2600); still = new Cubes(scene, compact ? 1400 : 2600); coins = new Cubes(scene, compact ? 420 : 700, 'coin'); gems = new Cubes(scene, compact ? 180 : 300, 'gem'); coinsS = new Cubes(scene, compact ? 1000 : 1800, 'coin'); gemsS = new Cubes(scene, compact ? 420 : 700, 'gem'); soft = new Soft(water, compact ? 500 : 1500); prepare(); await new Promise(r => setTimeout(r)); buildThings(); mark('built'); { const c = location.pathname.match(/\/(\d{6})\/$/)?.[1]; if (c) { const t = c.slice(0,3)+' '+c.slice(3); $('.url').textContent = t; $('#how').textContent = 'play.ce-net.com, The Dungeon, then this code'; $('#phn').textContent = 'code '+t; $('#phn').classList.add('code'); document.title = 'The Dungeon '+t; try { localStorage.setItem('dd.codes', JSON.stringify([c, ...JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(x => x !== c)].slice(0, 3))); } catch {} } else fetch('url').then(r => r.text()).then(u => { for (const e of $$('.url')) e.textContent = u; }).catch(() => {}); } let maker = null; try { maker = new Worker(new URL('./rooms-worker.js', import.meta.url), { type: 'module' }); maker.postMessage({ w: wt, seed: wj.seed, doors: [], compact }); } catch { maker?.terminate(); maker = null; } rooms = new Rooms({ compact, weak, worker: maker, T, L, L2: L, world, seed: wj.seed, scene, model, stuffMat, place, doors: [], rewall, unplace: m => { touched(); const i = statics.findIndex(s => s.m === m); if (i >= 0) statics.splice(i, 1); } }); if (S.w) rooms.turns(S.w.tr || []); mark('doors'); const sharpen = await surf; mark('surfaces'); await warm(); mark('warm'); snd.ready(); await new Promise(r => setTimeout(r, 60)); ready = true; makeReports(); if (S.w) applyWorld(S.w); connect(); lobbyChanged(); mn.draw(view());
+const mark = n => { performance.mark(n); load01(n); }; try { resize(); snd.readyBloodDsp?.().catch?.(() => {}); initBloodEngine().catch(() => {}); const held = loadArms().then(() => mirror(surround(ren, compact))), surf = loadSurfaces(ren), mapped = got('map.bin', 'arrayBuffer'); const [wt, cb, cj] = await Promise.all([got('world.json', 'text'), got('creatures.bin', 'arrayBuffer'), got('creatures.json', 'json'), held]); mark('fetched'); const wj = JSON.parse(wt); await new Promise(r => setTimeout(r)); setCreatures(cb, cj); U.uZ.value.set(...wj.zones); L = new Layout(wj); snd.setWorldSampler((x, y, z) => L.cell(fl(x*2), fl(y*2), fl(z*2))); if (compact) L.cacheLimit = 512; waterPools = L.w.water.filter(q => q.k === 0); lavaPools = L.w.water.filter(q => q.k === 1); world = new World(L); setSlides(L.slides); for (const l of wj.panels) { const k = bkey(fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)); panelsIn.has(k) || panelsIn.set(k, []); panelsIn.get(k).push(l); const c = lampKey([fl(l[0]/12), fl((l[1]+1.9)/12), fl(l[2]/12)]); lampList.has(c) || lampList.set(c, []); lampList.get(c).push(l); } { const m = new DataView(await mapped); for (let i = 0; i < m.byteLength; i += 8) sides.set(bkey(m.getInt16(i, true), m.getInt16(i+2, true), m.getInt16(i+4, true)), m.getUint8(i+6)); } strT = 0; stream([[[6,1.7,9], compact ? 48 : 60]]); await new Promise(r => setTimeout(r)); mark('mapped'); cubes = new Cubes(scene, compact ? 1400 : 2600); still = new Cubes(scene, compact ? 1400 : 2600); coins = new Cubes(scene, compact ? 420 : 700, 'coin'); gems = new Cubes(scene, compact ? 180 : 300, 'gem'); coinsS = new Cubes(scene, compact ? 1000 : 1800, 'coin'); gemsS = new Cubes(scene, compact ? 420 : 700, 'gem'); soft = new Soft(water, compact ? 500 : 1500); prepare(); await new Promise(r => setTimeout(r)); buildThings(); mark('built'); { const c = location.pathname.match(/\/(\d{6})\/$/)?.[1]; if (c) { const t = c.slice(0,3)+' '+c.slice(3); $('.url').textContent = t; $('#how').textContent = 'play.ce-net.com, The Dungeon, then this code'; $('#phn').textContent = 'code '+t; $('#phn').classList.add('code'); document.title = 'The Dungeon '+t; try { localStorage.setItem('dd.codes', JSON.stringify([c, ...JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(x => x !== c)].slice(0, 3))); } catch {} } else fetch('url').then(r => r.text()).then(u => { for (const e of $$('.url')) e.textContent = u; }).catch(() => {}); } let maker = null; try { maker = new Worker(new URL('./rooms-worker.js', import.meta.url), { type: 'module' }); maker.postMessage({ w: wt, seed: wj.seed, doors: [], compact }); } catch { maker?.terminate(); maker = null; } rooms = new Rooms({ compact, weak, worker: maker, T, L, L2: L, world, seed: wj.seed, scene, model, stuffMat, place, doors: [], rewall, unplace: m => { touched(); const i = statics.findIndex(s => s.m === m); if (i >= 0) statics.splice(i, 1); } }); if (S.w) rooms.turns(S.w.tr || []); mark('doors'); const sharpen = await surf; mark('surfaces'); await warm(); mark('warm'); snd.ready(); await new Promise(r => setTimeout(r, 60)); ready = true; makeReports(); if (S.w) applyWorld(S.w); connect(); lobbyChanged(); mn.draw(view());
 wave4 = createWave4Bridge({
   S, L, locals, world, canvas, blocks, snd, menu: mn, pauseUI, streaming: rooms,
   radarIntervalMs: compact ? 175 : 80,

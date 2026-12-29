@@ -97,16 +97,20 @@ footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1em}
 </section>
 <footer>Use the same code and name to keep your gear, gold and skills.</footer>
 </main>
-<small id="build">v0.2.0 · Wave 5<span id="revision"></span></small>
+<small id="build">v0.5.0 · Blood<span id="revision"></span></small>
 <script>
 const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')];
 const here = location.pathname.replace(/\/?$/, '/'), valid = c => typeof c === 'string' && /^\d{6}$/.test(c);
-fetch(here+'release.txt', { cache: 'no-store', redirect: 'error' })
-  .then(r => r.ok ? r.text() : '')
-  .then(text => {
-    const revision = text.trim();
-    if (/^[0-9a-f]{40}$/.test(revision)) $('#revision').textContent = ' · '+revision.slice(0,8);
-  }).catch(() => {});
+Promise.all([
+  fetch(here+'version.txt', { cache: 'no-store', redirect: 'error' }).then(r => r.ok ? r.text() : '').catch(() => ''),
+  fetch(here+'release.txt', { cache: 'no-store', redirect: 'error' }).then(r => r.ok ? r.text() : '').catch(() => ''),
+]).then(([ver, rev]) => {
+  const v = /^\d+\.\d+\.\d+/.test(ver.trim()) ? ver.trim() : '0.5.0';
+  const b = $('#build');
+  if (b?.firstChild) b.firstChild.nodeValue = 'v'+v+' · Blood';
+  const revision = rev.trim();
+  if (/^[0-9a-f]{40}$/.test(revision)) $('#revision').textContent = ' · '+revision.slice(0,8);
+}).catch(() => {});
 const mem = {
   get() { try { return JSON.parse(localStorage.getItem('dd.codes') || '[]').filter(valid); } catch { return []; } },
   add(c) { try { localStorage.setItem('dd.codes', JSON.stringify([c, ...mem.get().filter(x => x !== c)].slice(0, 3))); } catch {} },
@@ -246,7 +250,7 @@ addEventListener('pageshow', () => {
 });
 </script>
 <script type="module">
-// Optional on-demand PBR 3d-ui@0.6.0 hardware strip (0% idle GPU via onDemand: true).
+// Optional on-demand PBR 3d-ui@0.8.0 hardware strip (0% idle GPU via onDemand: true).
 // Native buttons above remain 100% instant and unobstructed if WebGL is unavailable.
 try {
   const [{ WebGLRenderer }, { h, Dev, Row, Col, MachinedKey, SafetyRocker, Jewel, Text }, { environment }, { createSurface }, { detectTier, resolveDpr }] = await Promise.all([

@@ -1,7 +1,7 @@
 # The Dungeon: how it starts and how ce-net reaches it
 [app]
 name    = "game.dungeon"
-version = "0.2.0"
+version = "0.5.0"
 summary = "a shared procedural dungeon from a dream, played in the browser"
 
 [launch]

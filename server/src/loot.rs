@@ -36,6 +36,10 @@ impl Loot {
         Self(map)
     }
 
+    pub(super) fn occupied(&self, p: V3) -> bool {
+        self.nearby(p, 1.0).iter().any(|item| super::len(super::sub(item.p, p)) < 1.0)
+    }
+
     fn nearby(&self, p: V3, radius: f32) -> Vec<Item> {
         let lo = cell(p.map(|x| x - radius));
         let hi = cell(p.map(|x| x + radius));
@@ -72,7 +76,7 @@ impl Game {
 
     // Geometry rays sample at 40 cm intervals, but a closed door can be thinner.
     // Intersect the actual door slabs in the few buckets touched by a pickup.
-    fn crosses_door(&self, a: V3, b: V3) -> bool {
+    pub(super) fn crosses_door(&self, a: V3, b: V3) -> bool {
         let lo = cell(std::array::from_fn(|i| a[i].min(b[i])));
         let hi = cell(std::array::from_fn(|i| a[i].max(b[i])));
         for x in lo[0]..=hi[0] {
@@ -98,7 +102,7 @@ impl Game {
         false
     }
 
-    fn reachable(&self, p: V3, q: V3, radius: f32) -> bool {
+    pub(super) fn reachable(&self, p: V3, q: V3, radius: f32) -> bool {
         (p[1] - q[1]).abs() < 1.8
             && (p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2) < radius * radius
             && !self.crosses_door([p[0], p[1] + 0.9, p[2]], [q[0], q[1] + 0.35, q[2]])

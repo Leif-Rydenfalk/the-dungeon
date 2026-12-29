@@ -1372,7 +1372,7 @@ impl Gen {
     }
 }
 
-fn clear(grid: &Grid, x: f32, y: f32, z: f32) -> bool {
+pub(crate) fn clear(grid: &Grid, x: f32, y: f32, z: f32) -> bool {
     let [a, b, c] = [x, y, z].map(|v| (v * 2.0).round() as i32);
     (a - 1..=a).all(|i| {
         (c - 1..=c).all(|j| grid.solid(i, b - 1, j) && (b..b + 4).all(|h| !grid.solid(i, h, j)))

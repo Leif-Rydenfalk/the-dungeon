@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 mod places; mod deep; mod programme; mod wings; mod orchard;
+pub(crate) use wings::clear as clear_floor;
 use places::{CLOUD, SKY, STONE, WORKS};
 
 pub struct Rng(pub u64);

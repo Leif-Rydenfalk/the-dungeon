@@ -3,6 +3,7 @@
 mod bake;
 pub(crate) mod blood_kernel;
 mod codes;
+mod exploration;
 mod gen;
 mod loot;
 mod reports;
@@ -26,9 +27,20 @@ use gen::{Gen, Grid, Rng};
 
 const MAG_CAP: [i64; 4] = [12, 8, 24, 0];
 const RELOAD_SEC: [f64; 4] = [1.05, 1.45, 1.25, 0.0];
+const FLASHLIGHT: i64 = 1 << 8;
 
 #[derive(Clone)]
-struct Player { next_ping: f64, pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], mag: [i64; 4], fine: [i64; 4], reload_end: f64, reload_w: usize, unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
+struct Player { flash: Option<bool>, next_ping: f64, pid: u32, conn: u64, key: String, name: String, color: String, p: V3, v: V3, yaw: f32, pitch: f32, flags: i64, w: usize, hp: f32, maxhp: f32, armor: f32, gold: i64, total: i64, guns: [bool; 4], ammo: [i64; 4], mag: [i64; 4], fine: [i64; 4], reload_end: f64, reload_w: usize, unlocked: i64, lvl: i64, abil: i64, swing: f64, cast: f64, dead: f32, deaths: i64, kills: i64, on: bool, safe: f32, dev: String, seen: f64, hold: f64 }
+impl Player {
+    // Explicit toggles survive legacy movement packets. Bit-only clients keep control via f.
+    fn snapshot_flags(&self) -> i64 {
+        match self.flash {
+            Some(true) => self.flags | FLASHLIGHT,
+            Some(false) => self.flags & !FLASHLIGHT,
+            None => self.flags,
+        }
+    }
+}
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
 struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
@@ -49,6 +61,9 @@ impl Turns {
 }
 struct Game {
     loot: loot::Loot,
+    discovered: HashSet<usize>,
+    crates: Vec<exploration::SupplyCrate>,
+    broken: HashSet<usize>,
     lvl: Value, seed: u64, g: Grid, rng: Rng, next: u32, t: f64,
     players: Vec<Player>, mobs: Vec<Mob>, sleeping: Vec<Mob>, nightmare: bool, bosses: Vec<Boss>, shots: Vec<Shot>, drops: Vec<Drop>, lifts: Vec<Lift>,
     taken: HashSet<usize>, veins: HashMap<usize, i64>, doors: HashSet<String>, lamps: [bool; 3], dark: [bool; 3], dark_cd: f32, hunt_cd: f32, zones: [f32; 2], voids: Vec<[f32; 5]>, leaf: HashMap<(i32, i32, i32), Vec<([f32; 6], String)>>, crumbs: HashMap<u32, std::collections::VecDeque<V3>>, crumb_t: f32, 
@@ -70,8 +85,10 @@ impl Game {
     }
     fn from_level(seed: u64, lvl: Value) -> Self {
         let g = Grid::new(lvl.clone());
-        let turns_at = Turns::new(&lvl); let mut s = Game { loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], sleeping: vec![], nightmare: false, bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, stopping: false, conns: HashMap::new(), lob: HashMap::new() };
-        s.populate(); s.sleeping = std::mem::take(&mut s.mobs); s
+        let turns_at = Turns::new(&lvl); let mut s = Game { discovered: HashSet::new(), crates: vec![], broken: HashSet::new(),
+            loot: loot::Loot::new(&lvl), lvl, seed, g, turns_at, rng: Rng(seed.wrapping_mul(31) | 1), next: 1, t: 0.0, players: vec![], mobs: vec![], sleeping: vec![], nightmare: false, bosses: vec![], shots: vec![], drops: vec![], lifts: vec![], taken: HashSet::new(), veins: HashMap::new(), doors: HashSet::new(), lamps: [true, false, true], dark: [false; 3], dark_cd: 4.0, hunt_cd: 25.0, zones: [0.0; 2], voids: vec![], leaf: HashMap::new(), crumbs: HashMap::new(), crumb_t: 0.0, elev: 0.0, won: false, time: 0.0, pvp: false, turns: false, turn: 0, dirty: true, save_dirty: true, stopping: false, conns: HashMap::new(), lob: HashMap::new() };
+        s.populate();
+        s.place_crates(); s.sleeping = std::mem::take(&mut s.mobs); s
     }
     fn populate(&mut self) {
         let l = self.lvl.clone(); let f = |v: &Value| v.as_f64().unwrap_or(0.0) as f32; self.zones = [f(&l["zones"][0]), f(&l["zones"][1])]; self.voids = l["voids"].as_array().into_iter().flatten().map(|v| [f(&v["b"][0]), f(&v["b"][1]), f(&v["b"][2]), f(&v["b"][3]), f(&v["y"])]).collect();
@@ -112,14 +129,21 @@ impl Game {
     fn say(&self, t: &str) { self.all(json!({"t":"say","m":t})); }
     fn pi(&self, pid: u32) -> Option<usize> { self.players.iter().position(|p| p.pid == pid) }
 
-    fn world(&self) -> Value { json!({"t":"w","tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":(if self.nightmare { self.dark } else { [false; 3] }),"nightmare":self.nightmare,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.unlocked,p.on])).collect::<Vec<_>>()}) }
-    fn save(&self) -> Value { json!({"tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"nightmare":self.nightmare,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
+    fn world(&self) -> Value { json!({"t":"w","discovered":self.discovered,"crates":self.intact_crates(),
+        "tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":(if self.nightmare { self.dark } else { [false; 3] }),"nightmare":self.nightmare,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.unlocked,p.on])).collect::<Vec<_>>()}) }
+    fn save(&self) -> Value { json!({"discovered":self.discovered,"broken":self.broken,
+        "tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"nightmare":self.nightmare,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
         "mobs":self.mobs.iter().chain(&self.sleeping).filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
         "drops":self.drops.iter().map(|d| json!([d.k.to_string(),jp(d.p),d.n])).collect::<Vec<_>>(),
         "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"mag":p.mag,"fine":p.fine,"abil":p.abil,"lvl":p.lvl,"unlocked":p.unlocked,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
     fn load(&mut self, s: &Value) {
         let us = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect::<Vec<_>>()).unwrap_or_default();
         self.turns_at.room = Turns::back(&s["tr"]); self.taken = us(&s["taken"]).into_iter().map(|x| x as usize).collect();
+        // GEN 17 saves predate both arrays. Missing fields read as empty, just like taken.
+        self.discovered = us(&s["discovered"]).into_iter().filter_map(|id| usize::try_from(id).ok())
+            .filter(|&id| id < self.turns_at.boxes.len()).collect();
+        self.broken = us(&s["broken"]).into_iter().filter_map(|id| usize::try_from(id).ok())
+            .filter(|&id| self.crates.iter().any(|c| c.id == id)).collect();
         for v in s["veins"].as_array().into_iter().flatten() { self.veins.insert(v[0].as_u64().unwrap_or(0) as usize, v[1].as_i64().unwrap_or(0)); }
         if let Some(arr) = s["doors"].as_array() { self.doors = arr.iter().filter_map(|x| x.as_str().map(String::from)).collect(); }
         for i in 0..3 { self.lamps[i] = s["lamps"][i].as_bool().unwrap_or(i != 1); }
@@ -148,7 +172,7 @@ impl Game {
             self.drop_at('u', from, g as i64 * 100 + rank);
         }
         self.save_dirty = true; }
-    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { next_ping: 0.0, pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], mag: [MAG_CAP[0], 0, 0, 0], fine: [0; 4], reload_end: 0.0, reload_w: 0, unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
+    fn fresh(&mut self, conn: u64, key: &str, name: &str, color: &str) -> Player { let pid = self.id(); Player { flash: None, next_ping: 0.0, pid, conn, key: key.into(), name: name.into(), color: color.into(), p: [70.0, 94.0, 8.0], v: [0.0; 3], yaw: 0.0, pitch: 0.0, flags: 0, w: 0, hp: 100.0, maxhp: 100.0, armor: 0.0, gold: 0, total: 0, guns: [false; 4], ammo: [0; 4], mag: [MAG_CAP[0], 0, 0, 0], fine: [0; 4], reload_end: 0.0, reload_w: 0, unlocked: 1, lvl: 1, abil: 0, swing: 0.0, cast: 0.0, dead: 0.0, deaths: 0, kills: 0, on: true, safe: 3.0, dev: String::new(), seen: self.t, hold: 0.0 } }
     fn finish_reload(&mut self, i: usize) {
         let p = &mut self.players[i];
         if p.reload_end <= 0.0 || self.t < p.reload_end { return; }
@@ -256,6 +280,7 @@ impl Game {
             for s in self.lvl["spawns"].as_array().unwrap().clone() { let l = s["lvl"].as_i64().unwrap(); if l == self.players[i].lvl+1 && range(&s["box"], p, 0.0) {
                 self.players[i].lvl = l; self.players[i].unlocked = self.players[i].unlocked.max(l); self.save_dirty = true; self.dirty = true; let (n, pid) = (self.players[i].name.clone(), self.players[i].pid); self.say(&format!("{n} made it to Level {}", ["","I","II","III","IV"][l as usize])); self.all(json!({"t":"lvl","pid":pid,"lvl":l}));
                 if l == 2 && !self.players[i].guns[0] { self.give(i, 'w', 0); } let q = &mut self.players[i]; q.hp = q.maxhp; self.pass_turn(pid); } }
+            self.discover(i);
             self.collect(i);
         }
         let live: Vec<(usize, V3, u32)> = self.players.iter().enumerate().filter(|(_, p)| p.on && p.dead <= 0.0 && p.safe <= 0.0 && (!self.turns || p.pid == self.turn)).map(|(i, p)| (i, p.p, p.pid)).collect();
@@ -349,7 +374,7 @@ impl Game {
         out.append(&mut self.shots); self.shots = out; for (i, d) in hurts { self.hurt(i, d, "was burned") } for (p, o) in booms { self.boom(p, o) }
     }
     fn snap(&self, conn: u64) -> Value { let me: Vec<V3> = self.players.iter().filter(|p| p.on && p.conn == conn).map(|p| p.p).collect(); let near = |p: V3| me.iter().any(|m| (m[0]-p[0]).abs() < 62.0 && (m[1]-p[1]).abs() < 34.0 && (m[2]-p[2]).abs() < 62.0); json!({"t":"s","n":(self.t*1000.0) as i64,
-        "pl":self.players.iter().filter(|p| p.on).map(|p| json!([p.pid,p.name,p.color,jp(p.p),r2(p.yaw),r2(p.pitch),p.flags,p.w,p.hp.ceil() as i64,p.maxhp as i64,p.armor.ceil() as i64,p.gold,p.lvl,p.guns,p.ammo,r2(p.dead.max(0.0)),p.deaths,p.kills,p.total,p.fine,p.abil,p.mag,r2((p.reload_end-self.t).max(0.0) as f32),p.reload_w])).collect::<Vec<_>>(),
+        "pl":self.players.iter().filter(|p| p.on).map(|p| json!([p.pid,p.name,p.color,jp(p.p),r2(p.yaw),r2(p.pitch),p.snapshot_flags(),p.w,p.hp.ceil() as i64,p.maxhp as i64,p.armor.ceil() as i64,p.gold,p.lvl,p.guns,p.ammo,r2(p.dead.max(0.0)),p.deaths,p.kills,p.total,p.fine,p.abil,p.mag,r2((p.reload_end-self.t).max(0.0) as f32),p.reload_w,p.snapshot_flags() & FLASHLIGHT != 0])).collect::<Vec<_>>(),
         "mo":self.mobs.iter().filter(|m| near(m.p)).map(|m| json!([m.id,m.k.to_string(),jp(m.p),r2(m.yaw),r2(m.hp/m.max),m.atk > 0.0])).collect::<Vec<_>>(),
         "bo":self.bosses.iter().enumerate().filter(|(i, _)| self.home(*i)).map(|(_, b)| json!([b.id,jp(b.p),r2(b.yaw),r2(b.hp/b.max),b.st,b.atk,r2(b.scale)])).collect::<Vec<_>>(),
         "sh":self.shots.iter().filter(|s| near(s.p)).map(|s| json!([s.id,s.k.to_string(),jp(s.p),jp(s.v)])).collect::<Vec<_>>(),
@@ -371,6 +396,8 @@ impl Game {
                 }
                 let p = self.fresh(conn, &key, &name, &color); self.players.push(p); self.players.len()-1 } };
             if let Some(l) = m["lvl"].as_i64() { if l >= 1 && l <= self.players[i].unlocked { self.players[i].lvl = l; } }
+            self.players[i].flash = None;
+            self.players[i].flags &= !FLASHLIGHT;
             self.players[i].dev = dev; self.players[i].seen = now; let (pid, n) = (self.players[i].pid, self.players[i].name.clone()); self.to(conn, json!({"t":"joined","slot":m["slot"],"pid":pid})); self.spawn_at(i); if self.turns && self.pi(self.turn).map(|j| !self.players[j].on).unwrap_or(true) { self.turn = pid; } self.dirty = true; self.save_dirty = true; self.say(&format!("{n} joined")); return
         }
         if m["t"] == "reset" { if coded() || !self.players.iter().any(|p| p.on && p.conn == conn) { return } let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 >> 8 & 0xFFFF_FFFF; self.reset(if coded() { *WALKED.iter().find(|s| **s != self.seed).unwrap() } else { gen::good_seed(seed) }); return }
@@ -384,16 +411,47 @@ impl Game {
                 }
             }
             if let Some(b) = m["pvp"].as_bool() { self.pvp = b; self.say(if b { "You can hurt each other now" } else { "Co-op: you can't hurt each other" }); } if let Some(b) = m["turns"].as_bool() { self.turns = b; self.turn = self.players.iter().find(|p| p.on).map(|p| p.pid).unwrap_or(0); self.say(if b { "One player at a time" } else { "Everybody plays at once" }); } self.dirty = true; self.save_dirty = true; return }
-        let Some(i) = self.pi(m["pid"].as_u64().unwrap_or(0) as u32).filter(|i| self.players[*i].conn == conn) else { return }; if !self.players[i].on { return } self.players[i].seen = self.t; let dead = self.players[i].dead > 0.0; let pid = self.players[i].pid;
+        // Split-screen connections must identify the acting player. A single owner can
+        // omit pid on the two new controls, but an invalid or foreign pid never falls back.
+        let actor = match m.get("pid") {
+            Some(id) => id.as_u64().and_then(|id| u32::try_from(id).ok()).and_then(|id| self.pi(id)),
+            None if m["t"] == "flash" || m["t"] == "crate" => {
+                let mut local = self.players.iter().enumerate().filter(|(_, p)| p.on && p.conn == conn);
+                let first = local.next().map(|(i, _)| i);
+                first.filter(|_| local.next().is_none())
+            }
+            None => None,
+        };
+        let Some(i) = actor.filter(|&i| self.players[i].on && self.players[i].conn == conn) else { return };
+        self.players[i].seen = self.t;
+        let dead = self.players[i].dead > 0.0;
+        let pid = self.players[i].pid;
         match m["t"].as_str().unwrap_or("") {
             "i" if !dead => { let now = self.t; let p = &mut self.players[i]; if now < p.hold && len(sub(v3(&m["p"]), p.p)) > 8.0 { return } p.p = v3(&m["p"]); p.v = v3(&m["v"]); p.yaw = m["y"].as_f64().unwrap_or(0.0) as f32; p.pitch = m["x"].as_f64().unwrap_or(0.0) as f32; p.flags = m["f"].as_i64().unwrap_or(0); let w = m["w"].as_u64().unwrap_or(0) as usize; if w < 4 { if p.w != w && p.reload_end > now && p.reload_w != w { p.reload_end = 0.0; } p.w = w } }
+            "flash" if !dead => {
+                if let Some(on) = m["on"].as_bool() { self.players[i].flash = Some(on); }
+            }
+            "crate" if !dead => {
+                if let Some(id) = m["id"].as_u64().and_then(|id| usize::try_from(id).ok()) {
+                    self.use_crate(i, id);
+                }
+            }
             "ping" if !dead && self.t >= self.players[i].next_ping => {
                 if !m["p"].as_array().is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_number)) { return }
-                let p = &mut self.players[i];
-                p.next_ping = self.t + 1.0;
                 let pos = v3(&m["p"]);
-                if !pos.iter().all(|n| n.is_finite()) || len(sub(pos, p.p)) > 48.0 { return }
-                let wire = json!({"t":"ping", "p":jp(pos), "by":p.name, "k":s("k",16)}).to_string();
+                if !pos.iter().all(|n| n.is_finite()) || len(sub(pos, self.players[i].p)) > 48.0 { return }
+                self.players[i].next_ping = self.t + 1.0;
+                let kind = match m["kind"].as_str().or_else(|| m["k"].as_str()) {
+                    Some(k @ ("look" | "loot" | "danger" | "rally")) => k,
+                    _ => "look",
+                };
+                let floor = self.room_at(pos).and_then(|id| self.lvl["rooms"][id]["l"].as_i64())
+                    .unwrap_or(self.players[i].lvl);
+                let mut ping = json!({"t":"ping","p":jp(pos),"by":self.players[i].name,
+                    "k":kind,"kind":kind,"floor":floor,"depth":exploration::depth(pos)});
+                let label = s("label", 24);
+                if !label.trim().is_empty() { ping["label"] = json!(label.trim()); }
+                let wire = ping.to_string();
                 for (&other, tx) in &self.conns {
                     if other != conn { let _ = tx.try_send(wire.clone()); }
                 }
@@ -426,6 +484,7 @@ impl Game {
                 self.players[i].safe = 0.0; let o = v3(&m["o"]); let ends: Vec<Value> = m["e"].as_array().into_iter().flatten().take(12).map(|e| jp(v3(e))).collect(); self.all(json!({"t":"fx","pid":pid,"w":w,"o":jp(o),"e":ends}));
                 if w == 3 { let d = norm(v3(&m["d"])); self.shoot('r', add(o, d, 0.4), d, 26.0, pid, 0.0); return }
                 let dmg = [13.0, 63.0, 11.0, 0.0][w]*(1.0+0.16*self.players[i].fine[w] as f32); let d = norm(v3(&m["d"]));
+                if self.shoot_crate(i, o, d, m) { return }
                 // one shot shares out no more than its own pellets, each at best a hit in the head
                 let mut left = [1.81, 1.81, 1.81, 0.0][w]; for h in m["h"].as_array().into_iter().flatten().take(20) { let q = h[2].as_f64().unwrap_or(1.0).clamp(0.0, left); left -= q; let n = q as f32*dmg; let id = h[1].as_u64().unwrap_or(0); match h[0].as_str().unwrap_or("") { "m" => self.hit_mob(id as u32, n, d, pid), "b" => self.hit_boss(id as i64, n), "l" => self.vein(id as usize, n as i64), "p" if self.pvp => if let Some(j) = self.pi(id as u32) { let k = self.players[i].name.clone(); self.hurt(j, n, &format!("was shot by {k}")) }, _ => {} } } }
             // with an axe or bare hands. It has to be near, and a swing takes its time
@@ -476,6 +535,8 @@ impl Game {
             p.reload_end = 0.0;
             p.seen = 0.0;
             p.flags = 0;
+            p.flash = None;
+            p.next_ping = 0.0;
             p.pitch = 0.0;
         }
         next.save_dirty = true;
@@ -663,8 +724,10 @@ fn hold(g: &App) -> std::sync::MutexGuard<'_, Game> { g.lock().unwrap_or_else(|e
 fn beat(g: &App) { let mut g = hold(g); if g.stopping { return; } g.tick(0.05); if !g.conns.is_empty() { let ids: Vec<u64> = g.conns.keys().copied().collect(); for c in ids { let s = g.snap(c); g.to(c, s) } } }
 
 type App = Arc<Mutex<Game>>;
+const HOT_LIMIT: usize = 64;
+type HotBlocks = std::collections::VecDeque<((i32, i32, i32), Arc<Vec<u8>>)>;
 /// finished blocks of the current dungeon. Whatever a player is waiting for is built first, the rest in the background.
-struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, list_set: HashSet<(i32, i32, i32)>, hot: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, disk: Option<std::fs::File>, end: Mutex<u64>, stop: std::sync::atomic::AtomicBool }
+struct Shop { at: Mutex<HashMap<(i32, i32, i32), (u64, usize)>>, seed: String, world: bake::World, list: Vec<(i32, i32, i32)>, list_set: HashSet<(i32, i32, i32)>, hot: Mutex<HotBlocks>, sides: Vec<u8>, done: Mutex<HashMap<(i32, i32, i32), Arc<Vec<u8>>>>, busy: Mutex<HashSet<(i32, i32, i32)>>, file: PathBuf, disk: Option<std::fs::File>, end: Mutex<u64>, stop: std::sync::atomic::AtomicBool }
 impl Shop {
     fn open(w: &Value, dir: &std::path::Path) -> Arc<Shop> { let file = dir.join(format!("rooms-{}.v{GEN}", w["seed"].as_str().unwrap_or(""))); let t = std::time::Instant::now(); let world = bake::World::new(w); let list = bake::blocks(&world); let (kept, ks, end) = Shop::index(&file, list.len()).unwrap_or_default(); let full = kept.len() == list.len(); let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2); let step = list.len()/n+1; let sides = if !ks.is_empty() { ks } else { std::thread::scope(|s| { let hs: Vec<_> = list.chunks(step).map(|c| { let w = &world; s.spawn(move || { let mut e = bake::Eye::new(w); c.iter().map(|b| e.sides(b.0, b.1, b.2)).collect::<Vec<_>>() }) }).collect(); hs.into_iter().flat_map(|h| h.join().unwrap()).collect() }) }; println!("{} blocks mapped in {:?}", list.len(), t.elapsed()); 
         /* every room goes to disk as soon as it is lit, so a dungeon never has to fit in memory and a restart goes on where it was. Without a file it all stays in memory */
@@ -679,9 +742,18 @@ impl Shop {
     /// the file the rooms are written to, open at its end. What a crash left half written is cut off
     fn shelf(file: &std::path::Path, sides: &[u8], end: u64) -> std::io::Result<(std::fs::File, u64)> { use std::os::unix::fs::FileExt; let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)?; f.set_len(end)?; if end > 0 { return Ok((f, end)) } let mut h = (sides.len() as i32).to_le_bytes().to_vec(); h.extend(sides); f.write_all_at(&h, 0)?; Ok((f, h.len() as u64)) }
     fn store(&self, b: (i32, i32, i32), v: &Arc<Vec<u8>>) { use std::os::unix::fs::FileExt; let z = { let mut e = flate2::write::ZlibEncoder::new(Vec::with_capacity(v.len()/2), flate2::Compression::fast()); match std::io::Write::write_all(&mut e, v).and_then(|_| e.finish()) { Ok(z) => z, Err(_) => vec![] } }; let mut end = self.end.lock().unwrap_or_else(|e| e.into_inner()); if let (Some(f), false) = (&self.disk, z.is_empty()) { let mut o = Vec::with_capacity(16+z.len()); for i in [b.0, b.1, b.2, z.len() as i32] { o.extend(i.to_le_bytes()) } o.extend(&z); if f.write_all_at(&o, *end).is_ok() { self.at.lock().unwrap_or_else(|e| e.into_inner()).insert(b, (*end+16, z.len())); *end += o.len() as u64; return } } drop(end); self.done.lock().unwrap_or_else(|e| e.into_inner()).insert(b, v.clone()); }
+    // Most recent at the back. A single short queue keeps recency and data
+    // under one lock, with no second index or accumulating access records.
+    fn cached(hot: &mut HotBlocks, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> {
+        let i = hot.iter().rposition(|(key, _)| key == b)?;
+        let entry = hot.remove(i)?;
+        let v = Arc::clone(&entry.1);
+        hot.push_back(entry);
+        Some(v)
+    }
     fn have(&self, b: &(i32, i32, i32)) -> Option<Arc<Vec<u8>>> {
         if let Some(v) = self.done.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) }
-        if let Some(v) = self.hot.lock().unwrap_or_else(|e| e.into_inner()).get(b) { return Some(v.clone()) }
+        if let Some(v) = Self::cached(&mut self.hot.lock().unwrap_or_else(|e| e.into_inner()), b) { return Some(v) }
         let (o, l) = *self.at.lock().unwrap_or_else(|e| e.into_inner()).get(b)?;
         use std::os::unix::fs::FileExt;
         let mut v = vec![0; l]; self.disk.as_ref()?.read_exact_at(&mut v, o).ok()?;
@@ -690,9 +762,11 @@ impl Shop {
         let r = Arc::new(r);
         // Only disk-backed copies are evictable; done also holds rooms whose disk write failed.
         let mut hot = self.hot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(v) = hot.get(b) { return Some(v.clone()) }
-        if hot.len() >= 192 { if let Some(old) = hot.keys().next().copied() { hot.remove(&old); } }
-        hot.insert(*b, r.clone()); Some(r)
+        // Another reader may have filled the same slot during pread/decompression.
+        if let Some(v) = Self::cached(&mut hot, b) { return Some(v) }
+        if hot.len() >= HOT_LIMIT { hot.pop_front(); }
+        hot.push_back((*b, r.clone()));
+        Some(r)
     }
     fn ready(&self) -> bool { self.at.lock().unwrap_or_else(|e| e.into_inner()).len()+self.done.lock().unwrap_or_else(|e| e.into_inner()).len() >= self.list.len() }
     fn make(&self, e: &mut bake::Eye, b: (i32, i32, i32)) -> Arc<Vec<u8>> {
@@ -971,6 +1045,41 @@ async fn main() {
 #[cfg(test)]
 mod progression_tests {
     use super::*;
+
+    #[test]
+    fn shop_hot_is_bounded_and_evicted_blocks_reload_from_disk() {
+        // Exercise the real compressed store/pread path without starting bake workers
+        // or depending on DUNGEON_NO_CACHE and the user's room cache.
+        let file = std::env::temp_dir().join(format!("dungeon-hot-{}", std::process::id()));
+        let disk = std::fs::OpenOptions::new().read(true).write(true).create_new(true)
+            .open(&file).unwrap();
+        std::fs::remove_file(&file).unwrap(); // private anonymous file until the handle drops
+        let list: Vec<_> = (0..200).map(|x| (x, 0, 0)).collect();
+        let shop = Shop {
+            seed: "test".into(), file, disk: Some(disk), end: Mutex::new(0),
+            world: bake::World::new(&json!({"rooms":[],"cuts":[],"solids":[],"decor":[],
+                "slides":[],"panels":[],"points":[],"mass":[]})),
+            list_set: list.iter().copied().collect(), list, sides: vec![],
+            at: Default::default(), hot: Default::default(), done: Default::default(),
+            busy: Default::default(), stop: Default::default(),
+        };
+        for &b in &shop.list {
+            shop.store(b, &Arc::new(vec![b.0 as u8; 128]));
+        }
+        assert!(shop.ready());
+        assert!(shop.done.lock().unwrap().is_empty());
+        let recent = shop.have(&shop.list[0]).unwrap();
+        let cold = shop.have(&shop.list[1]).unwrap();
+        for b in &shop.list[2..] {
+            assert_eq!(shop.have(b).unwrap().as_slice(), &[b.0 as u8; 128]);
+            assert!(Arc::ptr_eq(&recent, &shop.have(&shop.list[0]).unwrap()));
+            assert!(shop.hot.lock().unwrap().len() <= 64);
+        }
+        let reloaded = shop.have(&shop.list[1]).unwrap();
+        assert!(!Arc::ptr_eq(&cold, &reloaded));
+        assert_eq!(cold, reloaded);
+        assert_eq!(shop.hot.lock().unwrap().len(), HOT_LIMIT);
+    }
 
     #[tokio::test]
     async fn shutdown_flushes_each_room_and_retries_only_failed_saves() {

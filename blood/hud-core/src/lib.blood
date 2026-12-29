@@ -1,0 +1,31 @@
+namespace dungeon_hud
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_abi_version_impl() -> i32 {
+    0x00010000i32
+}
+
+@export("bh_abi_version")
+pub fn bh_abi_version() -> i32 {
+    bh_abi_version_impl()
+}
+
+pub fn finite(x: f64, fallback: f64) -> f64 {
+    if std.f64.is_finite(x) { x } else { fallback }
+}
+
+pub fn bound(x: f64, lo: f64, hi: f64) -> f64 {
+    let v = finite(x, lo)
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_look_delta_impl(delta: f64, limit: f64) -> f64 {
+    let m = bound(limit, 0.0, 1000000.0)
+    bound(finite(delta, 0.0), -m, m)
+}
+
+@export("bh_look_delta")
+pub fn bh_look_delta(delta: f64, limit: f64) -> f64 {
+    bh_look_delta_impl(delta, limit)
+}

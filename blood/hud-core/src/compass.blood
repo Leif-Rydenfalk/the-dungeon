@@ -1,0 +1,59 @@
+namespace dungeon_hud
+
+/// Dungeon looks along +Z at yaw zero. Screen right points toward -X.
+/// Map the visible forward half-circle to the strip and pin rear contacts.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_compass_screen_x_impl(dx: f64, dz: f64, yaw: f64, width: f64) -> f64 {
+    let w = bound(width, 1.0, 16384.0)
+    let center = w * 0.5
+    if !std.f64.is_finite(dx) || !std.f64.is_finite(dz) || (dx == 0.0 && dz == 0.0) { return center }
+    let (sn, cs) = std.f64.sin_cos(bound(finite(yaw, 0.0), -1e9, 1e9))
+    let x = bound(dx, -1e12, 1e12)
+    let z = bound(dz, -1e12, 1e12)
+    let angle = std.f64.atan2(-x * cs + z * sn, x * sn + z * cs)
+    let span = std.f64.max(0.0, center - 54.0)
+    center + span * bound(angle / 1.5707963267948966, -1.0, 1.0)
+}
+
+@export("bh_compass_screen_x")
+pub fn bh_compass_screen_x(dx: f64, dz: f64, yaw: f64, width: f64) -> f64 {
+    bh_compass_screen_x_impl(dx, dz, yaw, width)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_compass_vert_arrow_impl(dy: f64) -> i32 {
+    let d = finite(dy, 0.0)
+    if d > 1.8 { 1i32 } else if d < -1.8 { -1i32 } else { 0i32 }
+}
+
+@export("bh_compass_vert_arrow")
+pub fn bh_compass_vert_arrow(dy: f64) -> i32 {
+    bh_compass_vert_arrow_impl(dy)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_compass_dist_m_impl(dx: f64, dy: f64, dz: f64) -> f64 {
+    if !std.f64.is_finite(dx) || !std.f64.is_finite(dy) || !std.f64.is_finite(dz) { return 0.0 }
+    finite(std.f64.hypot(std.f64.hypot(dx, dz), dy), 0.0)
+}
+
+@export("bh_compass_dist_m")
+pub fn bh_compass_dist_m(dx: f64, dy: f64, dz: f64) -> f64 {
+    bh_compass_dist_m_impl(dx, dy, dz)
+}
+
+/// Heading-up wrist coordinates. Axis 2 returns the edge-clamped flag.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_radar_impl(axis: i32, dx: f64, dz: f64, yaw: f64, range: f64, radius: f64) -> f64 {
+    let dist = bh_compass_dist_m_impl(dx, 0.0, dz)
+    let limit = bound(range, 2.0, 1e12)
+    if axis == 2i32 { return if dist > limit { 1.0 } else { 0.0 } }
+    let (sn, cs) = std.f64.sin_cos(bound(finite(yaw, 0.0), -1e9, 1e9))
+    let component = if axis == 0i32 { -dx * cs + dz * sn } else { -dx * sn - dz * cs }
+    finite(component / std.f64.max(limit, dist) * bound(radius, 0.0, 1e6), 0.0)
+}
+
+@export("bh_radar")
+pub fn bh_radar(axis: i32, dx: f64, dz: f64, yaw: f64, range: f64, radius: f64) -> f64 {
+    bh_radar_impl(axis, dx, dz, yaw, range, radius)
+}

@@ -1,0 +1,21 @@
+namespace dungeon_hud
+
+/// Availability bit n-1 means code n. Actionable nearby interactions
+/// outrank reload, smash, flashlight and ping hints, in that order.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_select_prompt_impl(mask: i32) -> i32 {
+    if mask < 0i32 { return 0i32 }
+    if (mask & 1i32) != 0i32 { return 1i32 }
+    if (mask & 2i32) != 0i32 { return 2i32 }
+    if (mask & 4i32) != 0i32 { return 3i32 }
+    if (mask & 8i32) != 0i32 { return 4i32 }
+    if (mask & 16i32) != 0i32 { return 5i32 }
+    if (mask & 32i32) != 0i32 { return 6i32 }
+    if (mask & 64i32) != 0i32 { return 7i32 }
+    0i32
+}
+
+@export("bh_select_prompt")
+pub fn bh_select_prompt(mask: i32) -> i32 {
+    bh_select_prompt_impl(mask)
+}

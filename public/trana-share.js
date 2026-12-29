@@ -1,15 +1,19 @@
 // Native Trana Playable World & Seed Card Sharing + Co-op 3D Ping Protocol.
-// Zero-dependency ES module safe for desktop, mobile, iPadOS, locked iframes, and headless tests.
+// Decoding and browser sharing stay here. Blood owns spatial projection and decay.
 // Security & protocol invariants:
 // - NEVER emits or leaks loopback router URLs (127.x / localhost / [::1] / ce://web/127...).
 // - NEVER embeds static secrets, bearer tokens, or private capability grants.
 // - Canonical URIs: `ce://trana/groups/the-dungeon` and `https://play.ce-net.com/play-api/dungeon/<code>/`.
+
+import { getBloodWorld } from './blood-world.js';
+const bw = await getBloodWorld();
 
 export const PUBLIC_DUNGEON_BASE = 'https://play.ce-net.com/play-api/dungeon/';
 export const DEFAULT_TRANA_GROUP = 'the-dungeon';
 export const CARD_SCHEMA = 'ce.trana.playable-world/v1';
 
 export const PING_KINDS = Object.freeze([
+  'look',
   'beacon',
   'chest',
   'stairs',
@@ -20,6 +24,7 @@ export const PING_KINDS = Object.freeze([
 ]);
 
 const PING_COLORS = Object.freeze({
+  look: '#78e6ff',
   beacon: '#78e6ff',
   chest: '#ffcb6b',
   stairs: '#7ef0b5',
@@ -130,6 +135,8 @@ export function buildSeedCard({
   origin = '',
   groupSlug = DEFAULT_TRANA_GROUP,
   createdAt = '',
+  discoveryPct = 0,
+  bloodModules = 0,
 } = {}) {
   const code = cleanRoomCode(roomCode);
   const prettyCode = formatPrettyCode(code);
@@ -151,6 +158,8 @@ export function buildSeedCard({
   const externalId = `dungeon-card:${code || 'local'}:${cleanSeed}`;
   const iso = cleanText(createdAt, '', 40) || new Date().toISOString();
 
+  discoveryPct = roundTo(clamp(discoveryPct, 0, 100), 2);
+  bloodModules = Number.isSafeInteger(bloodModules) && bloodModules > 0 ? bloodModules : 0;
   const depthLabel = `${resolvedDepth}m depth`;
   const posLabel = `${cleanPos[0]}, ${cleanPos[1]}, ${cleanPos[2]}`;
   const title = prettyCode
@@ -161,6 +170,7 @@ export function buildSeedCard({
     `${title}`,
     `Mode: ${modeBadge}`,
     `Explorer: ${cleanPlayer} · Depth: ${depthLabel} · Coords: (${posLabel})`,
+    `Chambers explored ${discoveryPct}% · Blood WASM modules ${bloodModules}`,
     `Seed: ${cleanSeed} · Build: ${shortSha}`,
     `Join: ${joinUrl}`,
     `Trana: ${tranaUri}`,
@@ -189,6 +199,8 @@ export function buildSeedCard({
     mode: cleanMode,
     modeBadge,
     depthM: resolvedDepth,
+    discoveryPct,
+    bloodModules,
     roomName: cleanRoom,
     playerName: cleanPlayer,
     pos: cleanPos,
@@ -379,7 +391,6 @@ export async function shareToTrana(cardInput, opts = {}) {
   let tranaStatus = null;
   let tranaError = null;
 
-  // Lane 1: Explicit session-scoped Trana Headless Feed API (`trana-blood` v2.2.0).
   const endpoint = typeof opts.tranaEndpoint === 'string' ? opts.tranaEndpoint.trim() : '';
   const grant = typeof opts.tranaGrant === 'string' ? opts.tranaGrant.trim() : '';
 
@@ -456,7 +467,10 @@ export async function shareToTrana(cardInput, opts = {}) {
     snapshotBlob = await captureSnapshotBlob(opts.canvas, opts.snapshotOptions);
   }
 
-  // Lane 2: Native Web Share API (iOS / iPadOS / Android / Safari).
+  const fallback = { ok: true, card, hasSnapshot: !!snapshotBlob };
+  if (tranaStatus !== null) fallback.tranaStatus = tranaStatus;
+  if (tranaError) fallback.tranaError = tranaError;
+
   if (nav && typeof nav.share === 'function') {
     const shareData = {
       title: card.title,
@@ -475,14 +489,7 @@ export async function shareToTrana(cardInput, opts = {}) {
     try {
       await nav.share(shareData);
       if (!silent) showShareToast(card, 'Shared Playable World Card', opts);
-      return {
-        ok: true,
-        channel: 'web-share',
-        card,
-        hasSnapshot: !!shareData.files,
-        ...(tranaStatus !== null ? { tranaStatus } : {}),
-        ...(tranaError ? { tranaError } : {}),
-      };
+      return { ...fallback, channel: 'web-share', hasSnapshot: !!shareData.files };
     } catch (err) {
       if (err?.name === 'AbortError') {
         return {
@@ -496,36 +503,18 @@ export async function shareToTrana(cardInput, opts = {}) {
     }
   }
 
-  // Lane 3: Clipboard API fallback.
   if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
     try {
       await nav.clipboard.writeText(card.summary);
       if (!silent) showShareToast(card, 'Seed Card & invite link copied', opts);
-      return {
-        ok: true,
-        channel: 'clipboard',
-        copied: true,
-        card,
-        hasSnapshot: !!snapshotBlob,
-        ...(tranaStatus !== null ? { tranaStatus } : {}),
-        ...(tranaError ? { tranaError } : {}),
-      };
+      return { ...fallback, channel: 'clipboard', copied: true };
     } catch {
       // Clipboard blocked in sandboxed iframe / headless context: fall through cleanly.
     }
   }
 
-  // Lane 4: Graceful headless / locked-iframe toast-only fallback (never throws).
   if (!silent) showShareToast(card, 'Seed Card ready · copy invite link', opts);
-  return {
-    ok: true,
-    channel: 'card-only',
-    copied: false,
-    card,
-    hasSnapshot: !!snapshotBlob,
-    ...(tranaStatus !== null ? { tranaStatus } : {}),
-    ...(tranaError ? { tranaError } : {}),
-  };
+  return { ...fallback, channel: 'card-only', copied: false };
 }
 
 // -----------------------------------------------------------------------------
@@ -551,31 +540,14 @@ function validPos3(p) {
  * Encodes a co-op 3D beacon ping into a compact, validated WebSocket wire object.
  * Returns `null` if coordinates are missing or non-finite.
  */
+function wirePing({ id, kind, pos, by, label, color, createdAt }) {
+  return { t: 'ping', id, k: kind, p: [...pos], by, c: color, at: Math.floor(createdAt),
+    ...(label ? { l: label } : {}) };
+}
+
 export function encodePing(input) {
-  if (!input || typeof input !== 'object') return null;
-  const rawPos = input.pos ?? input.p;
-  if (!validPos3(rawPos)) return null;
-
-  const rawKind = String(input.kind ?? input.k ?? 'beacon').toLowerCase().trim();
-  const kind = PING_KINDS.includes(rawKind) ? rawKind : 'beacon';
-  const by = cleanText(input.by ?? input.from, 'Explorer', 24);
-  const label = cleanText(input.label ?? input.l, '', 40);
-  const at = Number.isFinite(Number(input.createdAt ?? input.at))
-    ? Math.floor(Number(input.createdAt ?? input.at))
-    : Date.now();
-  const id = cleanText(input.id, '', 48) || makePingId(by, at);
-  const color = cleanText(input.color ?? input.c, '', 16) || PING_COLORS[kind];
-
-  return {
-    t: 'ping',
-    id,
-    k: kind,
-    p: cleanPos3(rawPos),
-    by,
-    ...(label ? { l: label } : {}),
-    c: color,
-    at,
-  };
+  const ping = decodePing(input);
+  return ping && wirePing(ping);
 }
 
 /**
@@ -593,7 +565,7 @@ export function decodePing(raw, { defaultTtlMs = 20_000, now } = {}) {
   const rawPos = obj.p ?? obj.pos;
   if (!validPos3(rawPos)) return null;
 
-  const rawKind = String(obj.k ?? obj.kind ?? 'beacon').toLowerCase().trim();
+  const rawKind = String(obj.kind ?? obj.k ?? 'beacon').toLowerCase().trim();
   const kind = PING_KINDS.includes(rawKind) ? rawKind : 'beacon';
   const by = cleanText(obj.by ?? obj.from, 'Explorer', 24);
   const label = cleanText(obj.l ?? obj.label, '', 40);
@@ -609,6 +581,8 @@ export function decodePing(raw, { defaultTtlMs = 20_000, now } = {}) {
   return {
     id,
     kind,
+    ...(Number.isInteger(obj.floor) ? { floor: obj.floor } : {}),
+    ...(Number.isFinite(obj.depth) ? { depth: obj.depth } : {}),
     pos: cleanPos3(rawPos),
     by,
     label,
@@ -616,13 +590,6 @@ export function decodePing(raw, { defaultTtlMs = 20_000, now } = {}) {
     createdAt,
     expiresAt,
   };
-}
-
-function normalizeAngle(rad) {
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
 }
 
 /**
@@ -634,11 +601,13 @@ function normalizeAngle(rad) {
  */
 export class PingTracker {
   constructor({
+    now = Date.now,
     maxActive = 16,
     ttlMs = 20_000,
     rateLimitMs = 1500,
     levelThresholdM = 1.75,
   } = {}) {
+    this.now = now;
     this.maxActive = Math.max(1, Math.floor(maxActive));
     this.ttlMs = Math.max(500, Math.floor(ttlMs));
     this.rateLimitMs = Math.max(0, Math.floor(rateLimitMs));
@@ -649,14 +618,14 @@ export class PingTracker {
     this._totalCreated = 0;
   }
 
-  canPing(by, now = Date.now()) {
+  canPing(by, now = this.now()) {
     const key = cleanText(by, 'explorer', 24).toLowerCase();
     const last = this._lastBySender.get(key);
     if (last === undefined) return true;
     return now - last >= this.rateLimitMs;
   }
 
-  prune(now = Date.now()) {
+  prune(now = this.now()) {
     const before = this._pings.length;
     if (!before) return 0;
     let write = 0;
@@ -670,7 +639,7 @@ export class PingTracker {
   }
 
   add(pingInput, opts = {}) {
-    const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+    const now = Number.isFinite(Number(opts.now)) ? Number(opts.now) : this.now();
     this.prune(now);
 
     const decoded = decodePing(pingInput, { defaultTtlMs: this.ttlMs, now });
@@ -704,13 +673,9 @@ export class PingTracker {
     if (existingIdx >= 0) {
       this._pings[existingIdx] = entry;
     } else {
-      while (this._pings.length >= this.maxActive) {
-        // Evict the oldest ping (earliest createdAt / expiresAt).
-        let oldestIdx = 0;
-        for (let i = 1; i < this._pings.length; i++) {
-          if (this._pings[i].createdAt < this._pings[oldestIdx].createdAt) oldestIdx = i;
-        }
-        this._pings.splice(oldestIdx, 1);
+      if (this._pings.length >= this.maxActive) {
+        const oldest = this._pings.reduce((a, b) => a.createdAt <= b.createdAt ? a : b);
+        this._pings.splice(this._pings.indexOf(oldest), 1);
       }
       this._pings.push(entry);
       this._totalCreated++;
@@ -720,31 +685,28 @@ export class PingTracker {
       accepted: true,
       reason: 'ok',
       ping: entry,
-      wire: encodePing(entry),
+      wire: wirePing(entry),
     };
   }
 
-  active(now = Date.now()) {
+  active(now = this.now()) {
     this.prune(now);
     return this._pings.map(p => ({ ...p, pos: [...p.pos] }));
   }
 
-  describeFor(originPos, { yaw = 0, now = Date.now() } = {}) {
+  describeFor(originPos, { yaw = 0, now = this.now() } = {}) {
     this.prune(now);
     const origin = validPos3(originPos) ? originPos : [0, 0, 0];
     const out = this._pings.map(p => {
       const dx = p.pos[0] - origin[0];
       const dy = p.pos[1] - origin[1];
       const dz = p.pos[2] - origin[2];
-      const horizDist = Math.hypot(dx, dz);
-      const distance = Math.hypot(dx, dy, dz);
-      const verticalRelation = dy > this.levelThresholdM
-        ? 'above'
-        : dy < -this.levelThresholdM
-          ? 'below'
-          : 'level';
-      const bearingRad = normalizeAngle(Math.atan2(dx, dz) - (Number(yaw) || 0));
-      const remainingMs = Math.max(0, p.expiresAt - now);
+      const horizDist = bw.bw_distance(0, 0, 0, dx, 0, dz);
+      const distance = bw.bw_distance(0, 0, 0, dx, dy, dz);
+      const band = bw.radarVertBand(origin[1], p.pos[1], this.levelThresholdM);
+      const verticalRelation = band < 0 ? 'below' : band > 0 ? 'above' : 'level';
+      const bearingRad = bw.bw_bearing(dx, dz, yaw);
+      const remainingMs = bw.bw_bound(p.expiresAt - now, 0, this.ttlMs);
       return {
         ...p,
         pos: [...p.pos],
@@ -757,6 +719,7 @@ export class PingTracker {
         verticalRelation,
         bearingRad: roundTo(bearingRad, 4),
         remainingMs,
+        alpha: bw.bw_ping_alpha(now - p.createdAt, this.ttlMs),
         ttlFrac: roundTo(remainingMs / this.ttlMs, 3),
       };
     });
@@ -769,7 +732,7 @@ export class PingTracker {
     this._lastBySender.clear();
   }
 
-  stats(now = Date.now()) {
+  stats(now = this.now()) {
     this.prune(now);
     return {
       active: this._pings.length,

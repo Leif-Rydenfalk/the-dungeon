@@ -184,7 +184,7 @@ pub(super) struct Hall {
 }
 
 /// seconds everybody has to be away before the dungeon is another one
-fn away() -> u64 { std::env::var("DUNGEON_AWAY").ok().and_then(|s| s.parse().ok()).unwrap_or(600) }
+pub(crate) fn away() -> u64 { std::env::var("DUNGEON_AWAY").ok().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX) }
 fn six(s: &str) -> bool { s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) }
 fn chance() -> u64 { std::collections::hash_map::RandomState::new().build_hasher().finish() }
 fn who(h: &HeaderMap) -> String { h.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).unwrap_or("home").chars().take(45).collect() }

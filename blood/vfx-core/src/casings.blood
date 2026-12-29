@@ -1,0 +1,152 @@
+namespace dungeon_vfx
+
+// Same vertical acceleration as the player in physics.js.
+priv const GRAVITY: f64 = 6.2
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_step_x_impl(x: f64, vx: f64, dt: f64) -> f64 {
+    coord(x) + coord(vx) * frame(dt)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_step_z_impl(z: f64, vz: f64, dt: f64) -> f64 {
+    bv_casing_step_x_impl(z, vz, dt)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_step_y_impl(y: f64, vy: f64, dt: f64, floor_y: f64) -> f64 {
+    let h = frame(dt)
+    std.f64.max(coord(floor_y), coord(y) + (coord(vy) - 0.5 * GRAVITY * h) * h)
+}
+
+// -1 means airborne, 0 means resting. Sample speed at the crossing,
+// not the end of the frame, so coarse timesteps cannot add energy.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_contact_impl(y: f64, vy: f64, dt: f64, floor_y: f64) -> f64 {
+    let h = frame(dt)
+    let incident = coord(vy) - GRAVITY * h
+    if h <= 0.0 || incident >= 0.0 || bv_casing_step_y_impl(y, vy, h, floor_y) > coord(floor_y) { return -1.0 }
+    let drop = std.f64.max(0.0, coord(y) - coord(floor_y))
+    std.f64.sqrt(coord(vy) * coord(vy) + 2.0 * GRAVITY * drop)
+}
+
+priv fn surface(mat: i32, stone: f64, metal: f64, tile: f64, wood: f64, water: f64) -> f64 {
+    if mat == 1 { return metal }
+    if mat == 2 { return tile }
+    if mat == 3 { return wood }
+    if mat == 4 { return water }
+    stone
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_velocity_impl(axis: i32, velocity: f64, dt: f64, contact: f64, mat: i32) -> f64 {
+    let v = coord(velocity)
+    if coord(contact) < 0.0 {
+        return if axis == 1 { v - GRAVITY * frame(dt) } else { v }
+    }
+    let bounce = coord(contact) * surface(mat, 0.38, 0.52, 0.46, 0.27, 0.0)
+    if bounce < 0.31 { return 0.0 }
+    if axis == 1 { return bounce }
+    v * surface(mat, 0.62, 0.76, 0.71, 0.49, 0.0)
+}
+
+// Playback rate multiplier and linear gain, indexed by acoustic material.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_bounce_pitch_impl(mat: i32, speed: f64) -> f64 {
+    surface(mat, 1.0, 1.36, 1.18, 0.79, 0.55) * (0.94 + 0.12 * unit(speed / 5.0))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_bounce_gain_impl(mat: i32, speed: f64) -> f64 {
+    surface(mat, 0.68, 0.94, 0.81, 0.43, 0.18) * unit((coord(speed) - 0.32) / 4.5)
+}
+
+// Eject to camera right with deterministic scatter, even when looking straight up.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_eject_impl(axis: i32, dx: f64, dz: f64, seed: f64) -> f64 {
+    let x = coord(dx)
+    let z = coord(dz)
+    let len = std.f64.sqrt(x * x + z * z)
+    let speed = 1.55 + unit(seed) * 0.95
+    if axis == 1 { return 1.12 + unit(seed) * 0.58 }
+    if len < 0.0001 { return if axis == 0 { speed } else { 0.0 } }
+    if axis == 0 { return (-z * speed - x * 0.4) / len }
+    (x * speed - z * 0.4) / len
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_spin_impl(age: f64, vy: f64) -> f64 {
+    if coord(vy) == 0.0 { return 1.57079632679 }
+    coord(age) * 22.0
+}
+
+// Use the nearest visible water planes as well as solid half-metre cells.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_water_depth_impl(x: f64, y: f64, z: f64, x0: f64, x1: f64, z0: f64, z1: f64, surface_y: f64) -> f64 {
+    if x < x0 || x >= x1 || z < z0 || z >= z1 { return 0.0 }
+    let depth = coord(surface_y) - coord(y)
+    if depth > 5.0 { return 0.0 }
+    std.f64.max(0.0, depth)
+}
+
+@export("bv_water_depth")
+pub fn bv_water_depth(x: f64, y: f64, z: f64, x0: f64, x1: f64, z0: f64, z1: f64, surface_y: f64) -> f64 {
+    bv_water_depth_impl(x, y, z, x0, x1, z0, z1, surface_y)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_casing_floor_impl(y: f64, voxel: i32) -> f64 {
+    if voxel == 0 || voxel == 255 { return -1000000.0 }
+    (std.f64.floor(coord(y) * 2.0) + 1.0) * 0.5 + 0.008
+}
+
+@export("bv_casing_floor")
+pub fn bv_casing_floor(y: f64, voxel: i32) -> f64 {
+    bv_casing_floor_impl(y, voxel)
+}
+
+// Scalar WASM interface
+@export("bv_casing_step_x")
+pub fn bv_casing_step_x(x: f64, vx: f64, dt: f64) -> f64 {
+    bv_casing_step_x_impl(x, vx, dt)
+}
+
+@export("bv_casing_step_z")
+pub fn bv_casing_step_z(z: f64, vz: f64, dt: f64) -> f64 {
+    bv_casing_step_z_impl(z, vz, dt)
+}
+
+@export("bv_casing_step_y")
+pub fn bv_casing_step_y(y: f64, vy: f64, dt: f64, floor_y: f64) -> f64 {
+    bv_casing_step_y_impl(y, vy, dt, floor_y)
+}
+
+@export("bv_casing_contact")
+pub fn bv_casing_contact(y: f64, vy: f64, dt: f64, floor_y: f64) -> f64 {
+    bv_casing_contact_impl(y, vy, dt, floor_y)
+}
+
+@export("bv_casing_velocity")
+pub fn bv_casing_velocity(axis: i32, velocity: f64, dt: f64, contact: f64, mat: i32) -> f64 {
+    bv_casing_velocity_impl(axis, velocity, dt, contact, mat)
+}
+
+@export("bv_casing_bounce_pitch")
+pub fn bv_casing_bounce_pitch(mat: i32, speed: f64) -> f64 {
+    bv_casing_bounce_pitch_impl(mat, speed)
+}
+
+@export("bv_casing_bounce_gain")
+pub fn bv_casing_bounce_gain(mat: i32, speed: f64) -> f64 {
+    bv_casing_bounce_gain_impl(mat, speed)
+}
+
+@export("bv_casing_eject")
+pub fn bv_casing_eject(axis: i32, dx: f64, dz: f64, seed: f64) -> f64 {
+    bv_casing_eject_impl(axis, dx, dz, seed)
+}
+
+@export("bv_casing_spin")
+pub fn bv_casing_spin(age: f64, vy: f64) -> f64 {
+    bv_casing_spin_impl(age, vy)
+}

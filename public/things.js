@@ -1,5 +1,6 @@
 // Things that stand in the place and are too round or too small for the walls' grid: machinery and toys out of Vitruvian's rooms, doors, chests, what lies on the stands, and the one you hear first.
 import { T, model, rig, entMat, stuffMat, paint } from './gfx.js'; import { bkey } from './world.js';
+import { bloodVfx as bv } from './blood-vfx.js';
 // the same materials as the walls have, as plain colours. The second number: how much of a metal it is
 const MAT = { 1: ['#a9a6a1'], 2: ['#5f9aa2'], 3: ['#8d9396',.7], 4: ['#5c5450'], 5: ['#4a3f4d'], 6: ['#d7a548',1], 9: ['#8f6a44'], 12: ['#25262a'], 16: ['#dfe3e2'], 18: ['#5e3c28'], 19: ['#8c867c'], 23: ['#4b1580',.5], 24: ['#8a8794',1], 25: ['#5a2c86',.3], 26: ['#b45cff',0,1], 27: ['#ffcf8a',0,1], 28: ['#b8261f'], 29: ['#2b56b4'], 30: ['#dfa41c'], 31: ['#3f8a35'], 32: ['#75453f'], 33: ['#bd9440'], 34: ['#4e3526'], 35: ['#aaa595'], 36: ['#182028',.5], 37: ['#a8987a'], 38: ['#8f2a25'], 39: ['#c9b268'], 40: ['#8fae86'], 41: ['#c9cdcd'], 42: ['#c08a3c'], 43: ['#4d7d36'], 44: ['#3d3d40'], 45: ['#955240'], 46: ['#8a5231'], 47: ['#cfe4e4'], 48: ['#cdc6b8'], 49: ['#3a3342',.4], 50: ['#b9defc',0,1], 51: ['#ff3a1e',0,1], 52: ['#b06bff',0,1], 53: ['#f4f7f8',0,1], 54: ['#4dff83',0,1], 55: ['#ffb02e',0,1], 56: ['#44dcff',0,1] };
 const flat = g => { const q = g.index ? g.toNonIndexed() : g; q.computeVertexNormals(); return q; }, plain = g => g.index ? g.toNonIndexed() : g; let UNIT = null;
@@ -64,7 +65,28 @@ const doorGeo = {}; export function doorMesh(d) { const s = [d.x[1]-d.x[0], d.y[
         b(0, lo+.20, f*T0*.44, W-.40, .28, .014, S, B); for (let i = 0; i < Math.round(W/.32); i++) rod(-W/2+.08+(W-.16)*i/(Math.round(W/.32)-1), hi-.08, f*T0*.44, .036, .02, 't', S, B); for (let i = 1; i < Math.round(H/.34); i++) two(q => rod(q*(W/2-.08), lo+.08+(H-.16)*i/Math.round(H/.34), f*T0*.44, .036, .02, 't', S, B));
         pull(f, T0*.40, Math.min(.8, W*.36), '#c9b03a', G); b(W/2-.30, hand+.02, f*T0*.40, .12, .22, .05, dk, PAINT); ball(W/2-.30, hand+.06, f*(T0*.40+.028), .035, '#ff9c2a', 1.1); }); b(0, lo+.02, 0, W-.03, .045, T0*.62, '#111', RUB); hinges(T0*.38, S, B); }
     return model(P); };
-  return new T.Mesh(doorGeo[key] ||= make(), stuffMat()); }
+  const mesh = new T.Mesh(doorGeo[key] ||= make(), stuffMat());
+  // Two visible faces of a single recessed annunciator. Leave travel and
+  // shake to the door controller and preserve the cached leaf geometry.
+  const lamp = new T.Mesh(new T.BoxGeometry(...(wide ? [s[th]+.02,.035,.23] : [.23,.035,s[th]+.02])),
+    new T.MeshBasicMaterial({ toneMapped: false }));
+  lamp.position.y = H/2 - .135;
+  mesh.add(lamp);
+  mesh.userData.indicator = lamp;
+  setDoorVisualState(mesh, d.open, d.locked);
+  mesh.dispose = () => {
+    lamp.geometry.dispose();
+    lamp.material.dispose();
+    mesh.material.dispose();
+    mesh.removeFromParent();
+  };
+  return mesh;
+}
+
+export function setDoorVisualState(mesh, open, locked = false) {
+  const lamp = mesh.userData.indicator;
+  lamp.material.color.setHex(locked ? 0xff4934 : open ? 0x62ffc5 : 0xffae38);
+}
 // Climbable architectural ladder: twin steel side rails, knurled brass-collared rungs, wall standoff brackets, and top handhold loops
 const ladderGeo = {}; export function ladderMesh(c) {
   const [x0, x1, y0, y1, z0, z1, ax, dir] = c, H = Math.max(.6, y1 - y0), cx = (x0+x1)/2, cz = (z0+z1)/2;
@@ -83,6 +105,8 @@ const ladderGeo = {}; export function ladderMesh(c) {
       rod(u, railH * .5, t0, .034, railH, 'y', rail, B);
       // Curved top grab-loop cap & rubber base shoe
       rod(u, railH, t0 + d * .08, .032, .18, 't', rail, B);
+      rod(u, railH - .12, t0 + d * .16, .032, .24, 'y', rail, B);
+      rod(u, railH - .14, t0, .041, .17, 'y', '#ffbc49', .72);
       P.push(['s', pt(u, railH, t0), [.038, .038, .038], br, G]);
       P.push(['b', pt(u, .025, t0), [.06, .05, .06], '#141618', RUB]);
     }
@@ -91,6 +115,8 @@ const ladderGeo = {}; export function ladderMesh(c) {
       const ry = .24 + i * ((H - .36) / Math.max(1, nRungs - 1));
       rod(0, ry, t0, .022, W, 'u', rail, B);
       rod(0, ry, t0, .026, W * .46, 'u', br, G);
+      if (i === 0 || i === nRungs-1)
+        rod(0, ry, t0, .030, W * .32, 'u', '#ffce67', .86);
     }
     const nBr = Math.max(2, Math.ceil(H / 1.4));
     for (let i = 0; i <= nBr; i++) {
@@ -105,7 +131,81 @@ const ladderGeo = {}; export function ladderMesh(c) {
   };
   const m = new T.Mesh(ladderGeo[key] ||= make(), stuffMat());
   m.position.set(cx, y0, cz);
+  m.dispose = () => { m.material.dispose(); m.removeFromParent(); };
   return m;
+}
+
+// Low-poly parts are baked into a single draw per prop by the existing model packer.
+const box = () => new T.BoxGeometry();
+const disc = () => new T.CylinderGeometry(.5,.5,1,16);
+const facing = [Math.PI/2,0,0];
+function propMesh(parts, pos, material = stuffMat()) {
+  const mesh = new T.Mesh(model(parts), material);
+  if (pos) mesh.position.fromArray(pos);
+  mesh.dispose = () => {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    material.dispose();
+  };
+  return mesh;
+}
+
+export function speakerMesh(pos, normal = [0,0,1]) {
+  const parts = [
+    [box,[0,0,.053],[.43,.30,.106],'#303438',61],
+    [box,[0,0,.109],[.39,.26,.018],'#171c1e',63],
+    [disc,[-.055,0,.124],[.23,.018,.23],'#aa9060',60,facing],
+    [disc,[-.055,0,.136],[.20,.012,.20],'#121618',63,facing],
+    [box,[.122,.065,.127],[.065,.024,.016],'#f4af42',1],
+  ];
+  for (let i = -3; i <= 3; i++)
+    parts.push([box,[-.055,i*.026,.147],[.202,.009,.01],'#606765',-1]);
+  const mesh = propMesh(parts, pos);
+  v.fromArray(normal).normalize();
+  if (v.lengthSq()) mesh.quaternion.setFromUnitVectors(at.set(0,0,1), v);
+  mesh.userData.pulse = 0;
+  return mesh;
+}
+
+export function updateSpeakerPulse(mesh, level, dt) {
+  const pulse = bv.bv_speaker_pulse(mesh.userData.pulse, level, dt);
+  mesh.userData.pulse = pulse;
+  mesh.material.uniforms.uFlash.value = pulse * .16;
+  mesh.scale.z = 1 + pulse * .08;
+  return pulse;
+}
+
+export function crateMesh(pos, seed = 0) {
+  const wood = ['#9b6337','#86552f','#ac7648','#936542'][seed & 3];
+  const parts = [[box,[0,.4,0],[.74,.74,.74],wood,62]];
+  for (const f of [-1,1]) {
+    for (const s of [-1,1]) {
+      parts.push([box,[s*.35,.4,f*.35],[.094,.80,.094],'#684126',62],
+        [box,[0,.4+s*.345,f*.38],[.80,.09,.04],wood,62],
+        [box,[f*.38,.4+s*.345,0],[.04,.09,.80],wood,62]);
+    }
+    parts.push([box,[0,.4,f*.38],[.85,.075,.038],'#c78c53',62,[0,0,f*.7854]],
+      [box,[f*.38,.4,0],[.038,.075,.85],'#c78c53',62,[f*.7854,0,0]]);
+  }
+  return propMesh(parts, pos);
+}
+
+const pingColors = { beacon: 0x78e6ff, chest: 0xffcb6b, stairs: 0x7ef0b5, exit: 0x64f59d,
+  danger: 0xff6652, loot: 0xffd56e, rally: 0xc9a6ff };
+export function pingBeaconMesh(kind = 'beacon') {
+  const mat = new T.MeshBasicMaterial({ color: pingColors[kind] ?? pingColors.beacon,
+    transparent: true, depthWrite: false, toneMapped: false });
+  const mesh = propMesh([
+    [() => new T.TorusGeometry(.24,.015,5,20),[0,.025,0],[1,1,1],'#fff',0,facing],
+    [() => new T.SphereGeometry(.12,4,2),[0,.34,0],[1,1.65,1],'#fff'],
+  ], null, mat);
+  updatePingBeacon(mesh, 0);
+  return mesh;
+}
+
+export function updatePingBeacon(mesh, age) {
+  mesh.scale.setScalar(bv.bv_beacon_scale(age));
+  mesh.material.opacity = bv.bv_beacon_alpha(age);
 }
 // a machine's own switch: black housing with a cream face, screws, hazard stripes, an orange grip and one amber lamp. The big one is the one you should not have pulled
 export function leverRig(big) { const K = '#17181b', C = '#d9d2c0', O = '#ff5a1f', S = '#9aa2a6', stripes = (y, h) => [0,1,2,3,4,5].map(i => ['b',[-.125+i*.05,y,.071],[.024,h,.012],i%2 ? K : '#e2a512',0,[0,0,-.55]]);

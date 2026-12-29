@@ -1,0 +1,61 @@
+namespace dungeon_vfx
+
+// All times are seconds, positions metres and angles radians. Bound operands
+// before arithmetic so even finite values near DBL_MAX cannot overflow.
+pub fn bounded(x: f64, lo: f64, hi: f64) -> f64 {
+    let v = if std.f64.is_finite(x) { x } else { 0.0 }
+    std.f64.max(lo, std.f64.min(hi, v))
+}
+
+pub fn unit(x: f64) -> f64 {
+    bounded(x, 0.0, 1.0)
+}
+
+pub fn coord(x: f64) -> f64 {
+    bounded(x, -1000000.0, 1000000.0)
+}
+
+pub fn frame(dt: f64) -> f64 {
+    bounded(dt, 0.0, 0.25)
+}
+
+pub fn smooth(t: f64) -> f64 {
+    let u = unit(t)
+    u * u * (3.0 - 2.0 * u)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_abi_version_impl() -> i32 {
+    0x00010000i32
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_frame_impl(dt: f64) -> f64 {
+    bounded(dt, 0.0, 0.1)
+}
+
+// Voxel IDs are not acoustic IDs. Keep this translation at the world boundary.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_surface_impl(voxel: i32, water: i32) -> i32 {
+    if water != 0 { return 4 }
+    if voxel == 3 || voxel == 6 || voxel == 24 || voxel == 46 || voxel == 60 || voxel == 61 { return 1 }
+    if voxel == 2 || voxel == 16 || voxel == 35 || voxel == 41 || voxel == 42 || voxel == 47 { return 2 }
+    if voxel == 9 || voxel == 18 || voxel == 62 { return 3 }
+    0
+}
+
+// Scalar WASM interface
+@export("bv_abi_version")
+pub fn bv_abi_version() -> i32 {
+    bv_abi_version_impl()
+}
+
+@export("bv_frame")
+pub fn bv_frame(dt: f64) -> f64 {
+    bv_frame_impl(dt)
+}
+
+@export("bv_surface")
+pub fn bv_surface(voxel: i32, water: i32) -> i32 {
+    bv_surface_impl(voxel, water)
+}

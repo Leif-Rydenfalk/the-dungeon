@@ -1,5 +1,6 @@
 // What you hold: real models with real surfaces, in gloved hands. Packed by tools/arms.py; weapons by Poly Haven (CC0), hands from the WebXR input profiles (MIT).
 import * as T from './three.module.js';
+import { bloodVfx as bv } from './blood-vfx.js';
 const NAME = ['pistol', 'rifle', 'pistol', 'grenade', 'hatchet', 'fist', 'torch'];
 let kit = null;
 // leather and cloth are drawn here once: grain, creases and a weave, as a height that becomes a normal map
@@ -18,265 +19,142 @@ export async function loadArms(at = './arms/') { if (kit) return kit; const [js,
 /** what the steel mirrors, for everything held and everything lying about */
 export const mirror = env => { for (const m of Object.values(kit.mats)) m.envMap = env; };
 /** weapon w as a group. bare: without the hands and with a light of its own, as it lies on the floor or hangs on somebody else */
-export function arms(w, bare) { const o = new T.Group(), own = {}; o.userData.j = {}; for (const p of kit.geo[NAME[w]]) { if (bare && p.n === 'hand') continue; const m = new T.Mesh(p.g, bare ? own[p.m] ||= kit.mats[p.m].clone() : kit.mats[p.m]); m.frustumCulled = !!bare; if (p.n && p.n !== 'hand') o.userData.j[p.n] = m; o.add(m); }
+export function arms(w, bare) { const o = new T.Group(), own = {}; o.userData.weapon = w; o.userData.bare = !!bare; o.userData.j = {}; for (const p of kit.geo[NAME[w]]) { if (bare && p.n === 'hand') continue; const m = new T.Mesh(p.g, bare ? own[p.m] ||= kit.mats[p.m].clone() : kit.mats[p.m]); m.frustumCulled = !!bare; if (p.n && p.n !== 'hand') o.userData.j[p.n] = m; o.add(m); }
   if (bare) { const v = new T.Vector3(.3, .3, .3), set = v.set.bind(v), copy = v.copy.bind(v), go = () => { const k = Math.max(.02, (v.x+v.y+v.z)/3*1.5); for (const m of Object.values(own)) m.envMapIntensity = k; }; v.set = (...a) => { set(...a); go(); return v; }; v.copy = q => { copy(q); go(); return v; }; o.userData.m = { uniforms: { uTint: { value: v } } }; } return o; }
 /** the light where you stand, on what you hold */
 export const lightArms = (sun, t, kick) => { const k = Math.max(t[0], t[1], t[2], .001), fk = Math.min(1, kick * 1.35); sun.color.setRGB(t[0]/k + (1.0 - t[0]/k)*fk, t[1]/k + (.78 - t[1]/k)*fk, t[2]/k + (.42 - t[2]/k)*fk); sun.intensity = Math.min(1.65, k*1.32)+kick*3.6; const e = Math.min(.72, k*.54)+kick*.48; for (const m of Object.values(kit.mats)) m.envMapIntensity = e; };
-/** Smooth 4-phase firearm reload animation: cant & drop -> mag seat impulse -> slide/bolt rack -> return to battery */
+
+// Hold transforms are reset by the caller before each additive pose.
 export function animateReload(g, w, p) {
-  const t = Math.max(0, Math.min(1, p));
-  const ss = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
-  const in_ = ss(0.0, 0.22, t);
-  const out = 1 - ss(0.80, 1.0, t);
-  const hold = in_ * out;
-  // Tactile magazine seat thump around t = 0.50..0.64
-  const seat = t > 0.48 && t < 0.66 ? Math.sin(((t - 0.48) / 0.18) * Math.PI) : 0;
-  // Crisp slide / bolt rack pullback around t = 0.66..0.86
-  const rack = t > 0.66 && t < 0.88 ? Math.sin(((t - 0.66) / 0.22) * Math.PI) : 0;
-  const rifle = w === 1;
-  g.position.x += hold * (rifle ? 0.032 : 0.022) - seat * 0.008;
-  g.position.y -= hold * (rifle ? 0.085 : 0.095) - seat * 0.026 + rack * 0.009;
-  g.position.z -= hold * (rifle ? 0.030 : 0.042) + rack * 0.016;
-  g.rotation.x += hold * (rifle ? -0.24 : -0.32) + seat * 0.095 - rack * 0.06;
-  g.rotation.y += hold * (rifle ? 0.26 : 0.30);
-  g.rotation.z += hold * (rifle ? 0.34 : 0.46) + rack * (rifle ? 0.14 : 0.08);
-  const sl = g.userData?.j?.slide;
-  if (sl) sl.position.z = -(rifle ? 0.086 : 0.040) * rack;
+  const offset = bv.bv_weapon_reload;
+  g.position.x += offset(0, w, p);
+  g.position.y += offset(1, w, p);
+  g.position.z += offset(2, w, p);
+  g.rotation.x += offset(3, w, p);
+  g.rotation.y += offset(4, w, p);
+  g.rotation.z += offset(5, w, p);
+  const slide = g.userData?.j?.slide;
+  if (slide) slide.position.z = offset(6, w, p);
 }
 
-// Per-weapon recoil impulse profiles: [zKick, pitchKick, rollKick, yPop, stiffness]
-const RECOIL_PROFILE = [
-  [1.15, 3.80, 0.75, 0.14, 24], // 0: pistol
-  [2.35, 2.75, 1.15, 0.20, 21], // 1: rifle
-  [1.25, 4.10, 0.85, 0.16, 24], // 2: alt pistol
-  [0.65, 1.60, 0.45, 0.10, 16], // 3: grenade
-  [0.80, 1.80, 0.90, 0.12, 18], // 4: hatchet
-  [0.55, 1.10, 0.40, 0.08, 20], // 5: fist
-  [0.25, 0.45, 0.15, 0.04, 15], // 6: torch
-];
-
-const _clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-const _fin = v => (Number.isFinite(v) ? v : 0);
-
-/**
- * Exact analytical critically-damped 2nd-order spring integrator (ζ = 1).
- * Unconditionally stable with zero overshoot across arbitrary dt (0.001s .. 0.25s+).
- * Operates in-place on a flat Float64Array [x, v] pair at index `i` — zero allocations.
- */
-function _stepSpring(buf, i, target, omega, dt) {
-  const x = buf[i], v = buf[i + 1];
-  const d = x - target;
-  const c2 = v + omega * d;
-  const e = Math.exp(-omega * dt);
-  buf[i] = target + (d + c2 * dt) * e;
-  buf[i + 1] = (v - omega * c2 * dt) * e;
+// The lamp is created only when the bridge supplies a real magazine reading.
+// Dispose its private resources on removal, never the shared arms kit.
+const LED_COLORS = [0x52ff91, 0xffb52f, 0xff2921];
+export function updateAmmoLED(group, rounds, capacity, time = 0) {
+  const data = group.userData;
+  let led = data.ammoLED;
+  if (!Number.isFinite(rounds) || !(capacity > 0) || data.bare || data.weapon > 2) {
+    if (led) led.visible = false;
+    return;
+  }
+  if (!led) {
+    led = data.ammoLED = new T.Mesh(new T.BoxGeometry(.006, .003, .002),
+      new T.MeshBasicMaterial({ toneMapped: false }));
+    led.frustumCulled = false;
+    if (data.weapon === 1) led.position.set(0, .079, .049);
+    else led.position.set(.007, .054, -.0075);
+    (data.weapon === 1 ? group : data.j?.slide || group).add(led);
+    group.addEventListener('removed', function releaseLED() {
+      group.removeEventListener('removed', releaseLED);
+      led.removeFromParent();
+      led.geometry.dispose();
+      led.material.dispose();
+      data.ammoLED = null;
+    });
+  }
+  led.visible = true;
+  const state = bv.bv_weapon_ammo_led(rounds, capacity);
+  led.material.color.setHex(LED_COLORS[state]).multiplyScalar(bv.bv_weapon_led_pulse(state, time));
+  return state;
 }
 
-/**
- * Zero-allocation critically-damped 2nd-order spring weapon feel engine.
- * Combines:
- *  1) Inertial turn lag / sway (yaw & pitch angular velocity + strafe bank)
- *  2) Walk / sprint figure-8 bob coupled to footstep phase + subtle breathing
- *  3) Landing weight dip (downward inertia + pitch dip)
- *  4) Punchy recoil kick + rotational recovery (per-weapon profiles)
- *  5) Vault / mantle hand-dip brace & crisp rise back to ready
- */
+const idle = {};
 export class WeaponSpring {
   constructor() {
-    // 14 springs × 2 floats (pos, vel) = 28 floats:
-    //  0: swayX   2: swayY   4: swayRy  6: swayRx  8: swayRz
-    // 10: bobX   12: bobY   14: bobRz  16: sprint
-    // 18: landY  20: landRx
-    // 22: recZ   24: recRx  26: recRz
-    // 28: vltY   30: vltRx  32: vltRz
     this._s = new Float64Array(34);
-    this._phase = 0;
-    this._time = 0;
-    this._prevYaw = null;
-    this._prevPitch = null;
-    this._prevKick = 0;
-    this._recoilOmega = 22;
-    this._recoilSign = 1;
-    // Pre-allocated output pose mutated in place every frame (zero GC allocations)
-    this.out = { px: 0, py: 0, pz: 0, rx: 0, ry: 0, rz: 0 };
+    this.out = {};
+    this.reset();
   }
 
-  /** Reset all spring state cleanly (e.g., on spawn, teleport, or weapon respawn). */
   reset() {
     this._s.fill(0);
-    this._phase = 0;
-    this._prevYaw = null;
-    this._prevPitch = null;
-    this._prevKick = 0;
-    this.out.px = this.out.py = this.out.pz = 0;
-    this.out.rx = this.out.ry = this.out.rz = 0;
-    return this.out;
+    this._time = this._phase = this._prevKick = this._weapon = 0;
+    this._prevYaw = this._prevPitch = NaN;
+    this._sign = 1;
+    const o = this.out;
+    o.px = o.py = o.pz = o.rx = o.ry = o.rz = 0;
+    return o;
   }
 
-  /** Inject landing impact impulse (impactSpeed in m/s or body.land scalar). */
   impulseLand(impact = 6) {
-    const k = _clamp(_fin(impact), 0, 28);
-    if (k <= 0) return;
-    const s = this._s;
-    // Critically-damped velocity impulse: peak displacement = v0 / (e * omega)
-    s[19] -= _clamp(k * 0.145, 0.22, 1.55); // landY vel (omega = 14 -> peak up to -0.041m)
-    s[21] -= _clamp(k * 0.36, 0.45, 3.20);  // landRx vel (omega = 15 -> peak dip)
+    this._s[19] += bv.bv_weapon_impulse(18, 1, 0, impact, 1);
+    this._s[21] += bv.bv_weapon_impulse(20, 1, 0, impact, 1);
   }
 
-  /** Inject punchy weapon recoil kick + rotational recovery for weapon index `w`. */
   impulseRecoil(w = 0, strength = 1) {
-    const prof = RECOIL_PROFILE[w] || RECOIL_PROFILE[0];
-    const k = _clamp(_fin(strength), 0, 2.5);
-    if (k <= 0) return;
-    const s = this._s;
-    this._recoilOmega = prof[4];
-    this._recoilSign = -this._recoilSign;
-    // Negative Z pulls weapon back toward shoulder; negative Rx climbs muzzle up in gunCam
-    s[23] -= prof[0] * k;                       // recZ vel
-    s[25] -= prof[1] * k;                       // recRx vel
-    s[27] += prof[2] * k * this._recoilSign;    // recRz vel (subtle alternating torque)
-    s[19] += prof[3] * k;                       // subtle upward wrist pop
+    this._weapon = w;
+    this._sign = -this._sign;
+    this._s[19] += bv.bv_weapon_impulse(18, 0, w, strength, this._sign);
+    for (let i = 22; i <= 26; i += 2)
+      this._s[i+1] += bv.bv_weapon_impulse(i, 0, w, strength, this._sign);
   }
 
-  /** Inject tactile vault / mantle hand-dip brace impulse. */
   impulseVault(strength = 1) {
-    const k = _clamp(_fin(strength), 0, 2.0);
-    if (k <= 0) return;
-    const s = this._s;
-    s[29] -= 2.35 * k;  // vltY vel (omega = 10 -> smooth ~-0.086m brace dip)
-    s[31] += 5.40 * k;  // vltRx vel (barrel lowers while bracing)
-    s[33] += 6.20 * k;  // vltRz vel (forearm cants inward across lip)
+    for (let i = 28; i <= 32; i += 2)
+      this._s[i+1] += bv.bv_weapon_impulse(i, 2, 0, strength, 1);
   }
 
-  /**
-   * Advance all critically-damped springs by `dt` seconds and write combined local offsets into `this.out`.
-   * Zero heap allocations per call.
-   *
-   * @param {number} dt Frame delta in seconds (clamped safely to [0, 0.25]).
-   * @param {object} [state] Optional frame telemetry:
-   *   { yaw, pitch, turnYaw, turnPitch, speed, strafe, vy, ground, sprint, bob, kick, land, mantled, weapon }
-   */
+  _step(i, h, target) {
+    const s = this._s, x = s[i], v = s[i+1];
+    s[i] = bv.bv_weapon_recoil_step(x, v, h, i, this._weapon, target, 0);
+    s[i+1] = bv.bv_weapon_recoil_step(x, v, h, i, this._weapon, target, 1);
+  }
+
   update(dt, state) {
-    const h = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
-    const s = this._s;
-    const st = state || null;
-    if (h === 0) return this.out;
+    const st = state || idle, s = this._s, o = this.out;
+    if (!Number.isFinite(dt) || dt <= 0) return o;
+    const h = Math.min(dt, .25);
     this._time += h;
+    const yaw = bv.bv_weapon_rate(this._prevYaw, st.yaw, st.turnYaw, h, 1);
+    const pitch = bv.bv_weapon_rate(this._prevPitch, st.pitch, st.turnPitch, h, 0);
+    this._prevYaw = st.yaw;
+    this._prevPitch = st.pitch;
+    if (st.land) this.impulseLand(st.land);
+    if (st.mantled) this.impulseVault();
+    const kick = bv.bv_weapon_kick(this._prevKick, st.kick);
+    if (kick) this.impulseRecoil(st.weapon, kick);
+    if (Number.isFinite(st.kick)) this._prevKick = st.kick;
 
-    // 1. Angular velocity for turn lag / sway (accepts explicit turn rates OR yaw/pitch angles)
-    let yawRate = 0, pitchRate = 0;
-    if (st) {
-      if (Number.isFinite(st.turnYaw)) {
-        yawRate = st.turnYaw;
-      } else if (Number.isFinite(st.yaw)) {
-        if (this._prevYaw !== null) {
-          let dy = st.yaw - this._prevYaw;
-          while (dy > Math.PI) dy -= Math.PI * 2;
-          while (dy < -Math.PI) dy += Math.PI * 2;
-          yawRate = dy / Math.max(h, 0.004);
-        }
-        this._prevYaw = st.yaw;
-      }
-      if (Number.isFinite(st.turnPitch)) {
-        pitchRate = st.turnPitch;
-      } else if (Number.isFinite(st.pitch)) {
-        if (this._prevPitch !== null) pitchRate = (st.pitch - this._prevPitch) / Math.max(h, 0.004);
-        this._prevPitch = st.pitch;
-      }
+    const ground = st.ground !== false, speed = ground ? st.speed : 0;
+    const sprint = +st.sprint || 0;
+    const phase = this._phase = bv.bv_weapon_phase(this._phase, st.bob, speed, ground, h);
+    for (let i = 0; i < 10; i += 2)
+      this._step(i, h, bv.bv_weapon_lag(i, yaw, pitch, st.strafe, ground ? 0 : st.vy));
+    this._step(10, h, bv.bv_weapon_sway_x(this._time, phase, speed, sprint));
+    this._step(12, h, bv.bv_weapon_sway_y(this._time, phase, speed, sprint));
+    this._step(14, h, bv.bv_weapon_bob_roll(phase, speed, sprint));
+    this._step(16, h, sprint);
+    for (let i = 18; i < s.length; i += 2) this._step(i, h, 0);
 
-      // Optional event edge triggers for 1-line main.js wiring
-      if (st.land > 0) this.impulseLand(st.land);
-      if (st.mantled) this.impulseVault(1);
-      if (Number.isFinite(st.kick)) {
-        if (st.kick > this._prevKick + 0.35) this.impulseRecoil(st.weapon || 0, Math.min(1.5, st.kick));
-        this._prevKick = st.kick;
-      }
-    }
-
-    yawRate = _clamp(_fin(yawRate), -8, 8);
-    pitchRate = _clamp(_fin(pitchRate), -6, 6);
-    const speed = st ? _clamp(_fin(st.speed), 0, 14) : 0;
-    const strafe = st ? _clamp(_fin(st.strafe), -1, 1) : 0;
-    const vy = st ? _clamp(_fin(st.vy), -16, 12) : 0;
-    const ground = st ? (st.ground !== false) : true;
-    const sprintTarget = st ? _clamp(typeof st.sprint === 'number' ? st.sprint : (st.sprint ? 1 : 0), 0, 1) : 0;
-
-    // Target turn lag / sway + air weightless float (gunCam: right is -x, forward is +z)
-    const airY = ground ? 0 : _clamp(-vy * 0.0038, -0.028, 0.026);
-    const tgtSwayX = _clamp(yawRate * 0.0068 - strafe * 0.009, -0.038, 0.038);
-    const tgtSwayY = _clamp(-pitchRate * 0.0052 + airY, -0.038, 0.038);
-    const tgtSwayRy = _clamp(yawRate * 0.022, -0.14, 0.14);
-    const tgtSwayRx = _clamp(-pitchRate * 0.018 + airY * 1.4, -0.12, 0.12);
-    const tgtSwayRz = _clamp(-yawRate * 0.016 - strafe * 0.042, -0.12, 0.12);
-
-    _stepSpring(s, 0, tgtSwayX, 14, h);
-    _stepSpring(s, 2, tgtSwayY, 14, h);
-    _stepSpring(s, 4, tgtSwayRy, 16, h);
-    _stepSpring(s, 6, tgtSwayRx, 16, h);
-    _stepSpring(s, 8, tgtSwayRz, 14, h);
-
-    // 2. Walk / sprint figure-8 bob tied to footstep phase + subtle idle breathing
-    let phase;
-    if (st && Number.isFinite(st.bob)) {
-      phase = st.bob * 1.337;
-    } else {
-      if (ground && speed > 0.15) this._phase += (2.35 * speed / (0.65 + 0.22 * speed)) * 1.337 * h;
-      phase = this._phase;
-    }
-    const moveK = ground ? _clamp(speed / 5.2, 0, 1.35) : 0;
-    const breathX = Math.sin(this._time * 0.95) * 0.0014;
-    const breathY = Math.cos(this._time * 1.90) * 0.0018;
-    const bobAmp = moveK * (1 + sprintTarget * 0.45);
-    const tgtBobX = Math.sin(phase) * 0.0105 * bobAmp + breathX;
-    const tgtBobY = Math.abs(Math.cos(phase)) * 0.0115 * bobAmp - 0.005 * bobAmp + breathY;
-    const tgtBobRz = Math.sin(phase) * 0.022 * bobAmp;
-
-    _stepSpring(s, 10, tgtBobX, 18, h);
-    _stepSpring(s, 12, tgtBobY, 18, h);
-    _stepSpring(s, 14, tgtBobRz, 16, h);
-    _stepSpring(s, 16, sprintTarget, 11, h);
-
-    // 3. Landing weight dip recovery
-    _stepSpring(s, 18, 0, 14, h);
-    _stepSpring(s, 20, 0, 15, h);
-
-    // 4. Recoil kick & rotational recovery
-    const rw = this._recoilOmega;
-    _stepSpring(s, 22, 0, rw, h);
-    _stepSpring(s, 24, 0, rw * 0.85, h);
-    _stepSpring(s, 26, 0, rw * 0.78, h);
-
-    // 5. Vault / mantle hand-dip recovery
-    _stepSpring(s, 28, 0, 10, h);
-    _stepSpring(s, 30, 0, 10.5, h);
-    _stepSpring(s, 32, 0, 10.5, h);
-
-    // Combine into pre-allocated output struct
-    const sp = s[16];
-    const out = this.out;
-    out.px = s[0] + s[10];
-    out.py = s[2] + s[12] + s[18] + s[28] - sp * 0.048;
-    out.pz = s[22] - sp * 0.012;
-    out.rx = s[6] + s[20] + s[24] + s[30] + sp * 0.28;
-    out.ry = s[4] - sp * 0.24;
-    out.rz = s[8] + s[14] + s[26] + s[32] + sp * 0.12;
-    return out;
+    const pose = bv.bv_weapon_pose;
+    o.px = pose(0, s[0], s[10], 0, 0, s[16]);
+    o.py = pose(1, s[2], s[12], s[18], s[28], s[16]);
+    o.pz = pose(2, s[22], 0, 0, 0, s[16]);
+    o.rx = pose(3, s[6], s[20], s[24], s[30], s[16]);
+    o.ry = pose(4, s[4], 0, 0, 0, s[16]);
+    o.rz = pose(5, s[8], s[14], s[26], s[32], s[16]);
+    return o;
   }
 }
 
 export const createWeaponFeel = () => new WeaponSpring();
 
-/**
- * Apply spring offsets onto a held weapon/arm Three.js Group (additive over base HOLD pose).
- * Works cleanly with any object exposing `.position` and `.rotation` (no DOM required).
- */
 export function applyWeaponFeel(g, feel, w = 0, lamp = false) {
   if (!g || !feel) return;
-  const o = feel.out || feel;
-  const scale = lamp ? 0.35 : 1;
+  const o = feel.out || feel, scale = lamp ? .35 : 1;
   g.position.x += o.px * (lamp ? -scale : 1);
   g.position.y += o.py * scale;
-  g.position.z += o.pz * (lamp ? 0.15 : 1);
+  g.position.z += o.pz * (lamp ? .15 : 1);
   g.rotation.x += o.rx * scale;
   g.rotation.y += o.ry * scale;
   g.rotation.z += o.rz * scale;

@@ -1,0 +1,40 @@
+namespace dungeon_vfx
+
+// Quick attack, slower release. One envelope per speaker, never global.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_speaker_pulse_impl(previous: f64, level: f64, dt: f64) -> f64 {
+    let x = unit(previous)
+    let target = unit(level)
+    let rate = if target > x { 36.0 } else { 7.0 }
+    unit(target + (x - target) * std.f64.exp(-rate * frame(dt)))
+}
+
+priv fn pulse(age: f64) -> f64 {
+    0.5 - 0.5 * std.f64.cos(coord(age) * 5.23598775598)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_beacon_scale_impl(age: f64) -> f64 {
+    0.88 + 0.26 * pulse(age)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_beacon_alpha_impl(age: f64) -> f64 {
+    0.56 + 0.42 * pulse(age)
+}
+
+// Scalar WASM interface
+@export("bv_speaker_pulse")
+pub fn bv_speaker_pulse(previous: f64, level: f64, dt: f64) -> f64 {
+    bv_speaker_pulse_impl(previous, level, dt)
+}
+
+@export("bv_beacon_scale")
+pub fn bv_beacon_scale(age: f64) -> f64 {
+    bv_beacon_scale_impl(age)
+}
+
+@export("bv_beacon_alpha")
+pub fn bv_beacon_alpha(age: f64) -> f64 {
+    bv_beacon_alpha_impl(age)
+}

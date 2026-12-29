@@ -1,0 +1,171 @@
+namespace dungeon_hud
+
+priv fn smooth(v: f64) -> f64 {
+    let t = bound(v, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CSS coordinates use the actual backing scale, independent of world resolution.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_hud_dpr_impl(device: f64, compact: i32) -> f64 {
+    bound(device, 1.0, if compact == 1i32 { 1.5 } else { 2.0 })
+}
+
+@export("bh_hud_dpr")
+pub fn bh_hud_dpr(device: f64, compact: i32) -> f64 {
+    bh_hud_dpr_impl(device, compact)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_snap_impl(css: f64, dpr: f64) -> f64 {
+    let scale = bh_hud_dpr_impl(dpr, 0i32)
+    std.f64.floor(bound(finite(css, 0.0), -1e7, 1e7) * scale + 0.5) / scale
+}
+
+@export("bh_snap")
+pub fn bh_snap(css: f64, dpr: f64) -> f64 {
+    bh_snap_impl(css, dpr)
+}
+
+/// Layout IDs: center X/Y, compass Y, discovery Y, prompt Y, pip Y,
+/// pip width/height, arc radius, usable text width, backing pixel count.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_layout_impl(id: i32, width: f64, height: f64, dpr: f64) -> f64 {
+    let w = bound(width, 1.0, 16384.0)
+    let h = bound(height, 1.0, 16384.0)
+    if id == 10i32 { return std.f64.floor(w * bh_hud_dpr_impl(dpr, 0i32) + 0.5) }
+    let y = if id == 0i32 { w * 0.5 }
+        else if id == 1i32 { h * 0.5 }
+        else if id == 2i32 { if w < 640.0 { 76.0 } else { 30.0 } }
+        else if id == 3i32 { std.f64.max(if w < 640.0 { 105.0 } else { 70.0 }, h * 0.21) }
+        else if id == 4i32 { h * 0.67 }
+        else if id == 5i32 { if w < 300.0 { 68.0 } else { 54.0 } }
+        else if id == 6i32 { 4.0 }
+        else if id == 7i32 { 7.0 }
+        else if id == 8i32 { 19.0 }
+        else { std.f64.max(1.0, w - 24.0) }
+    bh_snap_impl(y, dpr)
+}
+
+@export("bh_layout")
+pub fn bh_layout(id: i32, width: f64, height: f64, dpr: f64) -> f64 {
+    bh_layout_impl(id, width, height, dpr)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_ammo_pip_x_impl(index: i32, dpr: f64) -> f64 {
+    bh_snap_impl(12.0 + bound(index.to_f64(), 0.0, 31.0) * 6.0, dpr)
+}
+
+@export("bh_ammo_pip_x")
+pub fn bh_ammo_pip_x(index: i32, dpr: f64) -> f64 {
+    bh_ammo_pip_x_impl(index, dpr)
+}
+
+/// -1 outside the strip, 0 empty, 1 filled, 2 low magazine.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_ammo_pip_state_impl(index: i32, ammo: i32, capacity: i32) -> i32 {
+    if index < 0i32 || index >= capacity || index >= 32i32 { return -1i32 }
+    if index >= ammo { return 0i32 }
+    if ammo.to_f64() <= capacity.to_f64() * 0.25 { 2i32 } else { 1i32 }
+}
+
+@export("bh_ammo_pip_state")
+pub fn bh_ammo_pip_state(index: i32, ammo: i32, capacity: i32) -> i32 {
+    bh_ammo_pip_state_impl(index, ammo, capacity)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_mag_capacity_impl(weapon: i32) -> i32 {
+    if weapon == 0i32 { 12i32 } else if weapon == 1i32 { 8i32 } else if weapon == 2i32 { 24i32 } else { 0i32 }
+}
+
+@export("bh_mag_capacity")
+pub fn bh_mag_capacity(weapon: i32) -> i32 {
+    bh_mag_capacity_impl(weapon)
+}
+
+/// 240 ms fade-in, 1560 ms hold and 600 ms fade-out.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_banner_alpha_impl(age_ms: f64) -> f64 {
+    let t = finite(age_ms, -1.0)
+    if t < 0.0 || t >= 2400.0 { return 0.0 }
+    if t < 240.0 { smooth(t / 240.0) } else { smooth((2400.0 - t) / 600.0) }
+}
+
+@export("bh_banner_alpha")
+pub fn bh_banner_alpha(age_ms: f64) -> f64 {
+    bh_banner_alpha_impl(age_ms)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_reload_arc_rad_impl(progress: f64) -> f64 {
+    bound(progress, 0.0, 1.0) * 6.283185307179586
+}
+
+@export("bh_reload_arc_rad")
+pub fn bh_reload_arc_rad(progress: f64) -> f64 {
+    bh_reload_arc_rad_impl(progress)
+}
+
+/// Quantized luminance keeps the canvas clean between visible changes.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_pulse_impl(now_ms: f64, period_ms: f64) -> f64 {
+    let phase = bound(now_ms, 0.0, 1e12) / bound(period_ms, 100.0, 10000.0)
+    let wave = 1.0 - std.f64.abs(2.0 * (phase - std.f64.floor(phase)) - 1.0)
+    std.f64.floor(8.0 + 12.0 * smooth(wave)) / 20.0
+}
+
+@export("bh_pulse")
+pub fn bh_pulse(now_ms: f64, period_ms: f64) -> f64 {
+    bh_pulse_impl(now_ms, period_ms)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_low_ammo_pulse_impl(ammo: i32, capacity: i32, now_ms: f64) -> f64 {
+    if capacity > 0i32 && ammo.to_f64() <= capacity.to_f64() * 0.25 {
+        bh_pulse_impl(now_ms, 760.0)
+    } else {
+        1.0
+    }
+}
+
+@export("bh_low_ammo_pulse")
+pub fn bh_low_ammo_pulse(ammo: i32, capacity: i32, now_ms: f64) -> f64 {
+    bh_low_ammo_pulse_impl(ammo, capacity, now_ms)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_exploration_pct_impl(visited: f64, total: f64) -> i32 {
+    if total < 1.0 || !std.f64.is_finite(total) { return 0i32 }
+    std.f64.floor(bound(visited, 0.0, total) / total * 100.0 + 0.5).to_i32()
+}
+
+@export("bh_exploration_pct")
+pub fn bh_exploration_pct(visited: f64, total: f64) -> i32 {
+    bh_exploration_pct_impl(visited, total)
+}
+
+/// The menu's hardware keys advance the selected preset on each press.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_next_option_impl(current: i32, count: i32) -> i32 {
+    if current < 0i32 || count <= 1i32 || current >= count - 1i32 { 0i32 } else { current + 1i32 }
+}
+
+@export("bh_next_option")
+pub fn bh_next_option(current: i32, count: i32) -> i32 {
+    bh_next_option_impl(current, count)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_pause_scale_impl(width: f64, height: f64) -> f64 {
+    let w = bound(width, 1.0, 16384.0)
+    let h = bound(height, 1.0, 16384.0)
+    let want = bound(std.f64.min((w - 24.0) / 590.0, (h - 48.0) / 512.0), 0.25, 1.04)
+    want / bound(std.f64.min(h / 800.0, w / 1180.0), 0.25, 1.0)
+}
+
+@export("bh_pause_scale")
+pub fn bh_pause_scale(width: f64, height: f64) -> f64 {
+    bh_pause_scale_impl(width, height)
+}

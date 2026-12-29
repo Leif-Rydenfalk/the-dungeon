@@ -337,3 +337,137 @@ export function installCrispHudStyles(doc = globalThis.document) {
   else if (typeof doc.head.appendChild === 'function') doc.head.appendChild(style);
   return style;
 }
+
+import { hud } from './blood-hud.js';
+
+const PROMPTS = ['', 'OPEN GATE', 'CLOSE GATE', 'CLIMB LADDER', 'RELOAD', 'SMASH CRATE', 'FLASHLIGHT', 'PING'];
+const ACTION_BITS = { open: 1, close: 2, climb: 4, reload: 8, smash: 16, flashlight: 32, ping: 64 };
+const PIP_COLORS = ['#244254', '#92fbd1', '#ff995b'];
+const ARROWS = ['▼', '', '▲'];
+const ICONS = { look: '◉', loot: '◆', chest: '◆', danger: '!', enemy: '!', rally: '⚑', help: '⚑' };
+export const pingIcon = kind => ICONS[kind] ?? '◉';
+
+// One transparent Canvas2D per viewport. Render from the existing game tick,
+// including while the wrist is lowered. No additional frame loop or GL context.
+export function createCrispHudLayer(opts = {}) {
+  const doc = opts.document ?? globalThis.document;
+  const win = opts.window ?? globalThis.window;
+  const canvas = opts.canvas ?? doc.createElement('canvas');
+  const c = canvas.getContext('2d');
+  if (!c) throw new Error('Canvas2D unavailable for Dungeon HUD');
+  canvas.className = 'dd-crisp-hud';
+  canvas.setAttribute?.('aria-hidden', 'true');
+  Object.assign(canvas.style, { position: 'fixed', pointerEvents: 'none', zIndex: '5' });
+  if (!opts.canvas) (opts.container ?? doc.body).appendChild(canvas);
+
+  let width, height, dpr, dirty = true, draws = 0, disposed = false;
+  const previous = [];
+  const layout = id => hud.bh_layout(id, width, height, dpr);
+  function resize(w = opts.width ?? win?.innerWidth, h = opts.height ?? win?.innerHeight,
+    device = opts.deviceDpr ?? win?.devicePixelRatio ?? 1, left = 0, top = 0) {
+    const scale = hud.bh_hud_dpr(device, opts.compact);
+    if (canvas.style.left !== left + 'px') canvas.style.left = left + 'px';
+    if (canvas.style.top !== top + 'px') canvas.style.top = top + 'px';
+    if (width === w && height === h && dpr === scale) return;
+    width = w;
+    height = h;
+    dpr = scale;
+    canvas.width = layout(10);
+    canvas.height = hud.bh_layout(10, height, width, dpr);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.imageSmoothingEnabled = false;
+    dirty = true;
+  }
+  const label = (text, x, y, size, color) => drawCrispText(c, text, x, y, {
+    color, size, weight: 700, scale: dpr, baseline: 'middle', align: 'center', maxWidth: layout(9),
+  });
+  function track(i, value) {
+    if (previous[i] !== value) {
+      previous[i] = value;
+      dirty = true;
+    }
+  }
+
+  // s carries the wrist sample. Discovery and optional prompt bits come from
+  // the co-op bridge. Project mutable contacts before testing dirtiness.
+  function render(s = {}, now = performance.now(), radar = s, bridge = s, local = null) {
+    if (disposed) return false;
+    const view = s.view;
+    if (view) resize(view[2], view[3], undefined, view[0], view[1]);
+    else if (!width) resize();
+    const hidden = !!(s.hidden || s.menu || s.shop || local?.dead || local?.lost || doc?.hidden ||
+      doc?.querySelector?.('#menu')?.hidden === false || globalThis.__dd?.reports?.up);
+    if (canvas.hidden !== hidden) canvas.hidden = hidden;
+    if (hidden) return false;
+
+    const mag = s.mag ?? local?.data?.mag?.[local.w] ?? radar.ammo ?? 0;
+    const ammoHidden = local?.q?.am?.hidden;
+    const cap = ammoHidden ? 0 : s.magSize ?? (local ? hud.bh_mag_capacity(local.w) : radar.magSize ?? 0);
+    const pulse = hud.bh_low_ammo_pulse(mag, cap, now);
+    const arc = !ammoHidden && s.reloading ? hud.bh_reload_arc_rad(s.reloadProgress) : 0;
+    const title = s.chamber ?? bridge.chamber ?? '';
+    const alpha = title ? hud.bh_banner_alpha(now - (s.discoveryAt ?? bridge.discoveryAt)) : 0;
+    const action = s.prompt?.replace(/^\[E\] /, '') ?? '';
+    // Keep native use verbs for chests, shops, levers and sealed doors.
+    const bits = action ? ACTION_BITS[action] ?? 0 : s.prompts ?? bridge.prompts ?? 0;
+    const code = hud.bh_select_prompt(bits);
+    const prompt = PROMPTS[code] || s.prompt || '';
+    const p = radar.pings?.[0];
+    const pos = radar.pos ?? s.p;
+    const count = radar.pingCount ?? radar.pings?.length ?? 0;
+    const target = count && p && pos ? p : null;
+    let x = 0, arrow = 0, meters = 0;
+    if (target) {
+      const dx = (p.x ?? p.pos?.[0]) - pos[0], dy = (p.y ?? p.pos?.[1]) - pos[1], dz = (p.z ?? p.pos?.[2]) - pos[2];
+      x = hud.bh_snap(hud.bh_compass_screen_x(dx, dz, radar.yaw, width), dpr);
+      arrow = hud.bh_compass_vert_arrow(dy);
+      meters = hud.bh_snap(hud.bh_compass_dist_m(dx, dy, dz), 1);
+    }
+    track(0, mag); track(1, cap); track(2, pulse); track(3, arc); track(4, alpha);
+    track(5, title); track(6, prompt); track(7, x); track(8, arrow); track(9, meters);
+    track(10, target?.kind); track(11, !!target);
+    if (!dirty) return false;
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    const cx = layout(0), cy = layout(1);
+    const y = layout(5), w = layout(6), h = layout(7);
+    c.globalAlpha = pulse;
+    for (let i = 0; i < cap; i++) {
+      const state = hud.bh_ammo_pip_state(i, mag, cap);
+      if (state < 0) break;
+      c.fillStyle = PIP_COLORS[state];
+      c.fillRect(hud.bh_ammo_pip_x(i, dpr), y, w, h);
+    }
+    c.globalAlpha = 1;
+    if (arc) {
+      c.strokeStyle = '#84ecff';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(cx, cy, layout(8), -Math.PI / 2, arc - Math.PI / 2);
+      c.stroke();
+    }
+    if (alpha) {
+      c.globalAlpha = alpha;
+      label(title, cx, layout(3), 19, '#ffdc9a');
+      c.globalAlpha = 1;
+    }
+    if (prompt) label(prompt, cx, layout(4), 15, '#f7e9c2');
+    if (target) label(`${pingIcon(p.kind)} ${meters}m ${ARROWS[arrow + 1]}`, x, layout(2), 14, '#98f4ff');
+    dirty = false;
+    draws++;
+    return true;
+  }
+  const sync = () => resize();
+  if (opts.autoResize !== false) win?.addEventListener?.('resize', sync);
+  if (opts.width || opts.autoResize !== false) sync();
+  return {
+    canvas, resize, render, invalidate() { dirty = true; },
+    get dpr() { return dpr; }, get redrawCount() { return draws; },
+    dispose() {
+      disposed = true;
+      win?.removeEventListener?.('resize', sync);
+      if (!opts.canvas) canvas.remove();
+    },
+  };
+}

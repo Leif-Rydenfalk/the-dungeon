@@ -1,0 +1,171 @@
+namespace dungeon_hud
+
+// The host retains one word per controller. The backdrop and fire gate both
+// project the very same pause bit. WAIT survives elapsed time until release.
+pub const PAUSE: i32 = 1i32
+pub const WAIT: i32 = 2i32
+pub const BLUR: i32 = 4i32
+pub const HIDDEN: i32 = 8i32
+pub const LOCK: i32 = 16i32
+pub const FALLBACK: i32 = 32i32
+
+/// 0 reset, 1 open, 2 resume, 3 Esc, 4 unlock, 5 lock, 6 blur, 7 hide,
+/// 8 focus, 9 show, 10 release, 11 absorb, 12 lock failure, 13 clear fallback.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_pause_transition_impl(state: i32, event: i32, in_game: i32, touch: i32, modal: i32) -> i32 {
+    let s = state & 63i32
+    let active = in_game == 1i32 && modal == 0i32
+    if event == 0i32 { return 0i32 }
+    if event == 1i32 { return s | PAUSE | WAIT }
+    if event == 3i32 && !active { return s }
+    if event == 3i32 && (s & PAUSE) == 0i32 { return s | PAUSE | WAIT }
+    if event == 2i32 || event == 3i32 {
+        if !active || (s & HIDDEN) != 0i32 { return s }
+        // Only a new user gesture can resume. Retain the unlock fallback.
+        return (s & (LOCK | FALLBACK)) | WAIT
+    }
+    if event == 4i32 {
+        let released = s & 47i32
+        if active && touch == 0i32 && (s & FALLBACK) == 0i32 {
+            return released | PAUSE | WAIT
+        }
+        return released
+    }
+    // The initiating gesture armed WAIT. Lock delivery can race its mouseup.
+    // A grant renews the time gate but cannot undo a completed release.
+    if event == 5i32 { return (s & 31i32) | LOCK }
+    if event == 6i32 || event == 7i32 {
+        let lost = if event == 6i32 { BLUR } else { HIDDEN }
+        let menu = if active { PAUSE } else { 0i32 }
+        return s | lost | menu | WAIT
+    }
+    if event == 8i32 { return s & 59i32 }
+    if event == 9i32 { return s & 55i32 }
+    if event == 10i32 { return s & 61i32 }
+    if event == 11i32 { return s | WAIT }
+    if event == 12i32 { return (s & 47i32) | FALLBACK }
+    if event == 13i32 { return s & 31i32 }
+    s
+}
+
+@export("bh_pause_transition")
+pub fn bh_pause_transition(state: i32, event: i32, in_game: i32, touch: i32, modal: i32) -> i32 {
+    bh_pause_transition_impl(state, event, in_game, touch, modal)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_pause_is_paused_impl(state: i32) -> i32 {
+    state & PAUSE
+}
+
+@export("bh_pause_is_paused")
+pub fn bh_pause_is_paused(state: i32) -> i32 {
+    bh_pause_is_paused_impl(state)
+}
+
+/// Return 0 ignore, 1 toggle, 2 paired unlock/Esc, 3 duplicate keydown.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_escape_action_impl(
+    state: i32, now: f64, last_key: f64, last_loss: f64, window_ms: f64,
+    in_game: i32, modal: i32, repeated: i32,
+) -> i32 {
+    if in_game != 1i32 || modal != 0i32 || repeated != 0i32 || !std.f64.is_finite(now) || (state & HIDDEN) != 0i32 { return 0i32 }
+    let period = bound(window_ms, 0.0, 1000.0)
+    if (state & PAUSE) != 0i32 && now - last_loss <= period { return 2i32 }
+    if now - last_key <= std.f64.min(40.0, period) { return 3i32 }
+    1i32
+}
+
+@export("bh_escape_action")
+pub fn bh_escape_action(
+    state: i32, now: f64, last_key: f64, last_loss: f64, window_ms: f64,
+    in_game: i32, modal: i32, repeated: i32,
+) -> i32 {
+    bh_escape_action_impl(state, now, last_key, last_loss, window_ms, in_game, modal, repeated)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_guard_until_impl(previous: f64, now: f64, duration: f64) -> f64 {
+    let t = bound(now, 0.0, 1e15)
+    std.f64.max(bound(previous, 0.0, 1e16), t + bound(finite(duration, 300.0), 0.0, 1e12))
+}
+
+@export("bh_guard_until")
+pub fn bh_guard_until(previous: f64, now: f64, duration: f64) -> f64 {
+    bh_guard_until_impl(previous, now, duration)
+}
+
+/// Pad and automatic targeting also check the weapon cooldown, in seconds.
+/// play() subtracts up to 100 ms before its first shot check. Cover that
+/// entire frame even when the resume gesture arrived just before the tick.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_weapon_cooldown_impl(current: f64, now: f64, deadline: f64, state: i32, held: i32) -> f64 {
+    let cd = finite(current, 0.0)
+    let blocked = bh_playing_impl(state, 1i32, 0i32) == 0i32 || (held == 1i32 && (state & WAIT) != 0i32)
+    // Keep at least one tick protected while the resume control is held.
+    let remaining = bound(deadline - now, if blocked { 1.0 } else { 0.0 }, 1e12)
+    if remaining == 0.0 { return cd }
+    std.f64.max(cd, (remaining + 100.0) / 1000.0)
+}
+
+@export("bh_weapon_cooldown")
+pub fn bh_weapon_cooldown(current: f64, now: f64, deadline: f64, state: i32, held: i32) -> f64 {
+    bh_weapon_cooldown_impl(current, now, deadline, state, held)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_playing_impl(state: i32, in_game: i32, modal: i32) -> i32 {
+    if in_game == 1i32 && modal == 0i32 && state >= 0i32 && state < 64i32 && (state & (PAUSE | BLUR | HIDDEN)) == 0i32 {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+@export("bh_playing")
+pub fn bh_playing(state: i32, in_game: i32, modal: i32) -> i32 {
+    bh_playing_impl(state, in_game, modal)
+}
+
+/// Touch has no synthetic mouseup. Desktop requires both a primary release
+/// and a live lock (or the explicitly negotiated unlocked WebView fallback).
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_fire_allowed_impl(
+    state: i32, now: f64, deadline: f64, in_game: i32, touch: i32, locked: i32, modal: i32,
+) -> i32 {
+    if bh_playing_impl(state, in_game, modal) == 0i32 { return 0i32 }
+    if !std.f64.is_finite(now) || !std.f64.is_finite(deadline) || now < deadline || deadline < 0.0 { return 0i32 }
+    if touch == 1i32 { return 1i32 }
+    if (state & WAIT) != 0i32 || (locked != 1i32 && (state & FALLBACK) == 0i32) { return 0i32 }
+    1i32
+}
+
+@export("bh_fire_allowed")
+pub fn bh_fire_allowed(
+    state: i32, now: f64, deadline: f64, in_game: i32, touch: i32, locked: i32, modal: i32,
+) -> i32 {
+    bh_fire_allowed_impl(state, now, deadline, in_game, touch, locked, modal)
+}
+
+/// Dispatch codes drive host effects only. A focus/lock acquisition is never a shot.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bh_press_action_impl(
+    state: i32, now: f64, deadline: f64, in_game: i32, touch: i32, locked: i32, modal: i32,
+    focused: i32, button: i32,
+) -> i32 {
+    if in_game != 1i32 || modal != 0i32 { return 0i32 }
+    if (state & (PAUSE | HIDDEN)) != 0i32 { return 1i32 }
+    if focused != 1i32 || (state & BLUR) != 0i32 { return 2i32 }
+    if touch == 0i32 && locked == 0i32 && (state & FALLBACK) == 0i32 { return 3i32 }
+    if touch == 0i32 && button == 2i32 && (state & FALLBACK) != 0i32 { return 4i32 }
+    if bh_fire_allowed_impl(state, now, deadline, in_game, touch, locked, modal) == 0i32 { return 5i32 }
+    if button == 0i32 { 6i32 } else { 7i32 }
+}
+
+@export("bh_press_action")
+pub fn bh_press_action(
+    state: i32, now: f64, deadline: f64, in_game: i32, touch: i32, locked: i32, modal: i32,
+    focused: i32, button: i32,
+) -> i32 {
+    bh_press_action_impl(state, now, deadline, in_game, touch, locked, modal, focused, button)
+}

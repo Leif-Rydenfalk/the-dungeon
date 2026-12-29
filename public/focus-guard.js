@@ -1,20 +1,5 @@
-// Zero-dependency browser focus, pointer-lock, Esc recovery & anti-phantom-fire guard.
-// Works identically across CE Browser (WKWebView), Safari, Chrome, Firefox, and iPadOS.
-//
-// Core invariants:
-// 1. First-click-to-focus NEVER fires your weapon: returning from blur, tab switch,
-//    window reactivation, or Pause Menu enforces BOTH `now >= suppressFireUntil` (300 ms)
-//    AND `awaitingMouseUp === false` (mouse button must be released after focus/lock click).
-// 2. Deterministic Esc -> Pause -> Resume loop with double-Esc / pointerlockchange
-//    deduplication (no instant bounce back to play when a browser emits both
-//    `pointerlockchange(unlocked)` and `keydown('Escape')` for one physical key press).
-// 3. Zero stuck keys: every blur, visibility hidden, pause, or lock loss immediately
-//    releases every held key and mouse button and notifies listeners.
-// 4. Automatic `pointerlockerror` / unsupported-API unlocked mouselook fallback:
-//    if any WebView refuses pointer lock, the game cleanly switches to relative
-//    unlocked/drag mouselook with spike clamping instead of trapping the player.
-// 5. Auto-focuses `canvas` (`tabIndex = 0`) on enter/resume/window-focus and prevents
-//    browser chrome or stray focusable elements from stealing WASD/Space/R/Esc keys.
+// Browser effects for the Wave-5 Blood pause/lock FSM. Keep the Wave-4 API.
+import { hud } from './blood-hud.js';
 
 export const FOCUS_GUARD_VERSION = 'wave4-10-1.0.0';
 
@@ -55,78 +40,155 @@ function isEditableTarget(el) {
   return false;
 }
 
+
 export function clampDelta(v, maxAbs = DEFAULT_MAX_LOOK_DELTA) {
-  if (!Number.isFinite(v)) return 0;
-  if (v > maxAbs) return maxAbs;
-  if (v < -maxAbs) return -maxAbs;
-  return v;
+  return hud.bh_look_delta(v, maxAbs);
 }
 
-/**
- * Pure, deterministic focus, pointer-lock, Esc, and fire-suppression state machine.
- */
+const RESET = 0, OPEN = 1, RESUME = 2, ESC = 3, UNLOCK = 4, LOCK = 5, BLUR = 6,
+  HIDE = 7, FOCUS = 8, SHOW = 9, RELEASE = 10, ABSORB = 11, FALLBACK = 12, NATIVE = 13;
+const pressActions = ['not-in-game', 'paused', 'focus-recovered', 'reacquire-lock',
+  'unlocked-look-drag', 'fire-suppressed', 'fire', 'aux-button'];
+
+// PauseController and standalone/attached FocusGuard share this binding. No
+// mirrored paused boolean. Browser effects run after the synchronous projection.
+export class PauseBinding {
+  constructor({ guardMs = DEFAULT_FIRE_GUARD_MS, escDedupMs = DEFAULT_ESC_DEDUP_MS, backdrop = null } = {}) {
+    this.guardMs = guardMs;
+    this.escDedupMs = escDedupMs;
+    this.backdrop = backdrop;
+    this.reset();
+  }
+
+  isPaused() {
+    const paused = !!hud.bh_pause_is_paused(this.state);
+    if (this.backdrop && this.backdrop.hidden !== !paused) this.backdrop.hidden = !paused;
+    return paused;
+  }
+  get paused() { return this.isPaused(); }
+  get suppressUntilMouseUp() { return !!(this.state & 2); }
+
+  reset() {
+    this.lockRequest = null;
+    this.state = hud.bh_pause_transition(0, RESET, 0, 0, 0);
+    this.focusGuardUntil = 0;
+    this.reason = '';
+    this.hadPointerLock = false;
+    this.lastLoss = this.lastKey = -Infinity;
+    this.isPaused();
+  }
+  arm(now) {
+    this.focusGuardUntil = hud.bh_guard_until(this.focusGuardUntil, now, this.guardMs);
+    return this.focusGuardUntil;
+  }
+  step(event, now, { inGame = true, touch = false, modalOpen = false } = {}) {
+    this.state = hud.bh_pause_transition(this.state, event, inGame, touch, modalOpen);
+    if (now !== undefined) this.arm(now);
+    return this.isPaused();
+  }
+  open(reason = 'manual', now = 0) {
+    this.reason = reason;
+    return this.step(OPEN, now);
+  }
+  request(requestLock) {
+    if (!requestLock) return;
+    const failed = () => {
+      if (this.lockRequest === failed) this.step(FALLBACK);
+    };
+    this.lockRequest = failed;
+    try { requestLock?.()?.catch?.(failed); } catch { failed(); }
+  }
+  resume(now = 0, requestLock) {
+    if (this.step(RESUME, now)) return false;
+    this.reason = '';
+    this.lastLoss = -Infinity;
+    this.request(requestLock);
+    return true;
+  }
+  onEscape(opts = {}) {
+    const { now = 0, inGame, modalOpen, repeat, requestLock } = opts;
+    const action = hud.bh_escape_action(this.state, now, this.lastKey, this.lastLoss,
+      this.escDedupMs, inGame, modalOpen, repeat);
+    if (action === 0) return 'ignored';
+    if (action === 3) return 'deduped';
+    this.lastKey = now;
+    if (action === 2) return 'deduped-pause';
+    if (this.step(ESC, now, opts)) {
+      this.reason = 'escape';
+      return 'paused';
+    }
+    this.reason = '';
+    this.lastLoss = -Infinity;
+    this.request(requestLock);
+    return 'resumed';
+  }
+  lose(event, reason, opts) {
+    const before = this.paused;
+    const after = this.step(event, opts.now ?? 0, opts);
+    if (before || !after) return 'ignored';
+    this.reason = reason;
+    if (event === UNLOCK) this.lastLoss = opts.now ?? 0;
+    return 'paused';
+  }
+  onPointerLockChange(opts = {}) {
+    this.lockRequest = null;
+    if (!opts.locked) return this.lose(UNLOCK, 'pointerlock', opts) === 'paused' ? 'paused' : 'unlocked';
+    this.hadPointerLock = true;
+    this.step(LOCK, opts.now ?? 0);
+    return 'locked';
+  }
+  restoreFocus(now) { this.step(FOCUS, now); }
+  restoreVisibility(now) { this.step(SHOW, now); }
+  onBlur(opts = {}) { return this.lose(BLUR, 'blur', opts); }
+  onVisibilityHidden(opts = {}) { return this.lose(HIDE, 'hidden', opts); }
+  onMouseUp({ button = 0 } = {}) { if (button === 0) this.step(RELEASE); }
+  canFire({ now = 0, inGame = true, touch = false, locked = true, modalOpen = false } = {}) {
+    return !!hud.bh_fire_allowed(this.state, now, this.focusGuardUntil, inGame, touch, locked, modalOpen);
+  }
+  onCanvasMouseDown({ now = 0, inGame, touch, locked, modalOpen, focused = true, button = 0, requestLock } = {}) {
+    const code = hud.bh_press_action(this.state, now, this.focusGuardUntil, inGame, touch,
+      locked, modalOpen, focused, button);
+    if (code === 2) this.step(FOCUS);
+    if (code === 2 || code === 3) {
+      this.step(ABSORB, now);
+      this.request(requestLock);
+    } else if (code === 5 && button === 0) this.step(ABSORB);
+    return { consumed: code > 0 && code < 6, allowFire: code === 6, action: pressActions[code] };
+  }
+}
+
 export class FocusGuard {
   constructor(options = {}) {
-    this.fireGuardMs = Number.isFinite(options.fireGuardMs)
-      ? Math.max(0, Number(options.fireGuardMs))
-      : DEFAULT_FIRE_GUARD_MS;
-    this.escDedupMs = Number.isFinite(options.escDedupMs)
-      ? Math.max(0, Number(options.escDedupMs))
-      : DEFAULT_ESC_DEDUP_MS;
-    this.maxLookDelta = Number.isFinite(options.maxLookDelta)
-      ? Math.max(16, Number(options.maxLookDelta))
-      : DEFAULT_MAX_LOOK_DELTA;
-    this.nowFn = typeof options.now === 'function' ? options.now : defaultNow;
-
-    // Optional hooks / callbacks
-    this.onPause = typeof options.onPause === 'function' ? options.onPause : null;
-    this.onResume = typeof options.onResume === 'function' ? options.onResume : null;
-    this.onClearInputs = typeof options.onClearInputs === 'function' ? options.onClearInputs : null;
-    this.onFallbackChange = typeof options.onFallbackChange === 'function' ? options.onFallbackChange : null;
-    this.onFocusCanvas = typeof options.onFocusCanvas === 'function' ? options.onFocusCanvas : null;
-    this.pauseCtrl = options.pauseCtrl || null;
-
-    // Core state
-    this.inGame = false;
-    this.touch = Boolean(options.touch);
-    this.modalOpen = false;
-    this.paused = false;
-    this.pauseReason = '';
-    this.windowFocused = true;
-    this.documentHidden = false;
-    this.pointerLocked = false;
-    this.hadPointerLock = false;
-    this.pointerLockPending = false;
-    this.pointerLockErrors = 0;
-
-    // Unlocked mouselook fallback (activated on pointerlockerror or missing API)
-    this.unlockedFallback = false;
+    this.pauseCtrl = options.pauseCtrl ?? new PauseBinding({
+      guardMs: options.fireGuardMs, escDedupMs: options.escDedupMs, backdrop: options.backdrop,
+    });
+    this.fireGuardMs = this.pauseCtrl.guardMs;
+    this.escDedupMs = this.pauseCtrl.escDedupMs;
+    this.maxLookDelta = Math.max(16, options.maxLookDelta ?? DEFAULT_MAX_LOOK_DELTA);
+    this.nowFn = options.now ?? defaultNow;
+    this.touch = !!options.touch;
+    for (const name of ['onPause', 'onResume', 'onClearInputs', 'onFallbackChange', 'onFocusCanvas']) {
+      this[name] = options[name];
+    }
+    this.inGame = this.modalOpen = this.pointerLockPending = this.needsFocusClick = false;
     this.fallbackReason = '';
-    this.lookAnchor = null; // { x, y } for clientX/Y fallback deltas
+    this.lookAnchor = null;
     this.draggingLook = false;
-
-    // Strict anti-phantom-fire guard
-    this.suppressFireUntil = 0;
-    this.awaitingMouseUp = false;
-    this.needsFocusClick = false;
-
-    // Esc <-> pointerlockchange deduplication
-    this.lastLockBreakPauseAt = -Infinity;
-    this.lastEscapeAt = -Infinity;
-
-    // Held inputs (for guaranteed zero stuck keys)
     this.heldKeys = new Set();
     this.heldButtons = new Set();
-    this.clearCount = 0;
+    this.clearCount = this.pointerLockErrors = 0;
   }
+  get paused() { return this.pauseCtrl.isPaused(); }
+  get pauseReason() { return this.pauseCtrl.reason; }
+  get awaitingMouseUp() { return this.pauseCtrl.suppressUntilMouseUp; }
+  get suppressFireUntil() { return this.pauseCtrl.focusGuardUntil; }
+  get hadPointerLock() { return this.pauseCtrl.hadPointerLock; }
+  get windowFocused() { return !(this.pauseCtrl.state & 4); }
+  get documentHidden() { return !!(this.pauseCtrl.state & 8); }
+  get pointerLocked() { return !!(this.pauseCtrl.state & 16); }
+  get unlockedFallback() { return !!(this.pauseCtrl.state & 32); }
+  now(override) { return override ?? this.nowFn(); }
 
-  now(overrideNow) {
-    return Number.isFinite(overrideNow) ? Number(overrideNow) : this.nowFn();
-  }
-
-  /**
-   * Current high-level mode string for telemetry & HUD readouts.
-   */
   get mode() {
     if (!this.inGame) return 'idle';
     if (this.paused) return 'paused';
@@ -137,35 +199,14 @@ export class FocusGuard {
     return 'playing-unfocused';
   }
 
-  /**
-   * True when the player is actively controlling the avatar (not paused/blurred/modal).
-   */
-  isPlaying() {
-    return Boolean(
-      this.inGame &&
-      !this.paused &&
-      !this.modalOpen &&
-      this.windowFocused &&
-      !this.documentHidden,
-    );
+
+  isPlaying() { return !!hud.bh_playing(this.pauseCtrl.state, this.inGame, this.modalOpen); }
+
+  armFireGuard(now, requireMouseUp = true) {
+    if (requireMouseUp) this.pauseCtrl.step(ABSORB);
+    return this.pauseCtrl.arm(this.now(now));
   }
 
-  /**
-   * Engage strict fire suppression for at least `fireGuardMs` (300 ms default)
-   * AND until the mouse button is released (`mouseup` / `pointerup`).
-   */
-  armFireGuard(nowOverride, requireMouseUp = true) {
-    const t = this.now(nowOverride);
-    this.suppressFireUntil = Math.max(this.suppressFireUntil, t + this.fireGuardMs);
-    if (requireMouseUp) {
-      this.awaitingMouseUp = true;
-    }
-    return this.suppressFireUntil;
-  }
-
-  /**
-   * Immediately release every held keyboard key, mouse button, and look anchor.
-   */
   clearHeldInputs(reason = 'guard') {
     const releasedKeys = Array.from(this.heldKeys);
     const releasedButtons = Array.from(this.heldButtons);
@@ -206,159 +247,78 @@ export class FocusGuard {
     }
   }
 
-  /**
-   * Enter active play (e.g. leaving the title screen into the dungeon).
-   */
-  enterGame({ now, touch, canvas, requestLock } = {}) {
-    const t = this.now(now);
+  enterGame({ now, touch = this.touch, canvas, requestLock } = {}) {
     this.inGame = true;
-    if (touch !== undefined) this.touch = Boolean(touch);
-    this.paused = false;
-    this.pauseReason = '';
+    this.touch = touch;
     this.modalOpen = false;
-    this.windowFocused = true;
-    this.documentHidden = false;
-    this.armFireGuard(t, true);
+    this.pauseCtrl.resume(this.now(now));
     this.focusCanvas(canvas);
-    if (!this.touch && !this.unlockedFallback && typeof requestLock === 'function') {
-      this._attemptPointerLock(requestLock, t);
-    }
+    if (!touch && !this.unlockedFallback && requestLock) this._attemptPointerLock(requestLock, this.now(now));
     return this.mode;
   }
-
-  /**
-   * Leave active play (return to lobby / title screen).
-   */
   leaveGame({ exitLock } = {}) {
-    this.clearHeldInputs('leave-game');
-    this.inGame = false;
-    this.paused = false;
-    this.pauseReason = '';
-    this.pointerLocked = false;
-    this.pointerLockPending = false;
-    this.awaitingMouseUp = false;
-    this.suppressFireUntil = 0;
-    this.needsFocusClick = false;
-    this.pauseCtrl?.reset?.();
-    if (typeof exitLock === 'function') {
-      try { exitLock(); } catch {}
-    }
+    this.reset('leave-game');
+    exitLock?.();
     return this.mode;
   }
-
-  /**
-   * Full state reset.
-   */
-  reset() {
-    this.clearHeldInputs('reset');
-    this.inGame = false;
-    this.modalOpen = false;
-    this.paused = false;
-    this.pauseReason = '';
-    this.windowFocused = true;
-    this.documentHidden = false;
-    this.pointerLocked = false;
-    this.hadPointerLock = false;
-    this.pointerLockPending = false;
+  reset(reason = 'reset') {
+    this.clearHeldInputs(reason);
+    this.inGame = this.modalOpen = this.pointerLockPending = this.needsFocusClick = false;
     this.pointerLockErrors = 0;
-    this.unlockedFallback = false;
+    this.lockRequest = null;
     this.fallbackReason = '';
-    this.suppressFireUntil = 0;
-    this.awaitingMouseUp = false;
-    this.needsFocusClick = false;
-    this.lastLockBreakPauseAt = -Infinity;
-    this.lastEscapeAt = -Infinity;
-    this.pauseCtrl?.reset?.();
+    this.pauseCtrl.reset();
   }
-
   setModalOpen(open, { now } = {}) {
-    const next = Boolean(open);
-    if (next === this.modalOpen) return;
-    this.modalOpen = next;
-    if (next) {
-      this.clearHeldInputs('modal-open');
-      this.armFireGuard(this.now(now), true);
-    } else if (this.inGame && !this.paused) {
-      this.armFireGuard(this.now(now), true);
-    }
+    if (this.modalOpen === !!open) return;
+    this.modalOpen = !!open;
+    if (open) this.clearHeldInputs('modal-open');
+    this.armFireGuard(now);
   }
-
-  /**
-   * Open the Pause Menu cleanly, release all held inputs, exit pointer lock if held,
-   * and arm fire suppression.
-   */
-  pause(reason = 'manual', { now, exitLock } = {}) {
-    const t = this.now(now);
-    const wasPaused = this.paused;
-    this.paused = true;
-    this.pauseReason = reason;
+  _paused(now, exitLock, reason) {
     this.pointerLockPending = false;
-    this.clearHeldInputs(`pause:${reason}`);
-    this.armFireGuard(t, true);
-    if (this.pointerLocked && typeof exitLock === 'function') {
-      try { exitLock(); } catch {}
-    }
-    this.pauseCtrl?.open?.(reason, t);
-    if (!wasPaused && this.onPause) {
-      try { this.onPause({ reason, now: t }); } catch {}
-    }
-    return !wasPaused ? 'paused' : 'already-paused';
+    this.clearHeldInputs(reason ?? 'pause:' + this.pauseReason);
+    if (this.pointerLocked) exitLock?.();
+    this.onPause?.({ reason: this.pauseReason, now });
+    return 'paused';
   }
-
-  /**
-   * Resume from Pause Menu: auto-focus canvas, arm 300ms + mouseup fire guard,
-   * and re-acquire pointer lock (unless touch or unlocked fallback).
-   */
-  resume({ now, canvas, requestLock } = {}) {
-    const t = this.now(now);
-    if (!this.inGame || this.modalOpen) return 'ignored';
-    this.paused = false;
-    this.pauseReason = '';
-    this.windowFocused = true;
-    this.documentHidden = false;
-    this.needsFocusClick = false;
+  pause(reason = 'manual', { now, exitLock } = {}) {
+    const t = this.now(now), before = this.paused;
+    this.pauseCtrl.open(reason, t);
+    return before ? 'already-paused' : this._paused(t, exitLock);
+  }
+  _resumed(now, canvas, requestLock) {
+    this.needsFocusClick = this.draggingLook = false;
     this.lookAnchor = null;
-    this.draggingLook = false;
-    this.armFireGuard(t, true);
     this.focusCanvas(canvas);
-    this.pauseCtrl?.resume?.(t, null);
-    if (!this.touch && !this.unlockedFallback && typeof requestLock === 'function') {
-      this._attemptPointerLock(requestLock, t);
-    }
-    if (this.onResume) {
-      try { this.onResume({ now: t, fallback: this.unlockedFallback }); } catch {}
-    }
+    if (!this.touch && !this.unlockedFallback && requestLock) this._attemptPointerLock(requestLock, now);
+    this.onResume?.({ now, fallback: this.unlockedFallback });
     return 'resumed';
   }
-
-  /**
-   * Enable or disable the unlocked mouselook fallback (for WebViews that reject pointer lock).
-   */
+  resume({ now, canvas, requestLock } = {}) {
+    if (!this.inGame || this.modalOpen) return 'ignored';
+    const t = this.now(now);
+    if (!this.pauseCtrl.resume(t)) return 'ignored';
+    return this._resumed(t, canvas, requestLock);
+  }
   setUnlockedFallback(enabled, reason = 'pointerlockerror') {
-    const next = Boolean(enabled);
-    const changed = next !== this.unlockedFallback || (next && this.fallbackReason !== reason);
-    this.unlockedFallback = next;
-    this.fallbackReason = next ? reason : '';
-    this.pointerLockPending = false;
+    const changed = this.unlockedFallback !== enabled || (enabled && this.fallbackReason !== reason);
+    this.pauseCtrl.step(enabled ? FALLBACK : NATIVE);
+    this.fallbackReason = enabled ? reason : '';
+    this.pointerLockPending = this.draggingLook = false;
     this.lookAnchor = null;
-    this.draggingLook = false;
-    if (changed && this.onFallbackChange) {
-      try {
-        this.onFallbackChange({ enabled: this.unlockedFallback, reason: this.fallbackReason });
-      } catch {}
-    }
+    if (changed) this.onFallbackChange?.({ enabled, reason: this.fallbackReason });
     return this.unlockedFallback;
   }
 
   _attemptPointerLock(requestLock, t) {
     this.pointerLockPending = true;
+    const failed = error => {
+      if (this.lockRequest === failed) this.onPointerLockError({ now: this.now(), error });
+    };
+    this.lockRequest = failed;
     try {
-      const maybePromise = requestLock();
-      if (maybePromise && typeof maybePromise.catch === 'function') {
-        maybePromise.catch((err) => {
-          this.onPointerLockError({ now: this.now(), error: err });
-        });
-      }
+      requestLock()?.catch?.(failed);
       return true;
     } catch (err) {
       this.onPointerLockError({ now: t, error: err });
@@ -366,151 +326,55 @@ export class FocusGuard {
     }
   }
 
-  /**
-   * Handle `Escape` keydown deterministically:
-   * - Deduplicates an `Escape` arriving right after `pointerlockchange` already paused us.
-   * - Ignores key repeats (`repeat === true`).
-   * - Cleanly toggles Pause <-> Resume with zero stuck keys and armed fire guard.
-   */
-  onEscape({ now, repeat = false, canvas, requestLock, exitLock } = {}) {
-    if (repeat || !this.inGame || this.modalOpen) return 'ignored';
+
+  onEscape({ now, repeat, canvas, requestLock, exitLock } = {}) {
     const t = this.now(now);
-
-    // If pointerlockchange(unlocked) JUST paused us from the exact same physical Esc press,
-    // keep the Pause Menu open instead of bouncing straight back to gameplay!
-    if (this.paused && this.pauseReason === 'pointerlock' && (t - this.lastLockBreakPauseAt) <= this.escDedupMs) {
-      this.lastEscapeAt = t;
-      return 'deduped-pause';
-    }
-
-    // Also protect against double-delivered Escape events within the dedup window
-    if ((t - this.lastEscapeAt) <= Math.min(40, this.escDedupMs)) {
-      return 'deduped';
-    }
-    this.lastEscapeAt = t;
-
-    if (this.paused) {
-      return this.resume({ now: t, canvas, requestLock });
-    }
-    this.pause('escape', { now: t, exitLock });
-    return 'paused';
+    const res = this.pauseCtrl.onEscape({ now: t, repeat, inGame: this.inGame, modalOpen: this.modalOpen });
+    if (res === 'paused') return this._paused(t, exitLock);
+    if (res === 'resumed') return this._resumed(t, canvas, requestLock);
+    return res;
   }
-
-  /**
-   * Handle `document` `pointerlockchange` event.
-   */
   onPointerLockChange({ locked, now } = {}) {
     const t = this.now(now);
-    const isLocked = Boolean(locked);
+    this.lockRequest = null;
     this.pointerLockPending = false;
-    this.pointerLocked = isLocked;
-
-    if (isLocked) {
-      this.hadPointerLock = true;
-      this.unlockedFallback = false;
+    const res = this.pauseCtrl.onPointerLockChange({
+      now: t, locked, inGame: this.inGame, touch: this.touch, modalOpen: this.modalOpen,
+    });
+    if (locked) {
       this.fallbackReason = '';
-      this.needsFocusClick = false;
+      this.needsFocusClick = this.draggingLook = false;
       this.lookAnchor = null;
-      this.draggingLook = false;
-      // Arm fire suppression so the click that granted pointer lock can never fire!
-      this.armFireGuard(t, true);
-      this.pauseCtrl?.onPointerLockChange?.({
-        locked: true,
-        inGame: this.inGame,
-        touch: this.touch,
-        modalOpen: this.modalOpen,
-        now: t,
-      });
-      return 'locked';
-    }
-
-    // Pointer lock was released (Esc, blur, exitPointerLock, or OS interruption).
-    this.clearHeldInputs('pointerlock-lost');
-    if (this.inGame && !this.touch && !this.modalOpen && !this.paused && !this.unlockedFallback) {
-      this.lastLockBreakPauseAt = t;
-      this.pause('pointerlock', { now: t });
-      return 'paused';
-    }
-    return 'unlocked';
+    } else if (res === 'paused') this._paused(t);
+    else this.clearHeldInputs('pointerlock-lost');
+    return res;
   }
-
-  /**
-   * Handle `document` `pointerlockerror` or rejected `requestPointerLock()` promise.
-   * Automatically engages clean unlocked mouselook fallback so gameplay never locks up!
-   */
-  onPointerLockError({ now, error = null } = {}) {
-    const t = this.now(now);
-    this.pointerLocked = false;
-    this.pointerLockPending = false;
-    this.pointerLockErrors += 1;
+  onPointerLockError({ now, error } = {}) {
+    this.lockRequest = null;
     this.needsFocusClick = false;
     this.setUnlockedFallback(true, error?.name || 'pointerlockerror');
-    // Keep fire suppressed across the failed-lock click until mouseup + 300ms
-    this.armFireGuard(t, true);
-    return {
-      action: 'fallback-unlocked',
-      errors: this.pointerLockErrors,
-      reason: this.fallbackReason,
-    };
+    this.armFireGuard(now, false);
+    return { action: 'fallback-unlocked', errors: ++this.pointerLockErrors, reason: this.fallbackReason };
   }
-
-  /**
-   * Handle `window.blur` (Cmd+Tab away, clicking another app, or clicking CE Browser chrome).
-   */
-  onBlur({ now, exitLock } = {}) {
-    const t = this.now(now);
-    this.windowFocused = false;
+  _lost(event, reason, now, exitLock) {
     this.needsFocusClick = true;
-    this.clearHeldInputs('blur');
-    this.armFireGuard(t, true);
-    if (this.inGame && !this.modalOpen && !this.paused) {
-      this.pause('blur', { now: t, exitLock });
-      return 'paused';
-    }
-    return 'blurred';
+    const res = this.pauseCtrl.lose(event, reason, { now, inGame: this.inGame, modalOpen: this.modalOpen });
+    if (res === 'paused') return this._paused(now, exitLock, reason);
+    this.clearHeldInputs(reason);
+    return event === BLUR ? 'blurred' : 'hidden';
   }
-
-  /**
-   * Handle `window.focus` (returning to CE Browser via Cmd+Tab or clicking window).
-   * Restores canvas focus cleanly WITHOUT synthesizing a click or firing a weapon!
-   */
+  onBlur({ now, exitLock } = {}) { return this._lost(BLUR, 'blur', this.now(now), exitLock); }
   onWindowFocus({ now, canvas } = {}) {
-    const t = this.now(now);
-    this.windowFocused = true;
-    this.documentHidden = false;
-    // Arm 300ms fire guard on window reactivation (does NOT require mouseup if user Cmd+Tabbed
-    // cleanly, but still guards against any activation click for 300ms!).
-    this.suppressFireUntil = Math.max(this.suppressFireUntil, t + this.fireGuardMs);
-    if (this.inGame && !this.paused && !this.modalOpen) {
-      this.focusCanvas(canvas);
-    }
+    this.pauseCtrl.step(FOCUS, this.now(now));
+    if (this.isPlaying()) this.focusCanvas(canvas);
     return this.mode;
   }
-
-  /**
-   * Handle `document` `visibilitychange` event.
-   */
   onVisibilityChange({ hidden, now, exitLock } = {}) {
-    const t = this.now(now);
-    const isHidden = Boolean(hidden);
-    this.documentHidden = isHidden;
-    if (isHidden) {
-      this.needsFocusClick = true;
-      this.clearHeldInputs('hidden');
-      this.armFireGuard(t, true);
-      if (this.inGame && !this.modalOpen && !this.paused) {
-        this.pause('hidden', { now: t, exitLock });
-        return 'paused';
-      }
-      return 'hidden';
-    }
-    this.suppressFireUntil = Math.max(this.suppressFireUntil, t + this.fireGuardMs);
+    if (hidden) return this._lost(HIDE, 'hidden', this.now(now), exitLock);
+    this.pauseCtrl.step(SHOW, this.now(now));
     return 'visible';
   }
 
-  /**
-   * Handle keyboard `keydown`: tracks held keys cleanly so blur/pause can zero all of them.
-   */
   onKeyDown({ code, repeat = false, target = null, now, canvas, requestLock, exitLock } = {}) {
     if (!code) return { action: 'ignored', preventDefault: false };
     if (isEditableTarget(target)) return { action: 'editable', preventDefault: false };
@@ -533,98 +397,30 @@ export class FocusGuard {
     if (code) this.heldKeys.delete(code);
   }
 
-  /**
-   * Handle mouse/pointer down on the game canvas.
-   * STRICTLY guarantees the click that focuses the canvas, resumes play, or acquires
-   * pointer lock is absorbed and NEVER fires the player's weapon!
-   */
-  onCanvasMouseDown({
-    button = 0,
-    clientX = 0,
-    clientY = 0,
-    now,
-    canvas = null,
-    activeElement = null,
-    hasFocus = true,
-    locked = null,
-    requestLock = null,
-  } = {}) {
+  onCanvasMouseDown({ button = 0, clientX = 0, clientY = 0, now, canvas, activeElement,
+    hasFocus = true, locked = this.pointerLocked, requestLock } = {}) {
     const t = this.now(now);
-    const isLocked = locked !== null ? Boolean(locked) : this.pointerLocked;
-
-    if (!this.inGame || this.modalOpen) {
-      return { consumed: false, allowFire: false, action: 'not-in-game' };
-    }
-    if (this.paused) {
-      this.armFireGuard(t, true);
-      return { consumed: true, allowFire: false, action: 'paused' };
-    }
-
-    const canvasFocused = !canvas || !activeElement || activeElement === canvas;
-    const recoveringFocus = !this.windowFocused || !hasFocus || this.needsFocusClick || !canvasFocused;
-
-    // 1. Returning from blur / unfocused canvas: absorb click, focus canvas, acquire lock if desktop.
-    if (recoveringFocus) {
-      this.windowFocused = true;
+    const focused = hasFocus && !this.needsFocusClick && (!canvas || !activeElement || activeElement === canvas);
+    const res = this.pauseCtrl.onCanvasMouseDown({ now: t, button, inGame: this.inGame,
+      touch: this.touch, modalOpen: this.modalOpen, locked, focused });
+    if (res.action === 'focus-recovered' || res.action === 'reacquire-lock') {
       this.needsFocusClick = false;
       this.focusCanvas(canvas);
-      this.armFireGuard(t, true);
-      if (!this.touch && !isLocked && !this.unlockedFallback && typeof requestLock === 'function') {
-        this._attemptPointerLock(requestLock, t);
-      }
-      return { consumed: true, allowFire: false, action: 'focus-recovered' };
+      if (!this.touch && !locked && !this.unlockedFallback && requestLock) this._attemptPointerLock(requestLock, t);
     }
-
-    // 2. Desktop not yet pointer-locked and not in unlocked fallback: absorb click to lock!
-    if (!this.touch && !isLocked && !this.unlockedFallback) {
-      this.focusCanvas(canvas);
-      this.armFireGuard(t, true);
-      if (typeof requestLock === 'function') {
-        this._attemptPointerLock(requestLock, t);
-      }
-      return { consumed: true, allowFire: false, action: 'reacquire-lock' };
-    }
-
-    // 3. Unlocked mouselook fallback: right-button drag looks smoothly without firing;
-    //    left-button honors the 300ms + mouseup fire guard before allowing fire!
-    if (!this.touch && this.unlockedFallback) {
-      this.focusCanvas(canvas);
+    if (this.unlockedFallback && this.isPlaying()) {
       this.lookAnchor = { x: clientX, y: clientY };
-      if (button === 2) {
-        this.draggingLook = true;
-        return { consumed: true, allowFire: false, action: 'unlocked-look-drag' };
-      }
+      if (res.action === 'unlocked-look-drag') this.draggingLook = true;
     }
-
-    // 4. Inside active fire-guard window or still awaiting mouseup release -> absorb!
-    if (this.awaitingMouseUp || t < this.suppressFireUntil) {
-      this.awaitingMouseUp = true;
-      return { consumed: true, allowFire: false, action: 'fire-suppressed' };
-    }
-
-    // 5. All guards clear — weapon fire permitted for primary button.
-    this.heldButtons.add(button);
-    if (button === 0) {
-      return { consumed: false, allowFire: true, action: 'fire' };
-    }
-    return { consumed: false, allowFire: false, action: 'aux-button' };
+    if (!res.consumed && this.isPlaying()) this.heldButtons.add(button);
+    return res;
   }
-
-  /**
-   * Handle mouse/pointer up: unlocks `awaitingMouseUp` so the NEXT click (once
-   * `now >= suppressFireUntil`) can fire cleanly.
-   */
   onMouseUp({ button = 0 } = {}) {
     this.heldButtons.delete(button);
     if (button === 2) this.draggingLook = false;
-    this.awaitingMouseUp = false;
-    this.pauseCtrl?.onMouseUp?.();
+    this.pauseCtrl.onMouseUp({ button });
   }
 
-  /**
-   * Compute safe relative look deltas (`{ dx, dy, mode }`) for both native pointer lock
-   * and unlocked/drag fallback mode, with spike clamping for WebKit/Chrome warp jumps.
-   */
   onMouseMove({ movementX = 0, movementY = 0, clientX = 0, clientY = 0, buttons = 0 } = {}) {
     if (!this.isPlaying() || this.touch || this.needsFocusClick) {
       return { dx: 0, dy: 0, mode: 'ignored' };
@@ -652,23 +448,12 @@ export class FocusGuard {
     return { dx: 0, dy: 0, mode: 'unfocused' };
   }
 
-  /**
-   * Query whether primary weapon firing is currently allowed.
-   * Requires ALL invariants: inGame, !paused, !modalOpen, focused, !hidden,
-   * !awaitingMouseUp, `now >= suppressFireUntil`, and (locked || touch || unlockedFallback).
-   */
-  canFire({ now, locked = null } = {}) {
-    const t = this.now(now);
-    const isLocked = locked !== null ? Boolean(locked) : this.pointerLocked;
-    if (!this.isPlaying()) return false;
-    if (this.awaitingMouseUp || t < this.suppressFireUntil) return false;
-    if (!this.touch && !isLocked && !this.unlockedFallback) return false;
-    return true;
+
+  canFire({ now, locked = this.pointerLocked } = {}) {
+    return this.pauseCtrl.canFire({ now: this.now(now), locked, touch: this.touch,
+      inGame: this.inGame, modalOpen: this.modalOpen });
   }
 
-  /**
-   * Snapshot for diagnostics / HUD / automated verification.
-   */
   snapshot(nowOverride) {
     const t = this.now(nowOverride);
     return {

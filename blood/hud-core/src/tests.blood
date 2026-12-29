@@ -1,0 +1,77 @@
+namespace dungeon_hud
+
+test "paused and release are independent" {
+    let paused = bh_pause_transition_impl(0i32, 3i32, 1i32, 0i32, 0i32)
+    assert bh_pause_is_paused_impl(paused) == 1i32
+    let up = bh_pause_transition_impl(paused, 10i32, 1i32, 0i32, 0i32)
+    assert bh_fire_allowed_impl(up, 500.0, 0.0, 1i32, 0i32, 1i32, 0i32) == 0i32
+    let play = bh_pause_transition_impl(up, 3i32, 1i32, 0i32, 0i32)
+    assert bh_pause_is_paused_impl(play) == 0i32
+    assert bh_fire_allowed_impl(play, 999.0, 800.0, 1i32, 0i32, 1i32, 0i32) == 0i32
+    let released = bh_pause_transition_impl(play, 10i32, 1i32, 0i32, 0i32)
+    assert bh_fire_allowed_impl(released, 799.0, 800.0, 1i32, 0i32, 1i32, 0i32) == 0i32
+    assert bh_fire_allowed_impl(released, 800.0, 800.0, 1i32, 0i32, 1i32, 0i32) == 1i32
+}
+
+test "unlock and Escape deduplicate in either order" {
+    let paused = bh_pause_transition_impl(LOCK, 4i32, 1i32, 0i32, 0i32)
+    assert bh_escape_action_impl(paused, 115.0, -100.0, 100.0, 85.0, 1i32, 0i32, 0i32) == 2i32
+    assert bh_escape_action_impl(paused, 200.0, 115.0, 100.0, 85.0, 1i32, 0i32, 0i32) == 1i32
+    assert bh_pause_transition_impl(paused, 4i32, 1i32, 0i32, 0i32) == paused
+    assert bh_pause_transition_impl(paused, 3i32, 1i32, 0i32, 1i32) == paused
+}
+
+test "blur hidden and modal always disarm" {
+    for s in 0i32..64i32 {
+        for event in 6i32..8i32 {
+            let lost = bh_pause_transition_impl(s, event, 1i32, 0i32, 0i32)
+            assert bh_pause_is_paused_impl(lost) == 1i32
+            assert bh_fire_allowed_impl(lost, 1000.0, 0.0, 1i32, 1i32, 1i32, 0i32) == 0i32
+        }
+        assert bh_fire_allowed_impl(s, 1000.0, 0.0, 1i32, 1i32, 1i32, 1i32) == 0i32
+    }
+    assert bh_guard_until_impl(500.0, 100.0, 300.0) == 500.0
+    assert bh_weapon_cooldown_impl(-0.2, 100.0, 400.0, WAIT, 0i32) == 0.4
+    assert bh_weapon_cooldown_impl(0.7, 100.0, 400.0, WAIT, 1i32) == 0.7
+    assert bh_weapon_cooldown_impl(0.0, 400.0, 400.0, WAIT, 0i32) == 0.0
+    assert bh_weapon_cooldown_impl(0.0, 800.0, 400.0, WAIT, 1i32) > 0.1
+    assert bh_weapon_cooldown_impl(0.0, 800.0, 400.0, PAUSE, 0i32) > 0.1
+    assert bh_press_action_impl(0i32, 500.0, 0.0, 1i32, 0i32, 0i32, 0i32, 1i32, 0i32) == 3i32
+    assert bh_fire_allowed_impl(0i32, std.f64.NAN, 0.0, 1i32, 0i32, 1i32, 0i32) == 0i32
+}
+
+test "grid pulse pip and banner" {
+    assert bh_hud_dpr_impl(3.0, 1i32) == 1.5
+    assert bh_hud_dpr_impl(3.0, 0i32) == 2.0
+    assert bh_snap_impl(42.4, 2.0) == 42.5
+    assert bh_ammo_pip_state_impl(1i32, 2i32, 8i32) == 2i32
+    assert bh_ammo_pip_state_impl(2i32, 2i32, 8i32) == 0i32
+    assert bh_ammo_pip_state_impl(8i32, 8i32, 8i32) == -1i32
+    assert bh_low_ammo_pulse_impl(1i32, 8i32, 0.0) < bh_low_ammo_pulse_impl(1i32, 8i32, 380.0)
+    assert bh_banner_alpha_impl(0.0) == 0.0
+    assert bh_banner_alpha_impl(120.0) == 0.5
+    assert bh_banner_alpha_impl(1200.0) == 1.0
+    assert bh_banner_alpha_impl(2100.0) == 0.5
+    assert bh_banner_alpha_impl(2400.0) == 0.0
+    assert bh_reload_arc_rad_impl(0.5) == 3.141592653589793
+    assert bh_reload_arc_rad_impl(std.f64.NAN) == 0.0
+}
+
+test "heading up compass and vertical projection" {
+    assert bh_compass_screen_x_impl(0.0, 1.0, 0.0, 800.0) == 400.0
+    assert bh_compass_screen_x_impl(-1.0, 0.0, 0.0, 800.0) > 400.0
+    assert bh_compass_screen_x_impl(1.0, 0.0, 0.0, 800.0) < 400.0
+    assert bh_compass_vert_arrow_impl(-2.0) == -1i32
+    assert bh_compass_vert_arrow_impl(1.8) == 0i32
+    assert bh_compass_dist_m_impl(3.0, 4.0, 0.0) == 5.0
+    assert bh_radar_impl(1i32, 0.0, 10.0, 0.0, 20.0, 40.0) == -20.0
+}
+
+test "prompt priority and presets" {
+    assert bh_select_prompt_impl(0i32) == 0i32
+    assert bh_select_prompt_impl(127i32) == 1i32
+    assert bh_select_prompt_impl(72i32) == 4i32
+    assert bh_select_prompt_impl(64i32) == 7i32
+    assert bh_next_option_impl(3i32, 4i32) == 0i32
+    assert bh_exploration_pct_impl(1.0, 3.0) == 33i32
+}

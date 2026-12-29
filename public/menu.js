@@ -1,6 +1,8 @@
 // Lobby title UI + Rock-solid Pause & Focus state machine + PBR 3d-ui@0.6.0 Pause Console
 // with Co-op Ping (P), Share Seed to Trana, Audio Mix Sliders (Master/Weapons/Ambience/Reverb),
 // Compact/iPad Performance Mode indicator + toggle, Nightmare OFF default & >=48px touch targets.
+import { hud } from './blood-hud.js';
+import { PauseBinding } from './focus-guard.js';
 import { h, Row, Col, MachinedKey, SafetyRocker, Encoder, Slider, Jewel, Text, FONT } from '3d-ui/components';
 import { detectTier, tierProfile } from '3d-ui/tier';
 import { Instrument, Readout } from './instruments.js';
@@ -15,104 +17,71 @@ export function suit(name) {
   return suits[n % suits.length];
 }
 
-// Pure, deterministic pause & pointer-lock focus state machine.
-// Guarantees desktop players NEVER have to fire their weapon to regain focus,
-// and exiting pointer lock (Esc / blur / hidden) cleanly opens the Pause Menu.
-export class PauseController {
-  constructor({ guardMs = 250 } = {}) {
-    this.guardMs = guardMs;
-    this.paused = false;
-    this.reason = '';
-    this.focusGuardUntil = 0;
-    this.suppressUntilMouseUp = false;
-    this.hadPointerLock = false;
+// The existing main loop forwards pause, blur and lock events. Bind the
+// complementary focus/visibility events here without registering a second Esc.
+export class PauseController extends PauseBinding {
+  constructor({ guardMs = 250, document: doc = globalThis.document, window: win = globalThis.window,
+    backdrop = doc?.querySelector?.('#pause-backdrop'), ...opts } = {}) {
+    super({ guardMs, backdrop, ...opts });
+    const restore = () => this.restoreFocus(performance.now());
+    const visible = () => { if (!doc.hidden) this.restoreVisibility(performance.now()); };
+    // main.js forwards mouseup without the MouseEvent. Preserve the button
+    // state from capture so right-button release cannot clear a held primary.
+    const buttons = event => { if (event.isPrimary !== false) this.primaryDown = !!(event.buttons & 1); };
+    const release = event => { buttons(event); this.onMouseUp(event); };
+    const cancel = event => { if (event.isPrimary !== false) this.primaryDown = false; };
+    win?.addEventListener?.('pointerdown', buttons, true);
+    win?.addEventListener?.('pointercancel', cancel, true);
+    win?.addEventListener?.('mousedown', buttons, true);
+    win?.addEventListener?.('mouseup', buttons, true);
+    win?.addEventListener?.('pointerup', release, true);
+    win?.addEventListener?.('focus', restore);
+    doc?.addEventListener?.('visibilitychange', visible);
+    const menu = doc?.querySelector?.('#menu');
+    let consoleVisible = false;
+    const observer = backdrop && globalThis.MutationObserver && new MutationObserver(() => {
+      // syncPauseUI(false) may run after a hidden-tab resume was refused.
+      if (!this.isPaused() || !menu) { consoleVisible = false; return; }
+      if (menu.hidden) {
+        if (consoleVisible) menu.classList.add('pbr-active');
+        menu.hidden = false;
+      } else consoleVisible = menu.classList?.contains('pbr-active');
+    });
+    const attributes = { attributes: true, attributeFilter: ['hidden'] };
+    observer?.observe(backdrop, attributes);
+    if (menu) observer?.observe(menu, attributes);
+    this.dispose = () => {
+      observer?.disconnect();
+      win?.removeEventListener?.('pointerdown', buttons, true);
+      win?.removeEventListener?.('pointercancel', cancel, true);
+      win?.removeEventListener?.('mousedown', buttons, true);
+      win?.removeEventListener?.('mouseup', buttons, true);
+      win?.removeEventListener?.('pointerup', release, true);
+      win?.removeEventListener?.('focus', restore);
+      doc?.removeEventListener?.('visibilitychange', visible);
+    };
   }
-  open(reason = 'manual', now = 0) {
-    this.paused = true;
-    this.reason = reason;
-    this.suppressUntilMouseUp = true;
-    this.focusGuardUntil = Math.max(this.focusGuardUntil, now + this.guardMs);
-    return true;
+  onMouseUp(event) {
+    if (!this.primaryDown) super.onMouseUp(event);
   }
-  resume(now = 0, requestLock = null) {
-    this.paused = false;
-    this.reason = '';
-    this.suppressUntilMouseUp = true;
-    this.focusGuardUntil = Math.max(this.focusGuardUntil, now + this.guardMs);
-    if (requestLock) {
-      try { requestLock(); } catch {}
-    }
-    return true;
+  arm(now) {
+    const deadline = super.arm(now);
+    // Both pad and auto-fire go through the local weapon's cooldown. Only
+    // the game's own controller may project its guard to those weapons.
+    const game = globalThis.__dd;
+    if (game?.pause === this) for (const player of game.locals) this.guardWeapon(player, now);
+    return deadline;
   }
-  reset() {
-    this.paused = false;
-    this.reason = '';
-    this.focusGuardUntil = 0;
-    this.suppressUntilMouseUp = false;
-    this.hadPointerLock = false;
-  }
-  onEscape({ inGame, modalOpen = false, now = 0, requestLock = null } = {}) {
-    if (!inGame || modalOpen) return 'ignored';
-    if (this.paused) {
-      this.resume(now, requestLock);
-      return 'resumed';
-    }
-    this.open('escape', now);
-    return 'paused';
-  }
-  onPointerLockChange({ locked, inGame, touch = false, modalOpen = false, now = 0 } = {}) {
-    if (locked) {
-      this.hadPointerLock = true;
-      this.focusGuardUntil = Math.max(this.focusGuardUntil, now + Math.min(220, this.guardMs));
-      return 'locked';
-    }
-    if (inGame && !touch && !modalOpen && !this.paused) {
-      this.open('pointerlock', now);
-      return 'paused';
-    }
-    return 'unlocked';
-  }
-  onBlur({ inGame, modalOpen = false, now = 0 } = {}) {
-    if (!inGame || modalOpen || this.paused) return 'ignored';
-    this.open('blur', now);
-    return 'paused';
-  }
-  onVisibilityHidden({ inGame, modalOpen = false, now = 0 } = {}) {
-    if (!inGame || modalOpen || this.paused) return 'ignored';
-    this.open('hidden', now);
-    return 'paused';
-  }
-  onCanvasMouseDown({ inGame, touch = false, locked = false, now = 0, requestLock = null } = {}) {
-    if (!inGame) return { consumed: false, allowFire: false, action: 'not-in-game' };
-    if (this.paused) return { consumed: true, allowFire: false, action: 'paused' };
-    if (!touch && !locked) {
-      this.suppressUntilMouseUp = true;
-      this.focusGuardUntil = Math.max(this.focusGuardUntil, now + this.guardMs);
-      if (requestLock) {
-        try { requestLock(); } catch {}
-      }
-      return { consumed: true, allowFire: false, action: 'reacquire-lock' };
-    }
-    if (now < this.focusGuardUntil || this.suppressUntilMouseUp) {
-      this.suppressUntilMouseUp = true;
-      return { consumed: true, allowFire: false, action: 'focus-guard' };
-    }
-    return { consumed: false, allowFire: true, action: 'fire' };
-  }
-  onMouseUp() {
-    this.suppressUntilMouseUp = false;
-  }
-  canFire({ now = 0, inGame = true, touch = false, locked = true, modalOpen = false } = {}) {
-    if (!inGame || this.paused || modalOpen) return false;
-    if ((!touch && this.suppressUntilMouseUp) || now < this.focusGuardUntil) return false;
-    if (!touch && !locked) return false;
-    return true;
+  guardWeapon(player, now) {
+    player.cd = hud.bh_weapon_cooldown(player.cd, now, this.focusGuardUntil, this.state, this.primaryDown);
   }
 }
 
+const GRAPHICS = ['Auto', 'Crisp Pixel', 'High', '2019 iPad Lite'];
+const TAILS = ['Natural', 'Cathedral', 'Dry'];
+
 // Centered PBR 3d-ui@0.7.0 hardware Pause Console rendered on the native-DPR crisp overlay.
 const P_INK = '#ecfdff', P_DIM = '#94cbd6', P_HOT = '#ffae5c', P_BAD = '#ff6352', P_SAFE = '#64f2be', P_CYAN = '#84ecff';
-const PW = 590, PH = 446;
 const MIX_CHANNELS = ['master', 'weapons', 'ambience', 'reverb'];
 const MIX_LABELS = { master: 'MASTER', weapons: 'WEAPONS', ambience: 'AMBIENCE', reverb: 'REVERB' };
 const MIX_COLORS = { master: 'or', weapons: 'red', ambience: 'cyan', reverb: 'amber' };
@@ -131,6 +100,9 @@ export class PauseConsole {
     this.h = 640;
     this.lastTree = null;
     this._backdropObserver = null;
+    this.graphicsQuality = ({ '#lite': GRAPHICS[3], '#full': GRAPHICS[2] })[globalThis.location?.hash] ?? GRAPHICS[0];
+    this.initialQuality = this.graphicsQuality;
+    this.reverbTail = 'Natural';
     this.mix = {
       master: 1,
       weapons: 1,
@@ -186,11 +158,35 @@ export class PauseConsole {
   getMix() {
     return { ...this.mix };
   }
+  setGraphicsQuality(value) {
+    if (!GRAPHICS.includes(value)) return;
+    this.graphicsQuality = value;
+    if (this.act.onGraphicsQuality) this.act.onGraphicsQuality(value);
+    else {
+      const canvas = globalThis.document?.querySelector?.('#c');
+      if (canvas) canvas.style.imageRendering = value === 'Crisp Pixel' ? 'pixelated' : '';
+    }
+    this.show(this.s);
+  }
+  // World rendering tiers are fixed at boot. Never reload while browsing
+  // choices. An explicit key applies the new tier; Resume stays available.
+  applyGraphics() {
+    location.hash = this.graphicsQuality === GRAPHICS[3] ? 'lite' : this.graphicsQuality === GRAPHICS[2] ? 'full' : '';
+    location.reload();
+  }
+  setReverbTail(value) {
+    if (!TAILS.includes(value)) return;
+    this.reverbTail = value;
+    this.snd?.space?.(value === 'Cathedral' ? 90 : null, 0);
+    this.snd?.setMix?.({ reverb: value === 'Dry' ? 0 : this.mix.reverb });
+    this.act.onReverbTail?.(value);
+    this.show(this.s);
+  }
   setMixChannel(channel, value) {
     if (!MIX_CHANNELS.includes(channel)) return this.getMix();
     const v = Number(clamp(Number(value), 0, 1).toFixed(2));
     this.mix[channel] = v;
-    this.snd?.setMix?.({ [channel]: v });
+    this.snd?.setMix?.({ [channel]: channel === 'reverb' && this.reverbTail === 'Dry' ? 0 : v });
     const mixCb = this.act.onMixChange || this.act.mix;
     if (typeof mixCb === 'function') mixCb(this.getMix(), channel, v);
     this.key = '';
@@ -251,7 +247,7 @@ export class PauseConsole {
     }
     const sensNorm = clamp(((merged.sens ?? 1) - 0.3) / 2.2, 0, 1);
     const k = JSON.stringify([
-      merged.nightmare,
+      this.graphicsQuality, this.reverbTail, merged.nightmare,
       !!merged.sound,
       !!merged.compact,
       Math.round(sensNorm * 22),
@@ -277,9 +273,9 @@ export class PauseConsole {
     const nm = Boolean(s.nightmare);
     const sndOn = Boolean(s.sound);
     const lite = Boolean(s.compact);
-    const want = Math.min(1.04, Math.max(0.45, Math.min((this.w - 24) / PW, (this.h - 28) / PH)));
-    const baseFit = Math.max(0.25, Math.min(1, this.h / 800, this.w / 1180));
-    const k = want / baseFit;
+    const k = hud.bh_pause_scale(this.w, this.h);
+    const apply = !a.onGraphicsQuality && this.graphicsQuality !== GRAPHICS[1] && this.graphicsQuality !== this.initialQuality &&
+      (this.graphicsQuality === GRAPHICS[2] || this.graphicsQuality === GRAPHICS[3] || this.initialQuality !== GRAPHICS[0]);
 
     return h(Instrument, {
       key: 'pause-console', skin: 'orbital', lean: false, still: true,
@@ -338,6 +334,19 @@ export class PauseConsole {
             text: `${MIX_LABELS[ch]} ${Math.round(this.mix[ch] * 100)}%`,
             w: 124, size: 10.5, col: this.mix[ch] > 0.02 ? P_INK : P_DIM, align: 'center', crisp: true, halo: true,
           })))),
+      h(Row, { gap: 14, align: 'center' },
+        h(MachinedKey, {
+          key: 'graphicsQuality', name: 'Graphics Quality', sub: this.graphicsQuality,
+          w: apply ? 142 : 262, h: 52, size: 12, crisp: true, halo: true,
+          onPress: () => this.setGraphicsQuality(GRAPHICS[hud.bh_next_option(GRAPHICS.indexOf(this.graphicsQuality), GRAPHICS.length)]),
+        }),
+        ...(apply ? [h(MachinedKey, { key: 'applyGraphics', name: 'APPLY', sub: 'RELOAD',
+          w: 106, h: 52, size: 12, onPress: () => this.applyGraphics() })] : []),
+        h(MachinedKey, {
+          key: 'reverbTail', name: 'Reverb Tail', sub: this.reverbTail,
+          w: 262, h: 52, size: 12, crisp: true, halo: true,
+          onPress: () => this.setReverbTail(TAILS[hud.bh_next_option(TAILS.indexOf(this.reverbTail), TAILS.length)]),
+        })),
       // Row 4: Co-op & Mesh Quick Actions (>= 48 px tall MachinedKeys)
       h(Row, { gap: 14, align: 'center' },
         h(MachinedKey, {

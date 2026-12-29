@@ -3,17 +3,17 @@
 // tactical mini-radar, elevation/depth + live RT60 acoustics + Dream/Nightmare indicator + live
 // magazine ammo/reload bar, glowing warning jewel, antenna, and tactile machined push keys
 // rendered cleanly on the native-DPR crisp UI overlay above the stylized pixelated 3D world.
+import { hud } from './blood-hud.js';
 import * as T from './three.module.js';
 import { h, Row, Col, MachinedKey, Grille, Jewel, Antenna } from '3d-ui/components';
 import { Instrument, Readout } from './instruments.js';
-import { createCrispInstrumentSurface, drawCrispText, CRISP_FONT } from './crisp-ui-overlay.js';
+import { createCrispHudLayer, pingIcon, createCrispInstrumentSurface, drawCrispText, CRISP_FONT } from './crisp-ui-overlay.js';
 export { surround } from './instruments.js';
 
 const INK = '#e8fcff', DIM = '#8ec5d6', LOW = '#244254', HOT = '#ffae5c', BAD = '#ff6352', CYAN = '#84ecff', SAFE = '#64f2be', GOLD = '#ffe170';
 const SW = 292, SH = 219, LOWH = 124;
 const DW = 442, DH = 264, DL = 168, TOP = 84, SIDE = 30;
 const MAX_TEAMMATES = 8, MAX_PINGS = 8, MAX_DOORS = 16;
-const VERT_DELTA_THRESHOLD = 1.8;
 const TAU = Math.PI * 2;
 const ref = () => ({ toJSON: () => 0 });
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
@@ -24,28 +24,11 @@ const _projOut = [0, 0, 0, 0];
 // Zero-allocation heading-up projection matching Dungeon's Three.js camera basis:
 // fwd = [sin(yaw), 0, cos(yaw)] -> UP (-y), right = [-cos(yaw), 0, sin(yaw)] -> RIGHT (+x).
 export function projectRadarPoint(px, pz, yaw, tx, tz, rangeM, radiusPx, out = _projOut) {
-  const dx = tx - px;
-  const dz = tz - pz;
-  const sinY = Math.sin(yaw);
-  const cosY = Math.cos(yaw);
-  const localFwd = dx * sinY + dz * cosY;
-  const localRight = -dx * cosY + dz * sinY;
-  const distM = Math.hypot(dx, dz);
-  const scale = radiusPx / Math.max(2, rangeM);
-  let rx = localRight * scale;
-  let ry = -localFwd * scale;
-  const mag = Math.hypot(rx, ry);
-  let clamped = 0;
-  if (mag > radiusPx && mag > 1e-6) {
-    const k = radiusPx / mag;
-    rx *= k;
-    ry *= k;
-    clamped = 1;
-  }
-  out[0] = rx;
-  out[1] = ry;
-  out[2] = clamped;
-  out[3] = distM;
+  const dx = tx - px, dz = tz - pz;
+  out[0] = hud.bh_radar(0, dx, dz, yaw, rangeM, radiusPx);
+  out[1] = hud.bh_radar(1, dx, dz, yaw, rangeM, radiusPx);
+  out[2] = hud.bh_radar(2, dx, dz, yaw, rangeM, radiusPx);
+  out[3] = hud.bh_compass_dist_m(dx, 0, dz);
   return out;
 }
 
@@ -179,9 +162,14 @@ export class Wrist {
     this._tmpVec = new Float64Array(3);
     this._boundPts = [0, 0, 0, 0, 0, 0, 0, 0];
 
+    this.explorationPct = null;
+    this.paPulse = 0;
     if (!ren) return;
     this.ui = createCrispInstrumentSurface(ren, snd, weak, { down: .9, up: .6, compact: this.compact, crispText: true, slotId: 'wrist' });
     this.panel = this.ui.panel;
+    if (globalThis.document?.body) {
+      this.hudLayer = createCrispHudLayer({ compact: this.compact, autoResize: false });
+    }
   }
 
   // Zero-allocation update of live tactical radar, elevation, acoustics, ammo & Dream/Nightmare state
@@ -193,6 +181,13 @@ export class Wrist {
     const prevReload = R.reloading;
     R.hasState = true;
 
+    if (state.explorationPct !== undefined) R.explorationPct = state.explorationPct;
+    if (state.paActive !== undefined) R.paActive = state.paActive;
+    // The bridge's interaction target belongs only to its primary local
+    // player. Sample at the existing radar cadence, never per draw.
+    const locals = globalThis.__dd?.locals;
+    const primary = locals?.find(player => player.body) ?? locals?.[0];
+    this.bridgeHud = !primary || primary.wr === this ? globalThis.__ddWave4?.getHudState?.(state.now) : null;
     if (state.pos) copyVec3Into(state.pos, R.pos);
     if (state.yaw !== undefined && Number.isFinite(Number(state.yaw))) R.yaw = Number(state.yaw);
     if (state.rangeM !== undefined && Number.isFinite(Number(state.rangeM))) R.rangeM = clamp(Number(state.rangeM), 8, 80);
@@ -277,6 +272,8 @@ export class Wrist {
       visible: !!(this.s && this.s.show) && this.on > 0.02 && (this.out > 0.01 || this.up > 0.02),
       teammateCount: this.radar.teammateCount,
       pingCount: this.radar.pingCount,
+      explorationPct: this.explorationPct,
+      paPulse: this.paPulse,
       doorCount: this.radar.doorCount,
       crispText: true,
       overlayDpr: overlayStats?.dpr ?? null,
@@ -289,6 +286,8 @@ export class Wrist {
   }
 
   drop(parent) {
+    this.hudLayer?.dispose();
+    this.local = null;
     parent.remove(this.g);
     this.ui?.dispose();
     this.panel = null;
@@ -394,6 +393,8 @@ export class Wrist {
     h0 = hashInt(h0, Number.isFinite(rt60Val) ? Math.round(rt60Val * 10) : -1);
     h0 = hashInt(h0, Number(s.gold) || 0);
     h0 = hashInt(h0, R.magSize | 0);
+    h0 = hashInt(h0, this.explorationPct ?? -1);
+    h0 = hashInt(h0, this.paPulse * 20);
     h0 = hashInt(h0, (reloading ? 1 : 0) | (nightmare ? 2 : 0) | (s.sealed ? 4 : 0));
     h0 = hashInt(h0, reloadProg);
     if (reloading) h0 = hashInt(h0, now % 420 < 210 ? 1 : 0);
@@ -450,6 +451,16 @@ export class Wrist {
   update(dt, now, s) {
     const j = this.job;
     this.s = s;
+    const bridge = this.bridgeHud ?? s;
+    const pct = s.explorationPct ?? bridge.explorationPct ?? this.radar.explorationPct;
+    this.explorationPct = pct == null ? null : hud.bh_exploration_pct(pct, 100);
+    const pa = s.paActive ?? bridge.paActive ?? this.radar.paActive ?? this.snd?.getSpeakerMusicState?.()?.active;
+    this.paPulse = pa ? hud.bh_pulse(now, 960) : 0;
+    if (this.hudLayer) {
+      this.local ??= globalThis.__dd?.locals?.find(player => player.wr === this);
+      if (this.local) globalThis.__dd?.pause?.guardWeapon?.(this.local, now);
+      this.hudLayer.render(s, now, this.radar, bridge, this.local);
+    }
     if (j) {
       j.t += dt;
       if (!j.off) this.hold(j.key, true);
@@ -503,7 +514,7 @@ export class Wrist {
       this._newsReload = sRel;
       this.quiet = 0;
     }
-    if (full || line || s.boss || s.reloading || this.radar.reloading || this.radar.pingCount > 0 || this.said.length || s.hint || s.look || s.wait > 0 || j) this.quiet = 0;
+    if (this.paPulse || full || line || s.boss || s.reloading || this.radar.reloading || this.radar.pingCount > 0 || this.said.length || s.hint || s.look || s.wait > 0 || j) this.quiet = 0;
     else this.quiet += dt;
     const up = this.quiet < 2.6 ? 1 : 0;
     this.out += (up - this.out) * Math.min(1, dt * (up ? 11 : 4));
@@ -682,38 +693,26 @@ export class Wrist {
       c.beginPath();
       c.arc(bx, by, 3.0, 0, TAU);
       c.fill();
-      const dy = m.y - py;
-      if (dy > VERT_DELTA_THRESHOLD) {
+      const dy = hud.bh_compass_vert_arrow(m.y - py);
+      if (dy > 0) {
         this.text(c, '▲', bx + 6, by - 4, 10, CYAN, 'center', 14);
-      } else if (dy < -VERT_DELTA_THRESHOLD) {
+      } else if (dy < 0) {
         this.text(c, '▼', bx + 6, by + 4, 10, HOT, 'center', 14);
       }
     }
 
-    // Active Co-op Ping Waypoints (diamond marker + vertical arrow if on another floor)
+    // Active Co-op Ping Waypoints (typed marker + vertical arrow if on another floor)
     for (let i = 0; i < R.pingCount; i++) {
       const p = R.pings[i];
       projectRadarPoint(px, pz, yaw, p.x, p.z, rangeM, rad - 5, _projOut);
       const bx = cx + _projOut[0];
       const by = cy + _projOut[1];
       const col = pingColor(p.kind);
-      c.fillStyle = col;
-      c.beginPath();
-      c.moveTo(bx, by - 4);
-      c.lineTo(bx + 4, by);
-      c.lineTo(bx, by + 4);
-      c.lineTo(bx - 4, by);
-      c.closePath();
-      c.fill();
-      c.strokeStyle = col;
-      c.lineWidth = 0.9;
-      c.beginPath();
-      c.arc(bx, by, 6, 0, TAU);
-      c.stroke();
-      const dy = p.y - py;
-      if (dy > VERT_DELTA_THRESHOLD) {
+      this.text(c, pingIcon(p.kind), bx, by, 13, col, 'center', 15);
+      const dy = hud.bh_compass_vert_arrow(p.y - py);
+      if (dy > 0) {
         this.text(c, '▲', bx - 7, by - 4, 10, col, 'center', 14);
-      } else if (dy < -VERT_DELTA_THRESHOLD) {
+      } else if (dy < 0) {
         this.text(c, '▼', bx - 7, by + 4, 10, col, 'center', 14);
       }
     }
@@ -802,13 +801,23 @@ export class Wrist {
         const px = R.hasState ? R.pos[0] : (s.p ? s.p[0] : 0);
         const py = R.hasState ? R.pos[1] : (s.p ? s.p[1] : 0);
         const pz = R.hasState ? R.pos[2] : (s.p ? s.p[2] : 0);
-        const dM = Math.round(Math.hypot(p0.x - px, p0.z - pz));
-        const dy = p0.y - py;
-        const arr = dy > VERT_DELTA_THRESHOLD ? ' ▲' : dy < -VERT_DELTA_THRESHOLD ? ' ▼' : '';
+        const dM = hud.bh_snap(hud.bh_compass_dist_m(p0.x - px, p0.y - py, p0.z - pz), 1);
+        const dy = hud.bh_compass_vert_arrow(p0.y - py);
+        const arr = dy > 0 ? ' ▲' : dy < 0 ? ' ▼' : '';
         small = `PING ${(p0.label || p0.kind || 'MARK').toUpperCase()} ${dM}M${arr}`;
         scol = pingColor(p0.kind);
       }
       this.wrap(c, small, 8, 50, 11.5, scol, leftW - 10, 2);
+    }
+
+    if (this.explorationPct != null) {
+      this.text(c, this.explorationPct + '% EXPLORED', 8, 84, 11, SAFE, 'left', leftW - 55);
+    }
+    if (this.paPulse) {
+      c.save();
+      c.globalAlpha = this.paPulse;
+      this.text(c, '◖ PA', leftW - 2, 84, 12, GOLD, 'right', 45);
+      c.restore();
     }
 
     // Bottom prompt & typewriter cursor

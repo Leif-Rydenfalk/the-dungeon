@@ -1,0 +1,223 @@
+namespace dungeon_vfx
+
+// Axis numbers are the position offsets in the original 17 [x,v] pairs.
+// The JS owner stores only scalar snapshots, one per local player.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_phase_impl(previous: f64, bob: f64, speed: f64, ground: i32, dt: f64) -> f64 {
+    if std.f64.is_finite(bob) { return coord(bob) * 1.337 }
+    let v = bounded(speed, 0.0, 14.0)
+    if ground == 0 || v < 0.15 { return coord(previous) }
+    coord(previous) + 2.35 * v * 1.337 * frame(dt) / (0.65 + 0.22 * v)
+}
+
+priv fn amplitude(speed: f64, sprint: f64) -> f64 {
+    bounded(speed / 5.2, 0.0, 1.35) * (1.0 + 0.45 * unit(sprint))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_sway_x_impl(time: f64, phase: f64, speed: f64, sprint: f64) -> f64 {
+    std.f64.sin(coord(time) * 0.95) * 0.0014 + std.f64.sin(coord(phase)) * 0.0105 * amplitude(speed, sprint)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_sway_y_impl(time: f64, phase: f64, speed: f64, sprint: f64) -> f64 {
+    let bob = std.f64.abs(std.f64.cos(coord(phase))) * 0.0115 - 0.005
+    std.f64.cos(coord(time) * 1.9) * 0.0018 + bob * amplitude(speed, sprint)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_rate_impl(previous: f64, angle: f64, rate: f64, dt: f64, yaw: i32) -> f64 {
+    if std.f64.is_finite(rate) { return coord(rate) }
+    if !std.f64.is_finite(previous) || !std.f64.is_finite(angle) { return 0.0 }
+    let d = coord(angle) - coord(previous)
+    if yaw != 0 { d = std.f64.atan2(std.f64.sin(d), std.f64.cos(d)) }
+    d / std.f64.max(0.004, frame(dt))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_lag_impl(axis: i32, yaw: f64, pitch: f64, strafe: f64, air_speed: f64) -> f64 {
+    let y = bounded(yaw, -8.0, 8.0)
+    let p = bounded(pitch, -6.0, 6.0)
+    let s = bounded(strafe, -1.0, 1.0)
+    let air = bounded(-coord(air_speed) * 0.0038, -0.028, 0.026)
+    if axis == 0 { return bounded(y * 0.0068 - s * 0.009, -0.038, 0.038) }
+    if axis == 2 { return bounded(-p * 0.0052 + air, -0.038, 0.038) }
+    if axis == 4 { return bounded(y * 0.022, -0.14, 0.14) }
+    if axis == 6 { return bounded(-p * 0.018 + air * 1.4, -0.12, 0.12) }
+    bounded(-y * 0.016 - s * 0.042, -0.12, 0.12)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_bob_roll_impl(phase: f64, speed: f64, sprint: f64) -> f64 {
+    std.f64.sin(coord(phase)) * 0.022 * amplitude(speed, sprint)
+}
+
+// Profile components are depth, pitch, roll, wrist lift and stiffness.
+priv fn profile(axis: i32, depth: f64, pitch: f64, roll: f64, lift: f64, stiffness: f64) -> f64 {
+    if axis == 22 { return -depth }
+    if axis == 24 { return -pitch }
+    if axis == 26 { return roll }
+    if axis == 18 { return lift }
+    stiffness
+}
+
+priv fn weapon_profile(axis: i32, weapon: i32) -> f64 {
+    if weapon == 1 { return profile(axis, 2.35, 2.75, 1.15, 0.20, 21.0) }
+    if weapon == 2 { return profile(axis, 1.25, 4.1, 0.85, 0.16, 24.0) }
+    if weapon == 3 { return profile(axis, 0.65, 1.6, 0.45, 0.10, 16.0) }
+    if weapon == 4 { return profile(axis, 0.8, 1.8, 0.9, 0.12, 18.0) }
+    if weapon == 5 { return profile(axis, 0.55, 1.1, 0.4, 0.08, 20.0) }
+    if weapon == 6 { return profile(axis, 0.25, 0.45, 0.15, 0.04, 15.0) }
+    profile(axis, 1.15, 3.8, 0.75, 0.14, 24.0)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_kick_impl(previous: f64, kick: f64) -> f64 {
+    if coord(kick) > coord(previous) + 0.35 { bounded(kick, 0.0, 1.5) } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_impulse_impl(axis: i32, event: i32, weapon: i32, strength: f64, sign: f64) -> f64 {
+    let k = bounded(strength, 0.0, 28.0)
+    if k <= 0.0 { return 0.0 }
+    if event == 1 {
+        if axis == 18 { return -bounded(k * 0.145, 0.22, 1.55) }
+        return -bounded(k * 0.36, 0.45, 3.20)
+    }
+    if event == 2 {
+        let factor = if axis == 28 { -2.35 } else if axis == 30 { 5.4 } else { 6.2 }
+        return factor * bounded(k, 0.0, 2.0)
+    }
+    let direction = if axis == 26 && sign < 0.0 { -1.0 } else { 1.0 }
+    direction * weapon_profile(axis, weapon) * bounded(k, 0.0, 2.5)
+}
+
+priv fn frequency(axis: i32, weapon: i32) -> f64 {
+    if axis == 4 || axis == 6 || axis == 14 { return 16.0 }
+    if axis == 10 || axis == 12 { return 18.0 }
+    if axis == 16 { return 11.0 }
+    if axis == 20 { return 15.0 }
+    if axis == 22 { return weapon_profile(-1, weapon) }
+    if axis == 24 { return weapon_profile(-1, weapon) * 0.85 }
+    if axis == 26 { return weapon_profile(-1, weapon) * 0.78 }
+    if axis == 28 { return 10.0 }
+    if axis >= 30 { return 10.5 }
+    14.0
+}
+
+// Exact critically damped step. Both outputs sample the same pre-step pair.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_recoil_step_impl(position: f64, velocity: f64, dt: f64, axis: i32, weapon: i32, target: f64, component: i32) -> f64 {
+    let w = frequency(axis, weapon)
+    let h = frame(dt)
+    let goal = if axis == 16 { unit(target) } else { coord(target) }
+    let d = coord(position) - goal
+    let v = coord(velocity)
+    let c = (v + w * d) * h
+    let decay = std.f64.exp(-w * h)
+    if component == 1 { return (v - w * c) * decay }
+    goal + (d + c) * decay
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_pose_impl(axis: i32, a: f64, b: f64, c: f64, d: f64, sprint: f64) -> f64 {
+    let sp = unit(sprint)
+    let bias = if axis == 0 { 0.0 } else if axis == 1 { -0.048 } else if axis == 2 { -0.012 } else if axis == 3 { 0.28 } else if axis == 4 { -0.24 } else { 0.12 }
+    coord(a) + coord(b) + coord(c) + coord(d) + sp * bias
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_reload_impl(axis: i32, weapon: i32, progress: f64) -> f64 {
+    let t = unit(progress)
+    let hold = smooth(t / 0.22) * smooth((1.0 - t) / 0.2)
+    let seat = if t > 0.48 && t < 0.66 { std.f64.sin((t - 0.48) * std.f64.PI / 0.18) } else { 0.0 }
+    let rack = if t > 0.66 && t < 0.88 { std.f64.sin((t - 0.66) * std.f64.PI / 0.22) } else { 0.0 }
+    let rifle = weapon == 1
+    if axis == 0 { return hold * (if rifle { 0.032 } else { 0.022 }) - seat * 0.008 }
+    if axis == 1 { return hold * (if rifle { -0.085 } else { -0.095 }) + seat * 0.026 - rack * 0.009 }
+    if axis == 2 { return hold * (if rifle { -0.030 } else { -0.042 }) - rack * 0.016 }
+    if axis == 3 { return hold * (if rifle { -0.24 } else { -0.32 }) + seat * 0.095 - rack * 0.06 }
+    if axis == 4 { return hold * (if rifle { 0.26 } else { 0.30 }) }
+    if axis == 5 { return hold * (if rifle { 0.34 } else { 0.46 }) + rack * (if rifle { 0.14 } else { 0.08 }) }
+    rack * (if rifle { -0.086 } else { -0.040 })
+}
+
+// Green above 30%, amber down to 10%, red at 10% or the last round.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_ammo_led_impl(rounds: i32, capacity: i32) -> i32 {
+    if capacity <= 0 || rounds <= 1 || rounds.to_f64() <= capacity.to_f64() * 0.10 { return 2 }
+    if rounds.to_f64() <= capacity.to_f64() * 0.30 { return 1 }
+    0
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_weapon_led_pulse_impl(state: i32, time: f64) -> f64 {
+    if state == 2 { return 0.625 + 0.375 * std.f64.cos(coord(time) * 12.56637061436) }
+    if state == 1 { 0.92 } else { 0.72 }
+}
+
+// Scalar WASM interface
+@export("bv_weapon_phase")
+pub fn bv_weapon_phase(previous: f64, bob: f64, speed: f64, ground: i32, dt: f64) -> f64 {
+    bv_weapon_phase_impl(previous, bob, speed, ground, dt)
+}
+
+@export("bv_weapon_sway_x")
+pub fn bv_weapon_sway_x(time: f64, phase: f64, speed: f64, sprint: f64) -> f64 {
+    bv_weapon_sway_x_impl(time, phase, speed, sprint)
+}
+
+@export("bv_weapon_sway_y")
+pub fn bv_weapon_sway_y(time: f64, phase: f64, speed: f64, sprint: f64) -> f64 {
+    bv_weapon_sway_y_impl(time, phase, speed, sprint)
+}
+
+@export("bv_weapon_rate")
+pub fn bv_weapon_rate(previous: f64, angle: f64, rate: f64, dt: f64, yaw: i32) -> f64 {
+    bv_weapon_rate_impl(previous, angle, rate, dt, yaw)
+}
+
+@export("bv_weapon_lag")
+pub fn bv_weapon_lag(axis: i32, yaw: f64, pitch: f64, strafe: f64, air_speed: f64) -> f64 {
+    bv_weapon_lag_impl(axis, yaw, pitch, strafe, air_speed)
+}
+
+@export("bv_weapon_bob_roll")
+pub fn bv_weapon_bob_roll(phase: f64, speed: f64, sprint: f64) -> f64 {
+    bv_weapon_bob_roll_impl(phase, speed, sprint)
+}
+
+@export("bv_weapon_kick")
+pub fn bv_weapon_kick(previous: f64, kick: f64) -> f64 {
+    bv_weapon_kick_impl(previous, kick)
+}
+
+@export("bv_weapon_impulse")
+pub fn bv_weapon_impulse(axis: i32, event: i32, weapon: i32, strength: f64, sign: f64) -> f64 {
+    bv_weapon_impulse_impl(axis, event, weapon, strength, sign)
+}
+
+@export("bv_weapon_recoil_step")
+pub fn bv_weapon_recoil_step(position: f64, velocity: f64, dt: f64, axis: i32, weapon: i32, target: f64, component: i32) -> f64 {
+    bv_weapon_recoil_step_impl(position, velocity, dt, axis, weapon, target, component)
+}
+
+@export("bv_weapon_pose")
+pub fn bv_weapon_pose(axis: i32, a: f64, b: f64, c: f64, d: f64, sprint: f64) -> f64 {
+    bv_weapon_pose_impl(axis, a, b, c, d, sprint)
+}
+
+@export("bv_weapon_reload")
+pub fn bv_weapon_reload(axis: i32, weapon: i32, progress: f64) -> f64 {
+    bv_weapon_reload_impl(axis, weapon, progress)
+}
+
+@export("bv_weapon_ammo_led")
+pub fn bv_weapon_ammo_led(rounds: i32, capacity: i32) -> i32 {
+    bv_weapon_ammo_led_impl(rounds, capacity)
+}
+
+@export("bv_weapon_led_pulse")
+pub fn bv_weapon_led_pulse(state: i32, time: f64) -> f64 {
+    bv_weapon_led_pulse_impl(state, time)
+}

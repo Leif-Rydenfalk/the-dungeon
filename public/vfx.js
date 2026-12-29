@@ -1,6 +1,7 @@
 // Pooled visual effects, volumetric flashlight cone, volumetric light shafts, spatial GI driver, combat streaks, shockwaves, and Dream/Nightmare atmosphere.
 // Zero per-frame allocations; fixed-size typed-array pools scaled for desktop and compact/iPad devices.
 import { T, U, PU, mk, computeRoomGI, setSpatialGI } from './gfx.js';
+import { bloodVfx as bv } from './blood-vfx.js';
 
 const SK_SPRAY = 0;
 const SK_STEAM = 1;
@@ -9,6 +10,7 @@ const SK_MOTE = 3;
 const SK_CLOUD = 4;
 const SK_LOOT = 5;
 const SK_SMOKE = 6;
+const SK_BUBBLE = 7;
 
 const _m4 = new T.Matrix4();
 const _v1 = new T.Vector3();
@@ -23,7 +25,21 @@ const PANEL_TINT = [
   [0.98, 0.99, 1.00], [0.46, 1.00, 0.58], [1.00, 0.76, 0.32], [0.44, 0.92, 1.00],
 ];
 
-const METAL_MATS = new Set([3, 6, 24, 46, 60, 61]);
+// Render styles indexed by Blood burst kind. Size, linear RGB, glow, stretch.
+const chips = [
+  [.036, .58, .56, .52, .20, 1], [.017, 1, .88, .48, 2.6, 5],
+  [.029, .76, .86, .89, .34, 1.4], [.022, .62, .32, .12, .13, 4],
+  [.038, .74, .92, 1, .45, 2.4], [.065, .58, .29, .10, .12, 3.2],
+  null, null, [.018, 1, .85, .42, 2.4, 4.5], [.038, .85, .12, .08, 1.2, 2.2],
+];
+const up = [0, 1, 0];
+function waterAt(x, y, z) {
+  for (let i = 0; i < 4; i++) {
+    const p = PU.uP.value[i], surface = PU.uPh.value[i].x;
+    if (bv.bv_water_depth(x, y, z, p.x, p.y, p.z, p.w, surface) > 0) return surface;
+  }
+  return null;
+}
 const fin = (x, y, z) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
 
 // Tapered 2-plane crossed ribbon aligned along +Z (0..1) so tracers stay crisp from any angle.
@@ -187,6 +203,8 @@ export function poolBudgets(opts = {}) {
     rings: compact ? 6 : weak ? 8 : 12,
     shafts: compact ? 6 : weak ? 10 : 18,
     coneSeg: compact ? 16 : 24,
+    casings: compact ? 12 : weak ? 20 : 32,
+    remoteLights: compact ? 2 : weak ? 3 : 6,
     emitScale: compact ? 0.42 : weak ? 0.72 : 1.0,
   };
 }
@@ -233,6 +251,8 @@ export class Vfx {
     this.salpha = new Float32Array(S); this.sgrav = new Float32Array(S);
     this.sdrag = new Float32Array(S); this.sturb = new Float32Array(S);
     this.skind = new Uint8Array(S);
+    this.sphase = new Float32Array(S);
+    this._bubbleTimer = 0;
 
     // 2. Pre-allocated Solid Spark / Droplet / Debris Pool (SoA)
     const K = B.sparks;
@@ -245,6 +265,7 @@ export class Vfx {
     this.kcr = new Float32Array(K); this.kcg = new Float32Array(K); this.kcb = new Float32Array(K);
     this.kglow = new Float32Array(K); this.kgrav = new Float32Array(K);
     this.kbounce = new Float32Array(K); this.kstretch = new Float32Array(K);
+    this.kdrag = new Float32Array(K);
 
     // 3. Pre-allocated Glowing Tracer Pool (SoA + 1 InstancedMesh)
     const TR = B.tracers;
@@ -285,6 +306,51 @@ export class Vfx {
     this.muzzleMesh = null;
     if (water) this._initWaterMeshes(water, B);
     if (gunScene) this._initGunMeshes(gunScene);
+    this.onBounce = opts.onBounce ?? null;
+    this._eject = [0,0,0];
+    this.casings = Array.from({ length: B.casings }, () => ({
+      p: [0,0,0], v: [0,0,0], active: false, sleeping: false,
+      age: 0, mat: 0, floor: null, callback: null,
+    }));
+    this._caseCursor = this.cCount = 0;
+    if (scene) {
+      // Hollow mouth, rolled rim and a recessed primer, all in one draw.
+      const profile = [[0,-.017],[.009,-.017],[.009,-.015],[.007,-.014],
+        [.008,-.012],[.008,.017],[.006,.017],[.006,.010],[0,.010]];
+      const geo = new T.LatheGeometry(profile.map(p => new T.Vector2(...p)), 8);
+      const colors = new T.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3);
+      for (let i = 0; i < colors.count; i++) {
+        const j = i % profile.length;
+        if (j >= 7) colors.setXYZ(i, .09, .04, .01);
+        else if (j === 3 || j === 5) colors.setXYZ(i, .48, .24, .052);
+        else colors.setXYZ(i, 1, .72, .29);
+      }
+      geo.setAttribute('color', colors);
+      const mesh = this.casingMesh = new T.InstancedMesh(geo,
+        new T.MeshBasicMaterial({ vertexColors: true }), B.casings);
+      mesh.count = 0;
+      mesh.frustumCulled = mesh.visible = false;
+      scene.add(mesh);
+    }
+    this.remoteLights = [];
+    if (water) {
+      const src = this.coneMat;
+      // Keep the shared depth texture and frame uniforms. Remote beams have
+      // their own intensity so split-screen local cone updates cannot hide them.
+      for (let i = 0; i < B.remoteLights; i++) {
+        const beam = new T.Mesh(this.coneMesh.geometry, new T.ShaderMaterial({
+          uniforms: { ...src.uniforms, uConeK: { value: 0 } },
+          vertexShader: src.vertexShader, fragmentShader: src.fragmentShader,
+          defines: src.defines, transparent: true, depthWrite: false,
+          depthTest: false, blending: T.AdditiveBlending, side: src.side,
+        }));
+        beam.visible = false;
+        beam.renderOrder = this.coneMesh.renderOrder;
+        beam.scale.set(2.4, 2.4, 8);
+        water.add(beam);
+        this.remoteLights.push({ id: null, mesh: beam });
+      }
+    }
   }
 
   _rand() {
@@ -486,6 +552,10 @@ export class Vfx {
   }
 
   clear() {
+    this._caseCursor = this.cCount = this._bubbleTimer = 0;
+    for (const c of this.casings) { c.active = false; c.callback = null; }
+    if (this.casingMesh) { this.casingMesh.count = 0; this.casingMesh.visible = false; }
+    for (const slot of this.remoteLights) { slot.id = null; slot.mesh.visible = false; }
     this.sCount = 0;
     this.kCount = 0;
     this.tCount = 0;
@@ -497,6 +567,109 @@ export class Vfx {
     this._waterNear = 0;
     this._muzzleT = 0;
     this.finishPrewarm();
+  }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.clear();
+    this.onBounce = null;
+    for (const slot of this.remoteLights) {
+      slot.mesh.removeFromParent();
+      slot.mesh.material.dispose();
+    }
+    this.remoteLights.length = 0;
+    for (const mesh of [this.tracerMesh, this.ringMesh, this.shaftMesh, this.coneMesh,
+      this.muzzleMesh, this.casingMesh]) {
+      if (!mesh) continue;
+      mesh.removeFromParent();
+      mesh.dispose?.();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+  }
+
+  updateRemoteFlashlight(id, pos, dir, on, power = 1) {
+    if (id == null) return false;
+    let slot;
+    for (const s of this.remoteLights) {
+      if (s.id === id) { slot = s; break; }
+      if (!slot && s.id === null) slot = s;
+    }
+    if (!slot) return false;
+    const beam = slot.mesh;
+    if (!on || !Number.isFinite(power) || power <= 0 || power > 1 || !pos || !dir
+        || !fin(pos[0], pos[1], pos[2]) || !fin(dir[0], dir[1], dir[2])
+        || !_v2.fromArray(dir).lengthSq()) {
+      slot.id = null;
+      beam.visible = false;
+      return false;
+    }
+    slot.id = id;
+    beam.material.uniforms.uConeK.value = .035 * power;
+    beam.position.fromArray(pos);
+    beam.quaternion.setFromUnitVectors(_zAxis, _v2.normalize());
+    beam.visible = true;
+    return true;
+  }
+
+  // A null floor probes the current voxel grid. Explicit floor and material
+  // support replay and non-voxel platforms. Callback positions are borrowed.
+  spawnCasing(pos, velocity, floorY = null, mat = 0, onBounce = null) {
+    if (!pos || !velocity || !fin(pos[0], pos[1], pos[2]) ||
+        !fin(velocity[0], velocity[1], velocity[2])) return;
+    const c = this.casings[this._caseCursor];
+    this._caseCursor = (this._caseCursor + 1) % this.casings.length;
+    for (let i = 0; i < 3; i++) { c.p[i] = pos[i]; c.v[i] = velocity[i]; }
+    c.floor = Number.isFinite(floorY) ? floorY : null;
+    c.mat = mat;
+    c.callback = onBounce;
+    c.age = 0;
+    c.active = true;
+    c.sleeping = false;
+  }
+
+  _updateCasings(h, world) {
+    let count = 0;
+    for (let i = 0; i < this.casings.length; i++) {
+      const c = this.casings[i];
+      if (!c.active) continue;
+      c.age += h;
+      if (c.age >= 3) { c.active = false; c.callback = null; continue; }
+      const p = c.p, v = c.v;
+      if (!c.sleeping && h > 0) {
+        p[0] = bv.bv_casing_step_x(p[0], v[0], h);
+        p[2] = bv.bv_casing_step_z(p[2], v[2], h);
+        let floor = c.floor;
+        if (floor === null) {
+          const y = bv.bv_casing_step_y(p[1], v[1], h, -1e6);
+          const water = waterAt(p[0], y, p[2]);
+          const voxel = world?.cell?.(Math.floor(p[0]*2), Math.floor(y*2), Math.floor(p[2]*2)) ?? 0;
+          floor = water ?? (world?.cell ? bv.bv_casing_floor(y, voxel) : 0);
+          c.mat = bv.bv_surface(voxel, water !== null);
+        }
+        const contact = bv.bv_casing_contact(p[1], v[1], h, floor);
+        p[1] = bv.bv_casing_step_y(p[1], v[1], h, floor);
+        for (let j = 0; j < 3; j++) v[j] = bv.bv_casing_velocity(j, v[j], h, contact, c.mat);
+        if (contact >= 0) {
+          c.sleeping = v[1] === 0;
+          const gain = bv.bv_casing_bounce_gain(c.mat, contact);
+          if (gain) (c.callback ?? this.onBounce)?.(p, c.mat, bv.bv_casing_bounce_pitch(c.mat, contact), gain);
+        }
+      }
+      if (this.casingMesh) {
+        _eu.set(bv.bv_casing_spin(c.age, v[1]), i, 0);
+        _m4.makeRotationFromEuler(_eu).setPosition(p[0], p[1], p[2]);
+        this.casingMesh.setMatrixAt(count, _m4);
+      }
+      count++;
+    }
+    this.cCount = count;
+    if (this.casingMesh) {
+      this.casingMesh.count = count;
+      this.casingMesh.visible = count > 0;
+      if (count) this.casingMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ---- Internal pooled spawn primitives (zero allocations) ----
@@ -524,9 +697,10 @@ export class Vfx {
     this.salpha[i] = alpha; this.sgrav[i] = grav;
     this.sdrag[i] = drag; this.sturb[i] = turb;
     this.skind[i] = kind;
+    this.sphase[i] = this._rand() * 6.283;
   }
 
-  _spawnSpark(x, y, z, vx, vy, vz, life, size, r, g, b, glow, grav, bounce, stretch, priority = 1) {
+  _spawnSpark(x, y, z, vx, vy, vz, life, size, r, g, b, glow, grav, bounce, stretch, priority = 1, drag = 0) {
     if (!fin(x, y, z) || !fin(vx, vy, vz) || !(life > 0.01)) return;
     let i = this.kCount;
     if (i >= this.kMax) {
@@ -547,6 +721,7 @@ export class Vfx {
     this.kcr[i] = r; this.kcg[i] = g; this.kcb[i] = b;
     this.kglow[i] = glow; this.kgrav[i] = grav;
     this.kbounce[i] = bounce; this.kstretch[i] = stretch;
+    this.kdrag[i] = drag;
   }
 
   spawnTracer(ax, ay, az, bx, by, bz, r = 1.0, g = 0.85, b = 0.50, width = 0.045, life = 0.09) {
@@ -604,122 +779,81 @@ export class Vfx {
     else if (w === 2) this._muzzleCol.set(1.25, 0.72, 0.28);
     else this._muzzleCol.set(1.25, 0.96, 0.56);
 
-    if (worldPos && dir) {
-      const nSmoke = this.compact ? 1 : 2;
-      for (let i = 0; i < nSmoke; i++) {
-        const sp = 0.6 + this._rand() * 0.9;
-        this._spawnSoft(
-          worldPos[0] + dir[0] * 0.14, worldPos[1] + dir[1] * 0.14, worldPos[2] + dir[2] * 0.14,
-          dir[0] * sp + (this._rand() - 0.5) * 0.5,
-          dir[1] * sp + 0.35 + this._rand() * 0.4,
-          dir[2] * sp + (this._rand() - 0.5) * 0.5,
-          0.32 + this._rand() * 0.22, 0.08, 0.42,
-          0.52, 0.50, 0.46, 0.24, -0.35, 3.2, 0.12, SK_SMOKE, 1
-        );
-      }
-      const nSp = this.compact ? 2 : 5;
-      for (let i = 0; i < nSp; i++) {
-        const sp = 3.5 + this._rand() * 5.0;
-        this._spawnSpark(
-          worldPos[0], worldPos[1], worldPos[2],
-          dir[0] * sp + (this._rand() - 0.5) * 2.4,
-          dir[1] * sp + (this._rand() - 0.5) * 2.0,
-          dir[2] * sp + (this._rand() - 0.5) * 2.4,
-          0.08 + this._rand() * 0.08, 0.018, 1.0, 0.85, 0.42, 2.4, 9, 0.2, 4.5, 1
-        );
+    if (!worldPos || !dir) return;
+    const seed = this._rand();
+    for (let i = 0; i < 3; i++) this._eject[i] = bv.bv_casing_eject(i, dir[0], dir[2], seed);
+    this.spawnCasing(worldPos, this._eject);
+    this.barrelSmoke(worldPos, dir);
+    this._burst(8, worldPos[0], worldPos[1], worldPos[2], dir);
+  }
+
+  // The host chooses only the render pool and palette. Blood samples
+  // repeatable, independent velocity components from a common launch seed.
+  _burst(kind, x, y, z, n, seed = this._rand(), power = 1, light = 1, count = 0) {
+    const total = count || bv.bv_particle_count(kind, this.emitScale, power);
+    const gravity = bv.bv_particle_profile(kind, 0), bounce = bv.bv_particle_profile(kind, 1);
+    const drag = bv.bv_particle_drag(kind), style = chips[kind];
+    for (let i = 0; i < total; i++) {
+      const key = seed + i;
+      const vx = bv.bv_particle_velocity(kind, 0, n[0], key, power);
+      const vy = bv.bv_particle_velocity(kind, 1, n[1], key, power);
+      const vz = bv.bv_particle_velocity(kind, 2, n[2], key, power);
+      const life = bv.bv_particle_life(kind, key);
+      if (kind === 6) {
+        this._spawnSoft(x+vx, y, z+vz, vx, vy, vz, life, .022, .058,
+          .34, .78, 1, 0, gravity, drag, 0, SK_BUBBLE);
+      } else if (kind === 7) {
+        this._spawnSoft(x, y, z, vx, vy, vz, life, .08, .42,
+          .52, .50, .46, .24, gravity, drag, .12, SK_SMOKE, 1);
+      } else if (kind === 10) {
+        this._spawnSoft(x, y+.12, z, vx, vy, vz, life, .24*power, .95*power,
+          .76*light, .91*light, .98*light, .34, gravity, drag, .2, SK_SPRAY, 2);
+      } else {
+        this._spawnSpark(x, y, z, vx, vy, vz, life, style[0], style[1]*light, style[2]*light,
+          style[3]*light, style[4], gravity, bounce, style[5], 2, drag);
       }
     }
   }
 
-  // Material-aware weapon impact: metal sparks, stone dust+sparks, water splash, or entity hit
   impact(p, n, mat, isWater = false, isEntity = false) {
     if (!p) return;
-    const nx = n ? n[0] : 0, ny = n ? n[1] : 1, nz = n ? n[2] : 0;
-    if (isWater) {
-      this.splash(p[0], p[1], p[2], 0.85);
-      return;
-    }
-    if (isEntity) {
-      const cnt = Math.max(3, Math.round(9 * this.emitScale));
-      for (let i = 0; i < cnt; i++) {
-        const a = this._rand() * 6.283, sp = 1.8 + this._rand() * 4.2;
-        this._spawnSpark(
-          p[0], p[1], p[2],
-          Math.cos(a) * sp, 1.0 + this._rand() * 3.0, Math.sin(a) * sp,
-          0.25 + this._rand() * 0.35, 0.025 + this._rand() * 0.03,
-          0.85, 0.12, 0.08, 1.2, 14, 0.3, 2.2, 2
-        );
-      }
-      this._spawnSoft(p[0], p[1], p[2], 0, 0.5, 0, 0.16, 0.14, 0.45, 1.4, 0.35, 0.16, 0, 0, 4, 0, SK_EMBER, 2);
-      return;
-    }
-    const isMetal = METAL_MATS.has(mat);
-    const cnt = Math.max(4, Math.round((isMetal ? 16 : 9) * this.emitScale));
-    for (let i = 0; i < cnt; i++) {
-      const sp = (isMetal ? 4.5 : 2.6) + this._rand() * (isMetal ? 7.0 : 4.2);
-      const rx = nx * sp + (this._rand() - 0.5) * sp * 1.1;
-      const ry = ny * sp + (this._rand() - 0.25) * sp * 1.1 + 1.2;
-      const rz = nz * sp + (this._rand() - 0.5) * sp * 1.1;
-      const hot = isMetal || i < (cnt >> 1);
-      this._spawnSpark(
-        p[0] + nx * 0.04, p[1] + ny * 0.04, p[2] + nz * 0.04,
-        rx, ry, rz,
-        (hot ? 0.18 : 0.42) + this._rand() * 0.28,
-        hot ? 0.017 : 0.028 + this._rand() * 0.022,
-        hot ? 1.0 : 0.58,
-        hot ? (isMetal ? 0.88 : 0.68) : 0.56,
-        hot ? (isMetal ? 0.48 : 0.22) : 0.52,
-        hot ? 2.6 : 0.2,
-        15, isMetal ? 0.55 : 0.35, hot ? 5.2 : 1.0, 2
-      );
-    }
-    // Brief impact spark flash & stone dust puff
-    this._spawnSoft(
-      p[0] + nx * 0.06, p[1] + ny * 0.06, p[2] + nz * 0.06,
-      nx * 0.4, ny * 0.4 + 0.3, nz * 0.4,
-      0.11, 0.12, 0.34,
-      isMetal ? 1.8 : 1.3, isMetal ? 1.35 : 0.9, isMetal ? 0.65 : 0.4,
-      0, 0, 5, 0, SK_EMBER, 2
-    );
-    if (!isMetal) {
-      this._spawnSoft(
-        p[0] + nx * 0.08, p[1] + ny * 0.08, p[2] + nz * 0.08,
-        nx * 0.8 + (this._rand() - 0.5) * 0.5, ny * 0.8 + 0.5, nz * 0.8 + (this._rand() - 0.5) * 0.5,
-        0.48 + this._rand() * 0.25, 0.12, 0.55,
-        0.48, 0.46, 0.43, 0.26, -0.25, 2.8, 0.15, SK_SMOKE, 1
-      );
-    }
+    this.materialImpact(p, n, isEntity ? 9 : bv.bv_surface(mat, isWater));
   }
 
-  // Radial water splash droplet burst + expanding surface foam ring
-  splash(x, y, z, power = 1.0, light = 0.85) {
+  // Direct 0..4 material interface for callers without voxel IDs.
+  materialImpact(p, normal, mat) {
+    if (!p || !fin(p[0], p[1], p[2])) return;
+    if (mat === 4) return this.splash(p[0], p[1], p[2], .85);
+    const n = normal || up;
+    const x = p[0]+n[0]*.04, y = p[1]+n[1]*.04, z = p[2]+n[2]*.04;
+    const kind = chips[mat] ? mat : 0;
+    this._burst(kind, x, y, z, n);
+    if (kind !== 1 && kind !== 9) this._burst(7, x, y, z, n);
+    this._spawnSoft(x, y, z, 0, .5, 0, .11, .12, .34, 1.4,
+      kind === 9 ? .35 : 1, kind === 9 ? .16 : .55, 0, 0, 5, 0, SK_EMBER, 2);
+  }
+
+  shatterCrate(pos, seed = 0) {
+    if (!pos || !fin(pos[0], pos[1], pos[2])) return;
+    this._burst(5, pos[0], pos[1]+.4, pos[2], up, seed);
+  }
+
+  barrelSmoke(pos, dir) {
+    if (!pos || !dir || !fin(pos[0], pos[1], pos[2])) return;
+    this._burst(7, pos[0], pos[1], pos[2], dir);
+  }
+
+  emitBubbles(pos, count = 3) {
+    if (!pos || !fin(pos[0], pos[1], pos[2])) return;
+    if (count > 0) this._burst(6, pos[0], pos[1], pos[2], up, this._rand(), 1, 1, Math.min(12, count));
+  }
+
+  splash(x, y, z, power = 1, light = .85) {
     if (!fin(x, y, z)) return;
-    const k = Math.max(0.35, Math.min(2.2, power));
-    const L = Math.max(0.18, Math.min(1.4, light));
-    const drops = Math.max(8, Math.round(24 * k * this.emitScale));
-    for (let i = 0; i < drops; i++) {
-      const a = (i / drops) * 6.283 + (this._rand() - 0.5) * 0.3;
-      const radial = (1.3 + this._rand() * 2.8) * k;
-      const up = (2.4 + this._rand() * 3.8) * k;
-      this._spawnSpark(
-        x + Math.cos(a) * 0.18 * k, y + 0.06, z + Math.sin(a) * 0.18 * k,
-        Math.cos(a) * radial, up, Math.sin(a) * radial,
-        0.42 + this._rand() * 0.45, 0.026 + this._rand() * 0.028,
-        0.74 * L, 0.92 * L, 1.0 * L, 0.45, 13.5, 0.12, 2.4, 2
-      );
-    }
-    const mist = Math.max(4, Math.round(9 * k * this.emitScale));
-    for (let i = 0; i < mist; i++) {
-      const a = this._rand() * 6.283, r = (0.2 + this._rand() * 0.5) * k;
-      this._spawnSoft(
-        x + Math.cos(a) * r, y + 0.12, z + Math.sin(a) * r,
-        Math.cos(a) * 1.1 * k, (0.9 + this._rand() * 1.4) * k, Math.sin(a) * 1.1 * k,
-        0.45 + this._rand() * 0.35, 0.24 * k, 0.95 * k,
-        0.76 * L, 0.91 * L, 0.98 * L, 0.34, 2.2, 2.4, 0.2, SK_SPRAY, 2
-      );
-    }
-    // Expanding surface ripple ring
-    this.spawnRing(x, y + 0.04, z, 0, 1, 0, 0.22 * k, 2.3 * k, 0.58, 0.52 * L, 0.78 * L, 0.90 * L);
+    const k = Math.max(.35, Math.min(2.2, power)), L = Math.max(.18, Math.min(1.4, light));
+    this._burst(4, x, y+.06, z, up, this._rand(), k, L);
+    this._burst(10, x, y, z, up, this._rand(), k, L);
+    this.spawnRing(x, y+.04, z, 0, 1, 0, .22*k, 2.3*k, .58, .52*L, .78*L, .90*L);
   }
 
   // Grenade / explosive detonation: shockwave ring + fiery embers + debris + smoke plume
@@ -1232,6 +1366,11 @@ export class Vfx {
       }
     }
     this._waterNear = wNear;
+    this._bubbleTimer -= bv.bv_frame(dt);
+    if (this._bubbleTimer <= 0 && waterAt(cx, cy, cz) !== null) {
+      this.emitBubbles(camPos, this.compact ? 1 : 3);
+      this._bubbleTimer = .18;
+    }
 
     // Drive real-time Dual-Hemisphere Multi-Bounce GI uniforms smoothly on every frame (zero GC)
     const opts = this._giOpts;
@@ -1348,8 +1487,9 @@ export class Vfx {
   // ---- Update simulation & GPU buffers (zero allocations!) ----
 
   update(dt, world) {
-    const h = Math.min(0.1, Math.max(0.001, dt));
+    const h = bv.bv_frame(dt);
     this._time += h;
+    this._updateCasings(h, world);
     if (this._muzzleT > 0) this._muzzleT = Math.max(0, this._muzzleT - h);
 
     // Update soft particles
@@ -1365,24 +1505,26 @@ export class Vfx {
           this.scr[i] = this.scr[last]; this.scg[i] = this.scg[last]; this.scb[i] = this.scb[last];
           this.salpha[i] = this.salpha[last]; this.sgrav[i] = this.sgrav[last];
           this.sdrag[i] = this.sdrag[last]; this.sturb[i] = this.sturb[last];
-          this.skind[i] = this.skind[last];
+          this.skind[i] = this.skind[last]; this.sphase[i] = this.sphase[last];
         }
         continue;
       }
       this.sage[i] = age;
-      const dh = this.sdrag[i] * h;
-      const damp = dh <= 0.0001 ? 1.0 : 1.0 / (1.0 + dh + 0.5 * dh * dh);
-      const tb = this.sturb[i];
-      let vx = this.svx[i] * damp;
-      let vy = (this.svy[i] - this.sgrav[i] * h) * damp;
-      let vz = this.svz[i] * damp;
-      if (tb > 0) {
-        const ph = this._time * 2.1 + i * 1.73;
-        vx += Math.sin(ph) * tb * h;
-        vz += Math.cos(ph * 0.87) * tb * h;
+      const phase = this.sphase[i], drag = this.sdrag[i];
+      let vx = bv.bv_particle_step(this.svx[i], 0, drag, h);
+      const vy = bv.bv_particle_step(this.svy[i], this.sgrav[i], drag, h);
+      let vz = bv.bv_particle_step(this.svz[i], 0, drag, h);
+      if (this.skind[i] === SK_BUBBLE) {
+        vx = bv.bv_bubble_wobble(age, phase);
+        vz = bv.bv_bubble_wobble(age, phase+1.57);
+      } else if (this.sturb[i]) {
+        vx = bv.bv_particle_drift(vx, age, phase, this.sturb[i], h);
+        vz = bv.bv_particle_drift(vz, age, phase+1.57, this.sturb[i], h);
       }
       this.svx[i] = vx; this.svy[i] = vy; this.svz[i] = vz;
-      this.spx[i] += vx * h; this.spy[i] += vy * h; this.spz[i] += vz * h;
+      this.spx[i] = bv.bv_particle_move(this.spx[i], vx, h);
+      this.spy[i] = bv.bv_particle_move(this.spy[i], vy, h);
+      this.spz[i] = bv.bv_particle_move(this.spz[i], vz, h);
     }
 
     // Update solid sparks / droplets / debris
@@ -1397,18 +1539,28 @@ export class Vfx {
           this.ksize[i] = this.ksize[last]; this.krot[i] = this.krot[last];
           this.kcr[i] = this.kcr[last]; this.kcg[i] = this.kcg[last]; this.kcb[i] = this.kcb[last];
           this.kglow[i] = this.kglow[last]; this.kgrav[i] = this.kgrav[last];
-          this.kbounce[i] = this.kbounce[last]; this.kstretch[i] = this.kstretch[last];
+          this.kbounce[i] = this.kbounce[last]; this.kstretch[i] = this.kstretch[last]; this.kdrag[i] = this.kdrag[last];
         }
         continue;
       }
       this.kage[i] = age;
-      let vx = this.kvx[i], vy = this.kvy[i] - this.kgrav[i] * h, vz = this.kvz[i];
-      let px = this.kpx[i] + vx * h, py = this.kpy[i] + vy * h, pz = this.kpz[i] + vz * h;
-      const bo = this.kbounce[i];
-      if (world && bo > 0.01 && world.at(px, py, pz)) {
-        if (world.at(px, this.kpy[i], this.kpz[i])) { px = this.kpx[i]; vx *= -bo; }
-        if (world.at(this.kpx[i], py, this.kpz[i])) { py = this.kpy[i]; vy *= -bo; vx *= 0.78; vz *= 0.78; }
-        if (world.at(this.kpx[i], this.kpy[i], pz)) { pz = this.kpz[i]; vz *= -bo; }
+      const drag = this.kdrag[i], bo = this.kbounce[i];
+      let vx = bv.bv_particle_step(this.kvx[i], 0, drag, h);
+      let vy = bv.bv_particle_step(this.kvy[i], this.kgrav[i], drag, h);
+      let vz = bv.bv_particle_step(this.kvz[i], 0, drag, h);
+      let px = bv.bv_particle_move(this.kpx[i], vx, h);
+      let py = bv.bv_particle_move(this.kpy[i], vy, h);
+      let pz = bv.bv_particle_move(this.kpz[i], vz, h);
+      if (bo > .01 && world?.at?.(px, py, pz)) {
+        const hitX = world.at(px, this.kpy[i], this.kpz[i]);
+        const hitY = world.at(this.kpx[i], py, this.kpz[i]);
+        const hitZ = world.at(this.kpx[i], this.kpy[i], pz);
+        if (hitX) px = this.kpx[i];
+        if (hitY) py = this.kpy[i];
+        if (hitZ) pz = this.kpz[i];
+        vx = bv.bv_particle_reflect(vx, bo, hitX, hitY);
+        vy = bv.bv_particle_reflect(vy, bo, hitY, 0);
+        vz = bv.bv_particle_reflect(vz, bo, hitZ, hitY);
       }
       this.kpx[i] = px; this.kpy[i] = py; this.kpz[i] = pz;
       this.kvx[i] = vx; this.kvy[i] = vy; this.kvz[i] = vz;
@@ -1453,9 +1605,8 @@ export class Vfx {
   // Push pooled particles into Cubes & Soft, and update InstancedMeshes
   drawCubesInto(cubes) {
     for (let i = 0; i < this.kCount; i++) {
-      const u = this.kage[i] / this.klife[i];
-      const fade = Math.min(1, (1 - u) * 2.4);
-      const sz = this.ksize[i] * (0.4 + 0.6 * fade);
+      const fade = bv.bv_particle_fade(0, this.kage[i], this.klife[i], 0);
+      const sz = this.ksize[i] * (.4 + .6*fade);
       const st = this.kstretch[i];
       if (st > 1.05) {
         const vx = this.kvx[i], vy = this.kvy[i], vz = this.kvz[i];
@@ -1473,23 +1624,18 @@ export class Vfx {
 
   drawSoftInto(soft) {
     for (let i = 0; i < this.sCount; i++) {
-      const u = this.sage[i] / this.slife[i];
-      const fadeIn = Math.min(1, u * 5.0);
-      const fadeOut = Math.max(0, 1 - u);
-      const env = fadeIn * fadeOut;
-      const sz = this.ss0[i] + (this.ss1[i] - this.ss0[i]) * u;
-      let mult = env;
       const kind = this.skind[i];
-      if (kind === SK_EMBER || kind === SK_LOOT || kind === SK_MOTE) {
-        // Subtle organic twinkle / ember flicker
-        mult *= 0.72 + 0.28 * Math.sin(this._time * (kind === SK_MOTE ? 2.8 : 11.0) + i * 3.17);
-      }
+      const mode = kind === SK_BUBBLE ? 3 : kind === SK_MOTE ? 5 :
+        kind === SK_EMBER || kind === SK_LOOT ? 4 : 1;
+      const mult = bv.bv_particle_fade(mode, this.sage[i], this.slife[i], this.sphase[i]);
+      if (mult <= 0) continue;
+      const sz = bv.bv_particle_size(this.ss0[i], this.ss1[i], this.sage[i], this.slife[i], 0);
       const a = this.salpha[i];
       if (a <= 0) {
         // Additive glow sprite (Soft treats a <= 0 as additive)
         soft.add(this.spx[i], this.spy[i], this.spz[i], sz, this.scr[i] * mult, this.scg[i] * mult, this.scb[i] * mult, 0);
       } else {
-        soft.add(this.spx[i], this.spy[i], this.spz[i], sz, this.scr[i], this.scg[i], this.scb[i], a * env);
+        soft.add(this.spx[i], this.spy[i], this.spz[i], sz, this.scr[i], this.scg[i], this.scb[i], a * mult);
       }
     }
   }
@@ -1533,16 +1679,14 @@ export class Vfx {
       this.ringMesh.visible = n > 0;
       if (n > 0) {
         for (let i = 0; i < n; i++) {
-          const u = this.rage[i] / this.rlife[i];
-          const ease = 1 - (1 - u) * (1 - u);
-          const rad = this.rr0[i] + (this.rr1[i] - this.rr0[i]) * ease;
+          const rad = bv.bv_particle_size(this.rr0[i], this.rr1[i], this.rage[i], this.rlife[i], 1);
           _v1.set(this.rpx[i], this.rpy[i], this.rpz[i]);
           _v2.set(this.rnx[i], this.rny[i], this.rnz[i]);
           _q1.setFromUnitVectors(_zAxis, _v2);
           _v3.set(rad, rad, rad);
           _m4.compose(_v1, _q1, _v3);
           this.ringMesh.setMatrixAt(i, _m4);
-          const a = (1 - u) * (1 - u);
+          const a = bv.bv_particle_fade(2, this.rage[i], this.rlife[i], 0);
           this.rColAttr.setXYZW(i, this.rcr[i], this.rcg[i], this.rcb[i], a);
         }
         const im = this.ringMesh.instanceMatrix;
@@ -1623,6 +1767,8 @@ export class Vfx {
   // Diagnostic / test summary
   stats() {
     return {
+      casings: this.cCount, casingsMax: this.casings.length,
+      remoteLights: this.remoteLights.filter(s => s.id !== null).length,
       soft: this.sCount, softMax: this.sMax,
       sparks: this.kCount, sparksMax: this.kMax,
       tracers: this.tCount, tracersMax: this.tMax,

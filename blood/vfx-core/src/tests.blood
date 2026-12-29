@@ -1,0 +1,82 @@
+namespace dungeon_vfx
+
+priv fn close(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.000001
+}
+
+test "casing follows a parabola and contacts only on descent" {
+    assert close(bv_casing_step_x_impl(2.0, 3.0, 0.1), 2.3)
+    assert close(bv_casing_step_z_impl(2.0, -3.0, 0.1), 1.7)
+    assert close(bv_casing_step_y_impl(2.0, 1.0, 0.1, 0.0), 2.069)
+    assert bv_casing_contact_impl(0.0, 1.0, 0.1, 0.0) < 0.0
+    assert bv_casing_contact_impl(0.0, 0.0, 0.1, 0.0) == 0.0
+    assert bv_casing_step_y_impl(-2.0, -2.0, 0.1, -2.1) == -2.1
+    let hit = bv_casing_contact_impl(-2.0, -2.0, 0.1, -2.1)
+    assert close(hit, std.f64.sqrt(5.24))
+    assert close(bv_casing_velocity_impl(1, -2.0, 0.1, hit, 1), hit * 0.52)
+    assert bv_casing_velocity_impl(1, -2.0, 0.1, hit, 4) == 0.0
+}
+
+test "voxel conversion, acoustic response and rest threshold" {
+    assert bv_surface_impl(3, 0) == 1
+    assert bv_surface_impl(16, 0) == 2
+    assert bv_surface_impl(18, 0) == 3
+    assert bv_surface_impl(24, 1) == 4
+    assert bv_casing_bounce_pitch_impl(1, 3.0) > bv_casing_bounce_pitch_impl(2, 3.0)
+    assert bv_casing_bounce_gain_impl(3, 4.0) > bv_casing_bounce_gain_impl(4, 4.0)
+    assert bv_casing_bounce_gain_impl(0, 0.3) == 0.0
+}
+
+test "drag slows sparks, water ripples expand and bubbles rise" {
+    assert bv_particle_step_impl(2.0, 0.0, bv_particle_drag_impl(1), 0.1) < 2.0
+    assert bv_particle_velocity_impl(6, 1, 0.0, 23.0, 1.0) > 0.0
+    assert bv_particle_life_impl(5, 23.0) > bv_particle_life_impl(1, 23.0)
+    assert close(bv_particle_size_impl(0.0, 1.0, 0.5, 1.0, 1), 0.75)
+    assert bv_particle_fade_impl(2, 1.0, 1.0, 0.0) == 0.0
+    assert std.f64.abs(bv_bubble_wobble_impl(1.0, 2.0)) < 0.14
+}
+
+test "recoil recovers without overshoot and sprint increases bob" {
+    let v = bv_weapon_impulse_impl(22, 0, 1, 1.0, 1.0)
+    let kick = bv_weapon_recoil_step_impl(0.0, v, 0.05, 22, 1, 0.0, 0)
+    assert kick < -0.025
+    let late = bv_weapon_recoil_step_impl(0.0, v, 0.25, 22, 1, 0.0, 0)
+    assert late > kick && late < 0.0
+    assert bv_weapon_sway_x_impl(0.0, 1.5, 4.0, 1.0) > bv_weapon_sway_x_impl(0.0, 1.5, 4.0, 0.0)
+    assert bv_weapon_reload_impl(6, 1, 0.77) < -0.08
+}
+
+test "low ammo is pulsed, other states are steady" {
+    assert bv_weapon_ammo_led_impl(10, 30) == 0
+    assert bv_weapon_ammo_led_impl(9, 30) == 1
+    assert bv_weapon_ammo_led_impl(3, 30) == 2
+    assert bv_weapon_led_pulse_impl(2, 0.0) > bv_weapon_led_pulse_impl(2, 0.25)
+    assert bv_weapon_led_pulse_impl(1, 0.0) == bv_weapon_led_pulse_impl(1, 0.25)
+}
+
+test "PA attack and release, bounded ping and nonfinite telemetry" {
+    let attack = bv_speaker_pulse_impl(0.0, 1.0, 0.1)
+    assert attack > 0.9
+    assert bv_speaker_pulse_impl(attack, 0.0, 0.1) < attack
+    assert bv_beacon_scale_impl(0.6) > bv_beacon_scale_impl(0.0)
+    assert bv_beacon_alpha_impl(0.6) <= 1.0
+    assert std.f64.is_finite(bv_particle_step_impl(std.f64.NAN, 1.0, 1.0, 0.1))
+    assert std.f64.is_finite(bv_weapon_sway_y_impl(std.f64.NAN, 0.0, 1.0, 1.0))
+}
+
+test "world boundaries and deterministic burst budgets" {
+    assert close(bv_casing_floor_impl(-0.02, 16), 0.008)
+    assert bv_casing_floor_impl(4.0, 255) < -1000.0
+    assert bv_water_depth_impl(1.0, -0.5, 1.0, 0.0, 2.0, 0.0, 2.0, 0.0) == 0.5
+    assert bv_water_depth_impl(2.0, -0.5, 1.0, 0.0, 2.0, 0.0, 2.0, 0.0) == 0.0
+    assert bv_particle_count_impl(5, 0.42, 1.0) == 10
+    assert bv_particle_profile_impl(6, 0) < 0.0
+    assert bv_particle_profile_impl(4, 1) < bv_particle_profile_impl(1, 1)
+}
+
+test "nearby 32 bit crate keys remain distinct" {
+    let a = bv_particle_velocity_impl(5, 0, 0.0, 4294967295.0, 1.0)
+    let b = bv_particle_velocity_impl(5, 0, 0.0, 4294967296.0, 1.0)
+    assert !close(a, b)
+    assert !close(bv_particle_life_impl(5, 2147483647.0), bv_particle_life_impl(5, 2147483648.0))
+}

@@ -2,9 +2,32 @@
 export const EXPECTED_ABI_VERSION = 0x00010000;
 export const DEFAULT_WASM_URL = new URL('./dungeon-world-blood.wasm', import.meta.url);
 
-let _singleton = null;
+let _singleton, totalCalls = 0, samples = 0, elapsed = 0;
+const modules = new Set();
 
-async function instantiate(src = DEFAULT_WASM_URL) {
+// Sample 1/256 facade calls. Direct .raw calls have no instrumentation.
+export function getBloodTelemetry() {
+  return { active: !!modules.size, totalCalls, avgNs: samples ? elapsed * 1e6 / samples : 0, modules: modules.size };
+}
+
+export function trackBlood(raw, prefix) {
+  const api = {};
+  for (const [name, fn] of Object.entries(raw)) {
+    if (!name.startsWith(prefix) || typeof fn !== 'function') continue;
+    modules.add(prefix);
+    api[name] = function () {
+      if ((totalCalls++ & 255) !== 0) return fn.apply(null, arguments);
+      const start = performance.now();
+      const value = fn.apply(null, arguments);
+      elapsed += performance.now() - start;
+      samples++;
+      return value;
+    };
+  }
+  return api;
+}
+
+export async function instantiateBlood(src = DEFAULT_WASM_URL) {
   if (src instanceof WebAssembly.Module) return WebAssembly.instantiate(src, {});
   if (src instanceof ArrayBuffer || ArrayBuffer.isView(src)) {
     return (await WebAssembly.instantiate(src, {})).instance;
@@ -23,33 +46,20 @@ async function instantiate(src = DEFAULT_WASM_URL) {
 }
 
 export function wrapBloodWorld(instance) {
-  const e = instance.exports;
-  if (typeof e.__wasm_call_ctors === 'function') e.__wasm_call_ctors();
-  const ver = typeof e.bw_abi_version === 'function' ? (e.bw_abi_version() >>> 0) : 0;
-  if (ver !== EXPECTED_ABI_VERSION) throw new Error(`Blood world ABI mismatch: expected ${EXPECTED_ABI_VERSION}, got ${ver}`);
-  let buf = null, u8 = null;
-  const memoryU8 = () => (e.memory.buffer === buf ? u8 : (u8 = new Uint8Array((buf = e.memory.buffer))));
-
+  const raw = instance.exports;
+  raw.__wasm_call_ctors?.();
+  const ver = raw.bw_abi_version?.() >>> 0;
+  if (ver !== EXPECTED_ABI_VERSION) throw new Error(`Blood world ABI mismatch: ${ver}`);
+  const e = trackBlood(raw, 'bw_');
+  const aliases = {};
+  for (const [name, fn] of Object.entries(e)) {
+    aliases[name.slice(3).replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = fn;
+  }
+  let u8;
   return {
-    raw: e,
-    memoryU8,
-    abiVersion: () => e.bw_abi_version() >>> 0,
-    // Raw Blood exports
-    bw_aabb_contains: e.bw_aabb_contains,
-    bw_ray_aabb: e.bw_ray_aabb,
-    bw_slab_floor_y: e.bw_slab_floor_y,
-    bw_room_hash: e.bw_room_hash,
-    bw_slide_bank_angle: e.bw_slide_bank_angle,
-    bw_slide_speed_step: e.bw_slide_speed_step,
-    bw_slide_launch_vy: e.bw_slide_launch_vy,
-    bw_stream_score: e.bw_stream_score,
-    bw_vram_evict_score: e.bw_vram_evict_score,
-    bw_radar_rel_x: e.bw_radar_rel_x,
-    bw_radar_rel_y: e.bw_radar_rel_y,
-    bw_radar_vert_band: e.bw_radar_vert_band,
-    bw_damage_falloff: e.bw_damage_falloff,
-    bw_recoil_kick: e.bw_recoil_kick,
-    bw_reload_progress: e.bw_reload_progress,
+    ...e, ...aliases, raw,
+    memoryU8: () => u8?.buffer === raw.memory.buffer ? u8 : (u8 = new Uint8Array(raw.memory.buffer)),
+    abiVersion: e.bw_abi_version,
     // Ergonomic JS adapters
     aabbContains: (px, py, pz, x0, y0, z0, x1, y1, z1, m = 0) => e.bw_aabb_contains(px, py, pz, x0, y0, z0, x1, y1, z1, m) === 1,
     rayAabb: (ox, oy, oz, dx, dy, dz, x0, y0, z0, x1, y1, z1, maxT = 120) => e.bw_ray_aabb(ox, oy, oz, dx, dy, dz, x0, y0, z0, x1, y1, z1, maxT),
@@ -75,7 +85,7 @@ export function wrapBloodWorld(instance) {
 }
 
 export async function loadBloodWorld(src = DEFAULT_WASM_URL) {
-  return wrapBloodWorld(await instantiate(src));
+  return wrapBloodWorld(await instantiateBlood(src));
 }
 
 export function getBloodWorld(src = DEFAULT_WASM_URL) {

@@ -795,7 +795,10 @@ impl Gen {
                 saved_seed ^ ((level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
             );
 
-            for (attempt, &(host_id, side, _)) in candidates.iter().take(18).enumerate() {
+            // Preserve the first 18 layouts. If none fits the perimeter, retry
+            // those faces with a compact four-room annex and fresh deterministic seeds.
+            const FACE_LIMIT: usize = 18;
+            for (attempt, &(host_id, side, _)) in candidates.iter().take(FACE_LIMIT).cycle().take(2 * FACE_LIMIT).enumerate() {
                 let host = self.rooms[host_id].clone();
                 let (hx, hz, hy) = (host.x(), host.z(), host.y());
                 let (cx, cz) = host.mid();
@@ -814,7 +817,7 @@ impl Gen {
                 )];
                 let cfg = graph3d::GrowthConfig {
                     seed,
-                    max_rooms: target_rooms,
+                    max_rooms: if attempt < FACE_LIMIT { target_rooms } else { 4 },
                     max_depth: 5,
                     branching_factor: (2, 3),
                     require_supports: true,

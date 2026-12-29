@@ -367,7 +367,7 @@ impl Grid {
     pub fn walkable(&self) -> bool { let sp = self.w["spawns"].as_array().unwrap(); (0..3).all(|i| { let p = &sp[i]["p"]; let f = |v: &Value| (v.as_f64().unwrap()*2.0).floor() as i32; let g = &sp[i+1]["box"]; let g: Vec<(i32, i32)> = (0..3).map(|k| (f(&g[k][0]), f(&g[k][1]))).collect(); let open = |c: (i32, i32, i32)| !self.solid(c.0, c.1, c.2) && !self.solid(c.0, c.1+1, c.2); let a = (f(&p[0]), f(&p[1])+1, f(&p[2])); let mut seen: HashSet<(i32, i32, i32)> = HashSet::with_capacity(1 << 21); let mut q = vec![a]; seen.insert(a);
         while let Some(c) = q.pop() { if c.0 > g[0].0 && c.0 < g[0].1 && c.1 > g[1].0 && c.1 < g[1].1 && c.2 > g[2].0 && c.2 < g[2].1 { return true } for d in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0), (0, 1, 0)] { let n = (c.0+d.0, c.1+d.1, c.2+d.2); if !seen.contains(&n) && open(n) { seen.insert(n); q.push(n) } } } false }) }
 }
-/// the commit this was built from. A dungeon on disk is only used by the build that dug it
+/// The build that dug a new dungeon. Existing indexed saves need their original world.
 const BY: Option<&str> = match option_env!("CE_COMMIT_SHA") { Some(sha) => Some(sha), None => option_env!("GITHUB_SHA") };
 pub static KEEP: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LAST: std::sync::Mutex<Vec<(u64, Value)>> = std::sync::Mutex::new(vec![]);
@@ -375,8 +375,53 @@ fn file(seed: u64) -> Option<std::path::PathBuf> { BY?; Some(KEEP.get()?.join(fo
 enum BuildState { Pending, Done(Option<Value>) }
 type BuildSlot = std::sync::Arc<(std::sync::Mutex<BuildState>, std::sync::Condvar)>;
 static BUILDING: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, BuildSlot>>> = std::sync::OnceLock::new();
-/// a dungeon that was dug before: the last three are in memory, others on disk
-fn known(seed: u64) -> Option<Value> { if let Some(v) = LAST.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == seed) { return Some(v.1.clone()) } let v: Value = serde_json::from_slice(&std::fs::read(file(seed)?).ok()?).ok()?; if v["by"].as_str() != BY || v["seed"] != json!(seed.to_string()) { return None } remember(seed, &v); Some(v) }
-fn remember(seed: u64, v: &Value) { { let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); if !l.iter().any(|q| q.0 == seed) { if l.len() >= 3 { l.remove(0); } l.push((seed, v.clone())); } }
+// GEN 17 saves index loot and monsters by position. Keep the verified
+// Wave 4 layouts on disk with their original provenance. A cold seed still
+// uses the new generator. Never reuse these layouts after a format change.
+fn compatible_world(seed: u64, world: &Value, build: &str) -> bool {
+    if world["seed"] != json!(seed.to_string()) { return false }
+    match world["by"].as_str() {
+        Some(by) if by == build => true,
+        Some("f894e812c5ed81e903befd6df6cb32d34821c4e3") => crate::GEN == 17 && matches!(seed, 2 | 4),
+        Some("7fb794cdd95cf88ae08d6638bbb4fe582b0137a5") => crate::GEN == 17 && seed == 11,
+        _ => false,
+    }
+}
+
+#[test]
+fn saved_world_requires_matching_seed_and_known_build() {
+    let old = "f894e812c5ed81e903befd6df6cb32d34821c4e3";
+    let prior = "7fb794cdd95cf88ae08d6638bbb4fe582b0137a5";
+    for seed in [2, 4, 11] {
+        let v = json!({"by":if seed == 11 { prior } else { old }, "seed":seed.to_string()});
+        assert!(compatible_world(seed, &v, "current"));
+        assert!(!compatible_world(seed + 1, &v, "current"));
+    }
+    assert!(compatible_world(3, &json!({"by":"current","seed":"3"}), "current"));
+    for by in [prior, "unrelated"] {
+        assert!(!compatible_world(4, &json!({"by":by,"seed":"4"}), "current"));
+    }
+}
+
+fn known(seed: u64) -> Option<Value> {
+    if let Some(v) = LAST.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == seed) {
+        return Some(v.1.clone())
+    }
+    let v: Value = serde_json::from_slice(&std::fs::read(file(seed)?).ok()?).ok()?;
+    if !compatible_world(seed, &v, BY?) { return None }
+    cache_world(seed, &v);
+    Some(v)
+}
+
+fn cache_world(seed: u64, v: &Value) {
+    let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if !l.iter().any(|q| q.0 == seed) {
+        if l.len() >= 3 { l.remove(0); }
+        l.push((seed, v.clone()));
+    }
+}
+
+fn remember(seed: u64, v: &Value) {
+    cache_world(seed, v);
     if let Some(f) = file(seed) { if !f.exists() || std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_none_or(|o| o["by"].as_str() != BY) { let t = f.with_extension("part"); if std::fs::write(&t, v.to_string()).is_ok() { let _ = std::fs::rename(&t, &f); } } } }
 pub fn good_seed(mut s: u64) -> u64 { loop { if Grid::new(Gen::build(s)).walkable() { return s } s = crate::blood_kernel::next_seed_candidate(s) } }

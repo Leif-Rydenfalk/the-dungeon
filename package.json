@@ -7,7 +7,7 @@
     "setup:audio": "npm run setup:ui"
   },
   "dependencies": {
-    "3d-ui": "file:deps/3d-ui-0.7.0.tgz",
-    "harmony-audio": "file:deps/harmony-audio-0.7.0.tgz"
+    "3d-ui": "file:deps/3d-ui-0.8.0.tgz",
+    "harmony-audio": "file:deps/harmony-audio-0.8.0.tgz"
   }
 }

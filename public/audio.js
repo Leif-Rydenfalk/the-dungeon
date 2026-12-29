@@ -1582,7 +1582,7 @@ export function getDiagnostics() {
   const now = A ? Math.max(0, A.currentTime || 0) : 0;
   pruneManagedVoices(now);
   return {
-    version: '0.7.0',
+    version: '0.8.0',
     compact: isCompactBudget(),
     muted,
     sampleRate: A?.sampleRate ?? null,

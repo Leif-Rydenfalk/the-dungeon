@@ -383,6 +383,7 @@ fn compatible_world(seed: u64, world: &Value, build: &str) -> bool {
     match world["by"].as_str() {
         Some(by) if by == build => true,
         Some("f894e812c5ed81e903befd6df6cb32d34821c4e3") => crate::GEN == 17 && matches!(seed, 2 | 4),
+        Some("f781ac168da9a0cdbb89ca08a2500af1ae9e925d" | "b4a58289090c9b2fd2ada591783eecd9578abd1b") => crate::GEN == 17,
         Some("7fb794cdd95cf88ae08d6638bbb4fe582b0137a5") => crate::GEN == 17 && seed == 11,
         _ => false,
     }
@@ -398,6 +399,7 @@ fn saved_world_requires_matching_seed_and_known_build() {
         assert!(!compatible_world(seed + 1, &v, "current"));
     }
     assert!(compatible_world(3, &json!({"by":"current","seed":"3"}), "current"));
+    assert!(compatible_world(1413998267, &json!({"by":"f781ac168da9a0cdbb89ca08a2500af1ae9e925d","seed":"1413998267"}), "current"));
     for by in [prior, "unrelated"] {
         assert!(!compatible_world(4, &json!({"by":by,"seed":"4"}), "current"));
     }

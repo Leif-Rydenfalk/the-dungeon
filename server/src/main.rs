@@ -42,7 +42,7 @@ impl Player {
     }
 }
 struct Mob { id: u32, k: char, p: V3, vy: f32, yaw: f32, hp: f32, max: f32, awake: bool, cd: f32, atk: f32, temp: bool, push: V3, at: V3, lost: f32, said: f32 }
-struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool }
+struct Boss { scale: f32, id: i64, name: String, p: V3, home: Value, start: V3, floor: f32, hp: f32, max: f32, st: u8, yaw: f32, t: f32, atk: u8, n: u32, to: V3, vy: f32, dead: bool, woke: bool }
 struct Shot { id: u32, k: char, p: V3, v: V3, life: f32, owner: u32, dmg: f32 }
 struct Drop { ready: f64, id: u32, k: char, p: V3, from: V3, n: i64 }
 struct Lift { id: String, x: [f32; 2], z: [f32; 2], y0: f32, y1: f32, y: f32, speed: f32, dir: f32, wait: f32 }
@@ -97,7 +97,7 @@ impl Game {
         // Regular openable doors start OPEN by default; locked puzzle/boss gates remain closed until unlocked.
         for u in l["uses"].as_array().into_iter().flatten() { if u["kind"] == "door" { if let Some(id) = u["id"].as_str() { self.doors.insert(id.into()); } } }
         for (i, m) in l["monsters"].as_array().unwrap().iter().enumerate() { if i%5 > 1 { continue } /* few, and every one of them a danger */ let k = m["k"].as_str().unwrap().chars().next().unwrap(); self.mob(k, v3(&m["p"]), false); }
-        for b in l["bosses"].as_array().unwrap() { let p = v3(&b["p"]); let hp = b["hp"].as_f64().unwrap() as f32; let id = b["id"].as_i64().unwrap(); let name = b["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(["", "THE WARDEN OF THE FIRST DARK", "THE ONE THEY BUILT IT FOR", "THE LAST GOD"][id.clamp(1, 3) as usize]); self.bosses.push(Boss { scale: b["scale"].as_f64().unwrap_or(1.0).clamp(1.0, 5.0) as f32, id, name: name.into(), p, home: b["home"].clone(), start: p, floor: b["floor"].as_f64().unwrap() as f32, hp, max: hp, st: 0, yaw: std::f32::consts::PI, t: 0.0, atk: 0, n: 0, to: p, vy: 0.0, dead: false }); }
+        for b in l["bosses"].as_array().unwrap() { let p = v3(&b["p"]); let hp = b["hp"].as_f64().unwrap() as f32; let id = b["id"].as_i64().unwrap(); let name = b["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(["", "THE WARDEN OF THE FIRST DARK", "THE ONE THEY BUILT IT FOR", "THE LAST GOD"][id.clamp(1, 3) as usize]); self.bosses.push(Boss { scale: b["scale"].as_f64().unwrap_or(1.0).clamp(1.0, 5.0) as f32, id, name: name.into(), p, home: b["home"].clone(), start: p, floor: b["floor"].as_f64().unwrap() as f32, hp, max: hp, st: 0, yaw: std::f32::consts::PI, t: 0.0, atk: 0, n: 0, to: p, vy: 0.0, dead: false, woke: false }); }
         for f in l["lifts"].as_array().unwrap() { let q = |k: &str, i: usize| f[k][i].as_f64().unwrap() as f32; let y0 = f["y0"].as_f64().unwrap() as f32; self.lifts.push(Lift { id: f["id"].as_str().unwrap().into(), x: [q("x",0), q("x",1)], z: [q("z",0), q("z",1)], y0, y1: f["y1"].as_f64().unwrap() as f32, y: y0, speed: f["speed"].as_f64().unwrap() as f32, dir: 0.0, wait: 0.0 }); }
     }
     fn mob(&mut self, k: char, p: V3, temp: bool) { let hp = match k { 'c' => 34.0, 's' => 50.0, 'n' => 1100.0, _ => 170.0 }; let id = self.id(); let yaw = self.rng.r(0.0, 6.28); self.mobs.push(Mob { id, k, p, vy: 0.0, yaw, hp, max: hp, awake: temp, cd: 1.0, atk: 0.0, temp, push: [0.0; 3], at: p, lost: 0.0, said: 0.0 }); }
@@ -134,7 +134,7 @@ impl Game {
         "tr":Turns::out(&self.turns_at.room),"taken":self.taken,"doors":self.doors,"lamps":self.lamps,"dark":(if self.nightmare { self.dark } else { [false; 3] }),"nightmare":self.nightmare,"seed":self.seed.to_string(),"elev":self.elev,"won":self.won,"pvp":self.pvp,"turns":self.turns,"turn":self.turn,"time":self.time as i64,"lob":self.lob.values().flatten().collect::<Vec<_>>(),"ro":self.players.iter().map(|p| json!([p.name,p.color,p.unlocked,p.on])).collect::<Vec<_>>()}) }
     fn save(&self) -> Value { json!({"discovered":self.discovered,"broken":self.broken,
         "tr":Turns::out(&self.turns_at.room),"taken":self.taken,"veins":self.veins.iter().map(|(k,v)| json!([k,v])).collect::<Vec<_>>(),"doors":self.doors,"lamps":self.lamps,"dark":self.dark,"nightmare":self.nightmare,"gen":GEN,"seed":self.seed.to_string(),"won":self.won,"time":self.time,"pvp":self.pvp,"turns":self.turns,
-        "mobs":self.mobs.iter().chain(&self.sleeping).filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),
+        "mobs":self.mobs.iter().chain(&self.sleeping).filter(|m| !m.temp).map(|m| json!([m.k.to_string(),jp(m.p),r2(m.hp)])).collect::<Vec<_>>(),"bosses":self.bosses.iter().map(|b| b.dead).collect::<Vec<_>>(),"boss_hp":self.bosses.iter().map(|b| json!({"hp":r2(b.hp),"max":r2(b.max),"woke":b.woke})).collect::<Vec<_>>(),
         "drops":self.drops.iter().map(|d| json!([d.k.to_string(),jp(d.p),d.n])).collect::<Vec<_>>(),
         "players":self.players.iter().map(|p| json!({"key":p.key,"name":p.name,"color":p.color,"gold":p.gold,"total":p.total,"guns":p.guns,"ammo":p.ammo,"mag":p.mag,"fine":p.fine,"abil":p.abil,"lvl":p.lvl,"unlocked":p.unlocked,"deaths":p.deaths,"kills":p.kills,"maxhp":p.maxhp,"armor":p.armor})).collect::<Vec<_>>()}) }
     fn load(&mut self, s: &Value) {
@@ -150,10 +150,18 @@ impl Game {
         for i in 0..3 { self.lamps[i] = s["lamps"][i].as_bool().unwrap_or(i != 1); }
         for i in 0..3 { self.dark[i] = s["dark"][i] == true; } self.won = s["won"] == true; self.pvp = s["pvp"] == true; self.turns = s["turns"] == true; self.time = s["time"].as_f64().unwrap_or(0.0);
         if self.won { self.lifts[0].y = self.lifts[0].y1; self.elev = -1.0; }
-        self.sleeping.clear(); self.mobs.clear(); for m in s["mobs"].as_array().into_iter().flatten() { let k = m[0].as_str().and_then(|x| x.chars().next()).unwrap_or('c'); self.mob(k, v3(&m[1]), false); }
+        self.sleeping.clear(); self.mobs.clear(); for m in s["mobs"].as_array().into_iter().flatten() { let k = m[0].as_str().and_then(|x| x.chars().next()).unwrap_or('c'); self.mob(k, v3(&m[1]), false); if let (Some(mob), Some(hp)) = (self.mobs.last_mut(), m.get(2).and_then(Value::as_f64)) { let hp = hp as f32; if hp.is_finite() && hp > 0.0 { mob.hp = hp.min(mob.max); } } }
         self.nightmare = s["nightmare"] == true;
         if !self.nightmare { self.sleeping = std::mem::take(&mut self.mobs); }
-        for (i, b) in self.bosses.iter_mut().enumerate() { b.dead = s["bosses"][i] == true; }
+        for (i, b) in self.bosses.iter_mut().enumerate() {
+            b.dead = s["bosses"][i] == true;
+            if let Some(st) = s["boss_hp"].get(i).and_then(Value::as_object) {
+                if let Some(max) = st.get("max").and_then(Value::as_f64).map(|x| x as f32).filter(|x| x.is_finite() && *x > 0.0) { b.max = max; }
+                if let Some(hp) = st.get("hp").and_then(Value::as_f64).map(|x| x as f32).filter(|x| x.is_finite() && *x >= 0.0) { b.hp = hp.min(b.max); }
+                b.woke = st.get("woke").and_then(Value::as_bool).unwrap_or(false) || b.hp < b.max;
+            }
+            if b.dead || b.hp <= 0.0 { b.dead = true; b.hp = 0.0; b.woke = true; }
+        }
         for d in s["drops"].as_array().into_iter().flatten() { let id = self.id(); let p = v3(&d[1]); self.drops.push(Drop { ready: 0.0, id, k: d[0].as_str().and_then(|x| x.chars().next()).unwrap_or('g'), p, from: p, n: d[2].as_i64().unwrap_or(1) }); }
         for p in s["players"].as_array().into_iter().flatten() { let mut q = self.fresh(0, p["key"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("?"), p["color"].as_str().unwrap_or("#fff")); q.on = false; q.gold = p["gold"].as_i64().unwrap_or(0); q.total = p["total"].as_i64().unwrap_or(0); let has_mag = p["mag"].is_array(); for i in 0..4 { q.guns[i] = p["guns"][i] == true; q.ammo[i] = p["ammo"][i].as_i64().unwrap_or(0); q.mag[i] = if has_mag { p["mag"][i].as_i64().unwrap_or(0).clamp(0, MAG_CAP[i]) } else if i == 0 { MAG_CAP[0] } else if i < 3 && q.guns[i] { q.ammo[i].min(MAG_CAP[i]).max(0) } else { 0 }; q.fine[i] = p["fine"][i].as_i64().unwrap_or(0).clamp(0, 12); } q.abil = p["abil"].as_i64().unwrap_or(0) & 31; q.lvl = p["lvl"].as_i64().unwrap_or(1).clamp(1, 4); q.unlocked = p["unlocked"].as_i64().unwrap_or(q.lvl).clamp(q.lvl, 4); q.deaths = p["deaths"].as_i64().unwrap_or(0); q.kills = p["kills"].as_i64().unwrap_or(0); q.maxhp = p["maxhp"].as_f64().unwrap_or(100.0) as f32; q.armor = p["armor"].as_f64().unwrap_or(0.0) as f32; self.players.push(q); }
     }
@@ -205,15 +213,15 @@ impl Game {
         self.drops.push(Drop { ready: self.t + 0.4, id, k, p, from, n }); if self.drops.len() > 500 { let old = self.drops.iter().position(|d| "gha".contains(d.k)).unwrap_or(0); self.drops.remove(old); } self.save_dirty = true; }
     fn hit_mob(&mut self, id: u32, n: f32, dir: V3, who: u32) {
         let Some(i) = self.mobs.iter().position(|m| m.id == id) else { return };
-        let m = &mut self.mobs[i]; m.hp -= n; m.awake = true; m.push = add(m.push, dir, (n*0.12).min(5.0)/if m.k == 'b' { 4.0 } else { 1.0 });
-        if m.hp <= 0.0 { let m = self.mobs.remove(i); self.all(json!({"t":"mdie","id":m.id,"k":m.k.to_string(),"p":jp(m.p),"d":jp(dir)})); if let Some(j) = self.pi(who) { self.players[j].kills += 1; } if !m.temp || m.k == 'n' || self.rng.f() < 0.4 { if m.k == 'n' { self.drop_at('k', m.p, 25); let f = 208+(self.rng.f()*4.0) as i64; self.drop_at('u', m.p, f); } let (g, e) = match m.k { 'c' => (2, 0), 's' => (3, 0), 'n' => (30, 14), _ => (6, 2) }; for _ in 0..g { self.drop_at('g', m.p, 2) } for _ in 0..e { self.drop_at('e', m.p, 1) } let (lucky, half) = (self.rng.f() < 0.4, self.rng.f() < 0.5); if lucky { self.drop_at(if half { 'h' } else { 'a' }, m.p, if m.k == 'b' { 40 } else { 20 }); } } self.save_dirty = true; }
+        let temp = self.mobs[i].temp; let m = &mut self.mobs[i]; m.hp = (m.hp - n).max(0.0); m.awake = true; m.push = add(m.push, dir, (n*0.12).min(5.0)/if m.k == 'b' { 4.0 } else { 1.0 }); let died = m.hp <= 0.0; if !temp { self.save_dirty = true; } if died {
+            let m = self.mobs.remove(i); self.all(json!({"t":"mdie","id":m.id,"k":m.k.to_string(),"p":jp(m.p),"d":jp(dir)})); if let Some(j) = self.pi(who) { self.players[j].kills += 1; } if !m.temp || m.k == 'n' || self.rng.f() < 0.4 { if m.k == 'n' { self.drop_at('k', m.p, 25); let f = 208+(self.rng.f()*4.0) as i64; self.drop_at('u', m.p, f); } let (g, e) = match m.k { 'c' => (2, 0), 's' => (3, 0), 'n' => (30, 14), _ => (6, 2) }; for _ in 0..g { self.drop_at('g', m.p, 2) } for _ in 0..e { self.drop_at('e', m.p, 1) } let (lucky, half) = (self.rng.f() < 0.4, self.rng.f() < 0.5); if lucky { self.drop_at(if half { 'h' } else { 'a' }, m.p, if m.k == 'b' { 40 } else { 20 }); } } self.save_dirty = true; }
     }
     fn hit_boss(&mut self, id: i64, n: f32) {
         let Some(i) = self.bosses.iter().position(|b| b.id == id && !b.dead).filter(|i| self.home(*i)) else { return };
-        self.wake(i); let b = &mut self.bosses[i]; b.hp -= n;
-        if b.hp <= 0.0 { b.dead = true; let (p, name, id) = (b.p, b.name.clone(), b.id); self.doors.insert(format!("boss{id}")); self.dirty = true; self.save_dirty = true; self.all(json!({"t":"bdie","id":id,"p":jp(p)})); self.say(&format!("{name} IS DEAD. A door opens...")); for _ in 0..24 { self.drop_at('g', p, 8) } for _ in 0..10 { self.drop_at('e', p, 2) } self.shots.retain(|s| s.owner != 0); }
+        self.wake(i); let b = &mut self.bosses[i]; b.hp = (b.hp - n).max(0.0); let died = b.hp <= 0.0; self.save_dirty = true;
+        if died { let b = &mut self.bosses[i]; b.dead = true; let (p, name, id) = (b.p, b.name.clone(), b.id); self.doors.insert(format!("boss{id}")); self.dirty = true; self.save_dirty = true; self.all(json!({"t":"bdie","id":id,"p":jp(p)})); self.say(&format!("{name} IS DEAD. A door opens...")); for _ in 0..24 { self.drop_at('g', p, 8) } for _ in 0..10 { self.drop_at('e', p, 2) } self.shots.retain(|s| s.owner != 0); }
     }
-    fn wake(&mut self, i: usize) { if self.bosses[i].st == 0 && !self.bosses[i].dead { let on = self.players.iter().filter(|p| p.on).count().max(1) as f32; let b = &mut self.bosses[i]; b.st = 1; b.t = 2.2; b.max = self.lvl["bosses"][i]["hp"].as_f64().unwrap() as f32*(0.7+0.3*on); b.hp = b.max; let m = json!({"t":"wake","id":b.id,"name":b.name}); self.all(m); } }
+    fn wake(&mut self, i: usize) { if self.bosses[i].st == 0 && !self.bosses[i].dead { let on = self.players.iter().filter(|p| p.on).count().max(1) as f32; let base = self.lvl["bosses"][i]["hp"].as_f64().unwrap() as f32; let b = &mut self.bosses[i]; b.st = 1; b.t = 2.2; if !b.woke { b.max = base*(0.7+0.3*on); b.hp = b.max; b.woke = true; self.save_dirty = true; } let b = &self.bosses[i]; let m = json!({"t":"wake","id":b.id,"name":b.name}); self.all(m); } }
     fn boom(&mut self, p: V3, owner: u32) {
         self.all(json!({"t":"boom","p":jp(p)}));
         let ms: Vec<(u32, V3, f32)> = self.mobs.iter().map(|m| (m.id, m.p, len(sub(add(m.p, [0.0,0.8,0.0], 1.0), p)))).filter(|m| m.2 < 5.0).collect();
@@ -343,7 +351,7 @@ impl Game {
             let inside = |q: V3| q[0] > home[0][0].as_f64().unwrap() as f32 && q[0] < home[0][1].as_f64().unwrap() as f32 && q[2] > home[1][0].as_f64().unwrap() as f32 && q[2] < home[1][1].as_f64().unwrap() as f32 && q[1] > floor-1.0 && q[1] < floor+26.0;
             let mut ins: Vec<&(usize, V3, u32)> = live.iter().filter(|l| inside(l.1)).collect(); ins.sort_by(|a, b| len(sub(a.1, p)).total_cmp(&len(sub(b.1, p))));
             if st == 0 { if ins.iter().any(|l| len(sub(l.1, p)) < 21.0*scale.sqrt()) { self.wake(i) } continue }
-            if ins.is_empty() { self.bosses[i].t -= dt; if self.bosses[i].t < -9.0 { let b = &mut self.bosses[i]; b.st = 0; b.p = b.start; b.hp = b.max; b.t = 0.0; b.vy = 0.0; let n = b.name.clone(); self.say(&format!("{n} goes back to sleep")); } continue }
+            if ins.is_empty() { self.bosses[i].t -= dt; if self.bosses[i].t < -9.0 { let b = &mut self.bosses[i]; b.st = 0; b.p = b.start; b.atk = 0; b.t = 0.0; b.vy = 0.0; let n = b.name.clone(); self.say(&format!("{n} goes back to sleep")); } continue }
             let t = ins[(self.bosses[i].n as usize/2)%ins.len()].1; let rage = self.bosses[i].hp < self.bosses[i].max*0.45; let speed = if rage { 1.45 } else { 1.0 };
             let d = [t[0]-p[0], 0.0, t[2]-p[2]]; let dir = norm(d); let dist = len(d); let want = dir[0].atan2(dir[2]); { let b = &mut self.bosses[i]; let mut a = want-b.yaw; while a > 3.1416 { a -= 6.2832 } while a < -3.1416 { a += 6.2832 } b.yaw += a*(dt*4.0).min(1.0); b.t -= dt*speed; }
             match self.bosses[i].atk {
@@ -1433,5 +1441,95 @@ mod progression_tests {
         *shops.pool.lock().unwrap() = vec![5];
         assert_eq!(shops.fresh(None), 5);
         assert!(matches!(shops.fresh(Some(5)), 4 | 2));
+    }
+
+    #[test]
+    fn boss_health_and_world_state_persist_across_deaths_rounds_and_reloads() {
+        let mut game = Game::new(4);
+        let p1 = game.fresh(1, "n:leif", "Leif", "#ffaa00");
+        let pid1 = p1.pid;
+        game.players.push(p1);
+        assert!(!game.bosses.is_empty(), "seed 4 must have bosses");
+
+        // 1. Engage boss and deal non-lethal damage.
+        let bid = game.bosses[0].id;
+        game.save_dirty = false;
+        game.hit_boss(bid, 120.0);
+        assert!(game.save_dirty, "non-lethal boss damage must mark save_dirty");
+        let max_after_wake = game.bosses[0].max;
+        let hp_after_hit = game.bosses[0].hp;
+        assert!(game.bosses[0].woke && game.bosses[0].st == 1);
+        assert!((hp_after_hit - (max_after_wake - 120.0)).abs() < 0.01);
+        assert!(!game.bosses[0].dead);
+
+        // Also mutate world state (taken loot, doors, discovered, broken crates).
+        game.taken.insert(0);
+        game.doors.insert("puzzle".into());
+        game.discovered.insert(0);
+        if let Some(c) = game.crates.first().map(|c| c.id) { game.broken.insert(c); }
+
+        // 2. Player dies in boss room and arena stays empty for >9s so boss goes dormant.
+        game.players[0].safe = 0.0;
+        game.hurt(0, 9999.0, "was stomped");
+        assert!(game.players[0].dead > 0.0);
+        for _ in 0..150 { game.tick_bosses(0.1, &[]); }
+        assert_eq!(game.bosses[0].st, 0, "boss returns to dormant state when arena is empty");
+        assert!((game.bosses[0].hp - hp_after_hit).abs() < 0.01, "boss HP must not heal when going dormant after death");
+        assert!((game.bosses[0].max - max_after_wake).abs() < 0.01, "boss max HP must not reset");
+
+        // 3. Player respawns and a second player joins; re-waking the boss must NOT heal or rescale it.
+        game.msg(1, &json!({"t":"again","pid":pid1}));
+        let p2 = game.fresh(2, "n:ally", "Ally", "#00ccff");
+        game.players.push(p2);
+        game.wake(0);
+        assert_eq!(game.bosses[0].st, 1);
+        assert!((game.bosses[0].hp - hp_after_hit).abs() < 0.01, "re-waking boss must retain damaged HP");
+        assert!((game.bosses[0].max - max_after_wake).abs() < 0.01, "re-waking boss must retain original max HP");
+
+        // 4. Deal more damage, then player gives up the round and rejoins a fresh round on level 1.
+        game.hit_boss(bid, 85.0);
+        let hp_after_second_hit = game.bosses[0].hp;
+        assert!((hp_after_second_hit - (hp_after_hit - 85.0)).abs() < 0.01);
+        game.msg(1, &json!({"t":"giveup","pid":pid1}));
+        game.msg(1, &json!({"t":"again","pid":pid1}));
+        game.msg(1, &json!({"t":"join","name":"Leif","key":"n:leif","lvl":1}));
+        assert!((game.bosses[0].hp - hp_after_second_hit).abs() < 0.01, "new round must retain boss HP");
+        assert!(game.taken.contains(&0) && game.doors.contains("puzzle") && game.discovered.contains(&0));
+
+        // 5. Save to disk and revive via default away() — boss HP and all dungeon state must survive reload.
+        let root = std::env::temp_dir().join(format!("dd-boss-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("795422.json");
+        std::fs::write(&path, game.save().to_string()).unwrap();
+        let mut reloaded = revive(&path, codes::away(), |_| panic!("must not regenerate saved dungeon")).unwrap();
+        assert!(!reloaded.bosses[0].dead);
+        assert!(reloaded.bosses[0].woke);
+        assert!((reloaded.bosses[0].hp - hp_after_second_hit).abs() < 0.05, "reloaded boss HP must match saved HP");
+        assert!((reloaded.bosses[0].max - max_after_wake).abs() < 0.05, "reloaded boss max HP must match saved max HP");
+        assert!(reloaded.taken.contains(&0) && reloaded.doors.contains("puzzle") && reloaded.discovered.contains(&0));
+
+        // Re-waking reloaded boss must still retain damaged HP.
+        reloaded.wake(0);
+        assert!((reloaded.bosses[0].hp - hp_after_second_hit).abs() < 0.05, "re-waking reloaded boss must not heal");
+
+        // 6. Legacy save without boss_hp field still loads cleanly.
+        let mut legacy = game.save();
+        legacy.as_object_mut().unwrap().remove("boss_hp");
+        legacy["bosses"] = json!([false, true, false]);
+        let mut legacy_game = Game::new(4);
+        legacy_game.load(&legacy);
+        assert!(!legacy_game.bosses[0].dead && legacy_game.bosses[0].hp > 0.0);
+        assert!(legacy_game.bosses[1].dead && legacy_game.bosses[1].hp == 0.0);
+
+        // 7. Finishing the boss marks it dead with 0 HP and persists across reload.
+        reloaded.hit_boss(bid, reloaded.bosses[0].hp + 10.0);
+        assert!(reloaded.bosses[0].dead && reloaded.bosses[0].hp == 0.0);
+        assert!(reloaded.doors.contains(&format!("boss{bid}")));
+        std::fs::write(&path, reloaded.save().to_string()).unwrap();
+        let after_kill = revive(&path, codes::away(), |_| panic!("must not regenerate")).unwrap();
+        assert!(after_kill.bosses[0].dead && after_kill.bosses[0].hp == 0.0);
+        assert!(after_kill.doors.contains(&format!("boss{bid}")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

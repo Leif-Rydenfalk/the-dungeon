@@ -16,7 +16,7 @@ use tower::ServiceExt;
 
 const WORLDS: usize = 3000; // on disk, 10 to 100 kB each
 const AWAKE: usize = 40; // in memory at once
-const WARM_POOL_TARGET: usize = 2; // pre-dug ready rooms kept hot in RAM for instant <50ms join
+const WARM_POOL_TARGET: usize = 1; // pre-dug ready room kept hot in RAM for instant <50ms join without OOM spikes
 
 /// Background pre-warmed room pool holding up to `target` ready `Game` worlds in RAM.
 ///
@@ -395,6 +395,7 @@ fn rooms(h: Arc<Hall>, root: PathBuf) -> Router {
         // whatever way the path is written, a room is a file that ends in .gz
         .route("/complex/{*p}", get(move |P(p): P<String>, rq: Request| async move { if p.to_lowercase().ends_with(".gz") && !h.allow("rooms", &who(rq.headers()), 90, true) { return StatusCode::TOO_MANY_REQUESTS.into_response() } all.oneshot(rq).await.into_response() }))
         .route_service("/three.module.js", ServeFile::new(root.join("three.module.js"))).route_service("/three.core.js", ServeFile::new(root.join("three.core.js")))
+        .nest_service("/3d-ui", ServeDir::new(root.join("3d-ui")))
         .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::new("application/gzip"))))
 }
 
@@ -705,7 +706,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(pool.len(), WARM_POOL_TARGET);
-        assert!(built.load(Ordering::SeqCst) >= 3);
+        assert!(built.load(Ordering::SeqCst) >= WARM_POOL_TARGET + 1);
 
         // Shutdown must flush ONLY the 1 claimed room, with ZERO phantom saves from the 2 unclaimed warm rooms!
         let frozen = hall.freeze();

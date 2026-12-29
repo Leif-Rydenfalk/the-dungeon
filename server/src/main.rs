@@ -703,7 +703,7 @@ impl Shop {
 }
 /// the lit rooms of every dungeon in use. Games with the same dungeon share them.
 pub struct Shops { dir: PathBuf, open: Mutex<HashMap<String, Arc<Shop>>>, pool: Mutex<Vec<u64>>, warm: Mutex<Vec<u64>>, warming: Mutex<Option<u64>>, dug: std::sync::atomic::AtomicBool, stopping: std::sync::atomic::AtomicBool }
-const POOL: usize = 3; // whole dungeons ready to walk into, some 350 MB of packed light each
+const POOL: usize = 2; // whole dungeons ready to walk into, keeping peak RAM safely below cgroup limits
 impl Shops {
     fn new(dir: PathBuf) -> Arc<Self> {
         Arc::new(Shops { dir, open: Default::default(), pool: Default::default(), warm: Default::default(), warming: Default::default(), dug: Default::default(), stopping: Default::default() })
@@ -807,6 +807,21 @@ impl Shops {
     fn open_level(&self, w: Value) -> Arc<Shop> {
         let seed = w["seed"].as_str().unwrap_or("").to_string();
         if let Some(s) = self.open.lock().unwrap_or_else(|e| e.into_inner()).get(&seed) { return s.clone() }
+        // Evict excess cached Shops BEFORE allocating a new bake::World so peak RAM never exceeds POOL.
+        // Lock order: `pool` -> `open` (matches `Shops::light`).
+        if coded() {
+            let p = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            if o.len() >= POOL {
+                let victim = p.iter().map(|s| s.to_string()).find(|k| k != &seed && o.contains_key(k))
+                    .or_else(|| o.keys().find(|k| *k != &seed).cloned());
+                if let Some(v) = victim {
+                    if let Some(old) = o.remove(&v) {
+                        old.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+        }
         let s = Shop::open(&w, &self.dir);
         let mut o = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = o.get(&s.seed) {

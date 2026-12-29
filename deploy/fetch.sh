@@ -18,6 +18,7 @@ test ! -L public/3d-ui
 test -s public/3d-ui/index.js
 test -s public/3d-ui/finish.js
 test ! -L public/harmony-audio
+test -s public/harmony-audio/pbr-acoustics.js
 test -s public/harmony-audio/game-sfx.js
 test -s public/harmony-audio/game-ambience.js
 test -s public/harmony-audio/game-music.js

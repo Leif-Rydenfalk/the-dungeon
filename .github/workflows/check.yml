@@ -344,6 +344,7 @@ jobs:
           cp -RL public/harmony-audio out/public/harmony-audio
           cp node_modules/harmony-audio/LICENSE out/public/harmony-audio/
           test ! -L out/public/harmony-audio
+          test -s out/public/harmony-audio/pbr-acoustics.js
           test -s out/public/harmony-audio/game-sfx.js
           test -s out/public/harmony-audio/game-ambience.js
           test -s out/public/harmony-audio/game-music.js

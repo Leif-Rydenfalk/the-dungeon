@@ -3,11 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "setup:ui": "npm ci --offline --ignore-scripts --no-audit --no-fund && (test \"$(readlink public/3d-ui)\" = ../node_modules/3d-ui/src || (test ! -e public/3d-ui && ln -s ../node_modules/3d-ui/src public/3d-ui)) && (test \"$(readlink public/harmony-audio)\" = ../node_modules/harmony-audio/web/js || (test ! -e public/harmony-audio && ln -s ../node_modules/harmony-audio/web/js public/harmony-audio)) && test -f public/3d-ui/index.js && test -f public/harmony-audio/game-sfx.js && test -f public/harmony-audio/game-ambience.js && test -f public/harmony-audio/game-music.js",
+    "setup:ui": "npm ci --offline --ignore-scripts --no-audit --no-fund && (test \"$(readlink public/3d-ui)\" = ../node_modules/3d-ui/src || (test ! -e public/3d-ui && ln -s ../node_modules/3d-ui/src public/3d-ui)) && (test \"$(readlink public/harmony-audio)\" = ../node_modules/harmony-audio/web/js || (test ! -e public/harmony-audio && ln -s ../node_modules/harmony-audio/web/js public/harmony-audio)) && test -f public/3d-ui/index.js && test -f public/harmony-audio/pbr-acoustics.js && test -f public/harmony-audio/game-sfx.js && test -f public/harmony-audio/game-ambience.js && test -f public/harmony-audio/game-music.js",
     "setup:audio": "npm run setup:ui"
   },
   "dependencies": {
     "3d-ui": "file:deps/3d-ui-0.6.0.tgz",
-    "harmony-audio": "file:deps/harmony-audio-0.5.0.tgz"
+    "harmony-audio": "file:deps/harmony-audio-0.6.0.tgz"
   }
 }

@@ -538,6 +538,7 @@ fn revive(save: &std::path::Path, away: u64, seed: impl FnOnce(Option<u64>) -> u
     if generation == GEN && !long {
         let mut game = Game::new(saved_seed);
         game.load(&v);
+        println!("continuing the saved dungeon ({})", save.display());
         return Ok(game);
     }
     if generation != GEN { keep_layout(save, &bytes, generation)?; }

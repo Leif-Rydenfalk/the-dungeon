@@ -1,6 +1,7 @@
 //! Dream dungeon server. One world, shared by everyone, that never resets by itself:
 //! taken loot, dead monsters, pulled levers and broken walls stay that way until "reset".
 mod bake;
+pub(crate) mod blood_kernel;
 mod codes;
 mod gen;
 mod loot;
@@ -704,11 +705,16 @@ impl Shops {
     }
     /// Pre-warm 1-2 dungeon layouts immediately on startup so the first `/new` -> `/<code>/` after restart
     /// does not block on cold world generation, then finish lighting all kept dungeons into `pool`.
-    pub(crate) fn spawn_prewarm(self: &Arc<Self>) {
+    /// Returns the ordered `kept` seed list synchronously so `WarmPool` shares the exact same `Gen::build`
+    /// singleflight without duplicate world generation or premature light-bake CPU contention.
+    pub(crate) fn spawn_prewarm(self: &Arc<Self>) -> Vec<u64> {
+        let kept = self.kept();
+        *self.warming.lock().unwrap_or_else(|e| e.into_inner()) = kept.first().copied();
         let sh = self.clone();
+        let kept_bg = kept.clone();
         std::thread::spawn(move || {
-            let kept = sh.kept();
-            for &s in kept.iter().take(2) {
+            let mut warmed: Vec<Value> = Vec::new();
+            for &s in kept_bg.iter().take(2) {
                 if sh.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
                 *sh.warming.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
                 let lvl = Gen::build(s);
@@ -717,14 +723,19 @@ impl Shops {
                     if !w.contains(&s) { w.push(s) }
                     while w.len() > POOL { w.remove(0); }
                 }
-                *sh.warming.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                warmed.push(lvl);
+            }
+            *sh.warming.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            for lvl in warmed {
+                if sh.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
                 sh.open_level(lvl);
             }
-            for s in kept {
+            for s in kept_bg {
                 if sh.stopping.load(std::sync::atomic::Ordering::Acquire) { return }
                 sh.light(s);
             }
         });
+        kept
     }
     /// a dungeon that is ready and is not the one they had. Taking one starts the digging of a fresh one
     fn fresh(self: &Arc<Self>, was: Option<u64>) -> u64 {
@@ -895,8 +906,12 @@ async fn main() {
         let world = tokio::spawn(async move { let mut iv = tokio::time::interval(Duration::from_millis(50)); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); let mut n = 0u32; loop { iv.tick().await; beat(&l); n += 1; if n%60 == 0 { periodic_save(&l, &sv).await } } });
         tokio::spawn(async move { let _ = world.await; eprintln!("the world stopped"); std::process::exit(3) }); // the service manager starts it again from the save
         pages(root).layer(Extension(Here { g, shops, link: u2.clone(), dead: Default::default() })) };
-    // behind a shared address: everything below one path, like /dungeon
-    let app = match std::env::var("DUNGEON_PATH") { Ok(p) if p.len() > 1 => Router::new().nest_service(&p, app), _ => app };
+    // behind a shared address: serve both under DUNGEON_PATH (e.g. /dungeon for play.ce-net.com)
+    // AND at / directly so the exact same live instance serves `ce://dungeon` over ce-scale!
+    let app = match std::env::var("DUNGEON_PATH") {
+        Ok(p) if p.len() > 1 => Router::new().nest_service(&p, app.clone()).fallback_service(app),
+        _ => app,
+    };
     let lst = tokio::net::TcpListener::bind((std::env::var("DUNGEON_BIND").unwrap_or("0.0.0.0".into()).as_str(), port)).await.unwrap_or_else(|_| { println!("The dungeon is already open on this computer: http://localhost:{port}"); if a.len() < 2 { let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).status(); } std::process::exit(1) });
     println!("\n  THE DUNGEON IS OPEN\n\n  TV / this computer:  http://localhost:{port}\n  Phones on the wifi:  {u2}\n");
     // on ce-net: say again every ten minutes that this node has the game, because records expire

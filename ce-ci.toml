@@ -55,11 +55,11 @@ cancel_in_progress = true
 # ==============================================================================
 
 [workflows.check]
-description = "Full build, shutdown/rollback safety, Vitruvian verification, ARM64 smoke, 6-seed walk, Look crash-recovery, Scenes, and signed Bundle release"
+description = "Full build, Wave-4 verification, shutdown/rollback safety, Vitruvian verification, ARM64 smoke, 6-seed walk, Look crash-recovery, Scenes, and signed Bundle release"
 on_push_branches = ["feature/**", "main"]
 on_pull_request = true
 concurrency_group = "check-${ref}"
-jobs = ["build", "arm", "walk", "look", "scenes", "bundle"]
+jobs = ["build", "wave4", "arm", "walk", "look", "scenes", "bundle"]
 
 [jobs.build]
 name = "Build"
@@ -291,6 +291,105 @@ path = "server/target/aarch64-unknown-linux-gnu/release/dream-dungeon"
 [[jobs.build.artifacts]]
 name = "server-mac"
 path = "server/target/aarch64-apple-darwin/release/dream-dungeon"
+
+# ------------------------------------------------------------------------------
+# Job: wave4 (Wave-4 GFX streaming, physics/netcode, audio/wrist, Trana share & Blood FFI)
+# ------------------------------------------------------------------------------
+[jobs.wave4]
+name = "Wave-4 Verification"
+workflow = "check"
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "node24"]
+preferred_nodes = ["debian", "leif-desk", "foreman-ops-1"]
+timeout_secs = 900
+min_free_disk_gb = 4
+min_free_ram_gb = 2
+submodules = false
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.wave4.steps]]
+id = "setup-ui"
+name = "Install offline UI and Harmony audio packages"
+shell = "bash"
+run = "npm run setup:ui"
+
+[[jobs.wave4.steps]]
+id = "validate-ce-ci-toml"
+name = "Validate ce-ci.toml schema v1 syntax"
+shell = "bash"
+run = '''
+python3 -c 'import tomllib; d = tomllib.load(open("ce-ci.toml", "rb")); assert d["schema_version"] == 1 and d["pipeline"]["name"] == "the-dungeon"; print("ce-ci.toml OK:", len(d["jobs"]), "jobs")'
+'''
+
+[[jobs.wave4.steps]]
+id = "node-check-wave4-modules"
+name = "Verify JS syntax for all public/*.js modules including Wave-4 modules"
+shell = "bash"
+run = '''
+set -euo pipefail
+for mod in public/netcode.js public/trana-share.js public/wave4-bridge.js; do
+  test -s "$mod"
+  node --check "$mod"
+done
+for f in public/*.js; do
+  node --check "$f"
+done
+for t in tools/test-wave4-gfx-streaming.mjs tools/test-wave4-physics-netcode.mjs tools/test-wave4-audio-wrist.mjs tools/test-wave4-trana-ci.mjs; do
+  test -s "$t"
+  node --check "$t"
+done
+'''
+
+[[jobs.wave4.steps]]
+id = "test-wave4-gfx-streaming"
+name = "Run Wave-4 GFX streaming verification"
+shell = "bash"
+run = "node tools/test-wave4-gfx-streaming.mjs"
+
+[[jobs.wave4.steps]]
+id = "test-wave4-physics-netcode"
+name = "Run Wave-4 physics and netcode verification"
+shell = "bash"
+run = "node tools/test-wave4-physics-netcode.mjs"
+
+[[jobs.wave4.steps]]
+id = "test-wave4-audio-wrist"
+name = "Run Wave-4 audio and wrist radar verification"
+shell = "bash"
+run = "node tools/test-wave4-audio-wrist.mjs"
+
+[[jobs.wave4.steps]]
+id = "test-wave4-trana-ci"
+name = "Run Wave-4 Trana share, bridge, and ce-ci verification"
+shell = "bash"
+run = "node tools/test-wave4-trana-ci.mjs"
+
+[[jobs.wave4.steps]]
+id = "blood-kernel-ffi-parity"
+name = "Optional Blood kernel FFI parity check"
+shell = "bash"
+run = '''
+set -euo pipefail
+if ! command -v blood >/dev/null 2>&1; then
+  echo "SKIP: optional Blood kernel FFI parity check (blood compiler not installed on runner)"
+  exit 0
+fi
+checked=0
+for dir in kernel blood server/blood; do
+  if [ -f "$dir/package.blood" ]; then
+    echo "Running Blood kernel VM tests in $dir"
+    (cd "$dir" && blood test --engine vm)
+    checked=$((checked + 1))
+  fi
+done
+if [ -f tools/test-wave4-blood-ffi.mjs ]; then
+  node tools/test-wave4-blood-ffi.mjs
+  checked=$((checked + 1))
+fi
+if [ "$checked" -eq 0 ]; then
+  echo "SKIP: no Blood kernel FFI package present in this revision"
+fi
+'''
 
 # ------------------------------------------------------------------------------
 # Job: arm (native ARM64 verification on foreman-ops-1)
@@ -556,13 +655,13 @@ name = "scenes"
 path = "scenes"
 
 # ------------------------------------------------------------------------------
-# Job: bundle (Signed ce://git release build-<sha12> after all 5 checks pass)
+# Job: bundle (Signed ce://git release build-<sha12> after all checks pass)
 # ------------------------------------------------------------------------------
 [jobs.bundle]
 name = "Bundle"
 workflow = "check"
 if = "ref == 'refs/heads/main' && !contains(commit.message, '[rooms]')"
-needs = ["build", "arm", "walk", "look", "scenes"]
+needs = ["build", "wave4", "arm", "walk", "look", "scenes"]
 arch = "x86_64"
 runner_tags = ["linux", "x86_64", "node24"]
 preferred_nodes = ["debian", "foreman-ops-1"]
@@ -616,6 +715,10 @@ test -s out/public/harmony-audio/emberwild-acoustics.js
 rm -rf out/public/*/.git
 test -s out/public/index.html
 test -s out/public/room-sound/index.js
+for mod in netcode.js trana-share.js wave4-bridge.js; do
+  test -s "out/public/$mod"
+  node --check "out/public/$mod"
+done
 # Fetch pinned rooms release from ce://git (git.forge) with strict SHA-256 verification.
 t=$(cat tools/rooms)
 mkdir -p r

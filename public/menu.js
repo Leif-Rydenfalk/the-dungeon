@@ -1,8 +1,13 @@
-// Lobby title UI + Rock-solid Pause & Focus state machine + PBR 3d-ui@0.6.0 Pause Console.
-import { h, Row, Col, MachinedKey, SafetyRocker, Encoder, Jewel, Text, FONT } from '3d-ui/components';
+// Lobby title UI + Rock-solid Pause & Focus state machine + PBR 3d-ui@0.6.0 Pause Console
+// with Co-op Ping (G), Share Seed to Trana, Audio Mix Sliders (Master/Weapons/Ambience/Reverb),
+// Compact/iPad Performance Mode indicator + toggle, Nightmare OFF default & >=48px touch targets.
+import { h, Row, Col, MachinedKey, SafetyRocker, Encoder, Slider, Jewel, Text, FONT } from '3d-ui/components';
+import { detectTier, tierProfile } from '3d-ui/tier';
 import { instrumentSurface, Instrument, Readout } from './instruments.js';
 
 const suits = ['#50baff', '#ff933f', '#64e3bb', '#d29cff', '#ff7186', '#ffdb62'];
+const clamp = (v, a = 0, b = 1) => (Number.isFinite(v) ? (v < a ? a : v > b ? b : v) : a);
+
 export function suit(name) {
   let n = 0;
   for (const c of name.toLowerCase()) n = (n * 31 + c.codePointAt(0)) >>> 0;
@@ -105,89 +110,217 @@ export class PauseController {
 }
 
 // Centered PBR 3d-ui@0.6.0 hardware Pause Console shared on the main WebGLRenderer.
-const P_INK = '#ddf6f7', P_DIM = '#82bbc6', P_HOT = '#ffa14d', P_BAD = '#ff5a48', P_SAFE = '#5ee8b5';
-const PW = 564, PH = 354;
+const P_INK = '#ddf6f7', P_DIM = '#82bbc6', P_HOT = '#ffa14d', P_BAD = '#ff5a48', P_SAFE = '#5ee8b5', P_CYAN = '#78e6ff';
+const PW = 590, PH = 446;
+const MIX_CHANNELS = ['master', 'weapons', 'ambience', 'reverb'];
+const MIX_LABELS = { master: 'MASTER', weapons: 'WEAPONS', ambience: 'AMBIENCE', reverb: 'REVERB' };
+const MIX_COLORS = { master: 'or', weapons: 'red', ambience: 'cyan', reverb: 'amber' };
 
 export class PauseConsole {
-  // act: { resume, nightmare, sound, compact, sens, full, report, leave, giveup }
-  constructor(ren, snd, act, weak, compact = false) {
-    this.weak = weak;
-    this.compact = compact;
-    this.act = act;
-    this.s = null;
+  // act: { resume, nightmare, sound, compact, sens, full, report, leave, giveup,
+  //        onDropPing, onShareTrana, onMixChange }
+  constructor(ren, snd, act = {}, weak = false, compact = false) {
+    this.weak = Boolean(weak);
+    this.compact = Boolean(compact);
+    this.snd = snd || null;
+    this.act = act || {};
+    this.s = { nightmare: false, sound: true, compact: this.compact, sens: 1, code: '', tier: this.compact ? 'compact' : 'standard' };
     this.key = '';
-    this.w = 0;
-    this.h = 0;
-    this.ui = instrumentSurface(ren, snd, weak, { compact, direct: true, down: .85, up: .55 });
-    this.panel = this.ui.panel;
+    this.w = 960;
+    this.h = 640;
+    this.lastTree = null;
+    this.mix = {
+      master: 1,
+      weapons: 1,
+      ambience: 1,
+      reverb: 1,
+      ...(snd?.getMix?.() || {}),
+    };
+    this.ui = ren ? instrumentSurface(ren, snd, weak, { compact: this.compact, direct: true, down: .85, up: .55 }) : null;
+    this.panel = this.ui?.panel || null;
   }
   size(w, height) {
     if (w === this.w && height === this.h) return;
     this.w = w;
     this.h = height;
-    this.ui.resize(w, height);
+    this.ui?.resize(w, height);
     this.key = '';
   }
   drop() {
-    this.ui.dispose();
+    this.ui?.dispose();
+    this.panel = null;
   }
-  // s: { nightmare, sound, compact, sens, code, tier, locked, reason }
-  show(s) {
-    this.s = s;
-    const sensNorm = Math.max(0, Math.min(1, ((s.sens ?? 1) - 0.3) / 2.2));
-    const k = JSON.stringify([!!s.nightmare, !!s.sound, !!s.compact, Math.round(sensNorm * 22), s.code || '', s.tier || '', this.w, this.h]);
+  getMix() {
+    return { ...this.mix };
+  }
+  setMixChannel(channel, value) {
+    if (!MIX_CHANNELS.includes(channel)) return this.getMix();
+    const v = Number(clamp(Number(value), 0, 1).toFixed(2));
+    this.mix[channel] = v;
+    this.snd?.setMix?.({ [channel]: v });
+    const mixCb = this.act.onMixChange || this.act.mix;
+    if (typeof mixCb === 'function') mixCb(this.getMix(), channel, v);
+    this.key = '';
+    if (this.s) this.show(this.s);
+    return this.getMix();
+  }
+  triggerDropPing(kind = 'move') {
+    const payload = { kind, source: 'pause-console', code: this.s?.code || '', seed: this.s?.seed ?? null };
+    const cb = this.act.onDropPing || this.act.dropPing || this.act.ping;
+    if (typeof cb === 'function') return cb(payload);
+    if (typeof this.snd?.ping === 'function') return this.snd.ping(null, kind);
+    return payload;
+  }
+  triggerShareTrana() {
+    const payload = {
+      source: 'pause-console',
+      code: this.s?.code || '',
+      seed: this.s?.seed ?? null,
+      nightmare: Boolean(this.s?.nightmare),
+      compact: Boolean(this.s?.compact ?? this.compact),
+      tier: this.s?.tier || (this.compact ? 'compact' : detectTier()),
+    };
+    const cb = this.act.onShareTrana || this.act.shareTrana;
+    if (typeof cb === 'function') return cb(payload);
+    return payload;
+  }
+  getPerformanceInfo(s = this.s) {
+    const lite = Boolean(s?.compact ?? this.compact);
+    const tierName = lite ? 'compact' : (s?.tier || detectTier());
+    const profile = tierProfile(tierName);
+    return {
+      compact: lite,
+      tier: profile.name,
+      maxDpr: profile.maxDpr,
+      shadows: profile.shadows,
+      touchSlop: profile.touchSlop,
+      label: lite ? 'IPAD / COMPACT' : `${profile.name.toUpperCase()} FULL PBR`,
+    };
+  }
+  // s: { nightmare, sound, compact, sens, code, seed, tier, locked, reason, mix }
+  show(s = {}) {
+    const merged = {
+      nightmare: false, // Strict Nightmare OFF default (Dream Safe mode)
+      sound: !this.snd?.muted,
+      compact: this.compact,
+      sens: 1,
+      code: '',
+      seed: null,
+      tier: this.compact ? 'compact' : 'standard',
+      ...(s || {}),
+    };
+    merged.nightmare = Boolean(merged.nightmare);
+    this.s = merged;
+    if (merged.mix && typeof merged.mix === 'object') {
+      for (const ch of MIX_CHANNELS) {
+        if (merged.mix[ch] !== undefined) this.mix[ch] = clamp(Number(merged.mix[ch]), 0, 1);
+      }
+    }
+    const sensNorm = clamp(((merged.sens ?? 1) - 0.3) / 2.2, 0, 1);
+    const k = JSON.stringify([
+      merged.nightmare,
+      !!merged.sound,
+      !!merged.compact,
+      Math.round(sensNorm * 22),
+      Math.round(this.mix.master * 20),
+      Math.round(this.mix.weapons * 20),
+      Math.round(this.mix.ambience * 20),
+      Math.round(this.mix.reverb * 20),
+      merged.code || '',
+      merged.tier || '',
+      this.w,
+      this.h,
+    ]);
     if (k !== this.key) {
       this.key = k;
-      this.ui.update(this.tree(sensNorm));
+      this.lastTree = this.tree(sensNorm);
+      this.ui?.update(this.lastTree);
     }
+    return this.lastTree;
   }
   tree(sensNorm) {
-    const s = this.s, a = this.act;
-    const nm = !!s.nightmare, sndOn = !!s.sound, lite = !!s.compact;
-    const want = Math.min(1.06, (this.w - 24) / PW, (this.h - 36) / PH);
-    const k = want / Math.min(1, this.h / 800, this.w / 1180);
+    const s = this.s || { nightmare: false, sound: true, compact: this.compact, sens: 1 };
+    const a = this.act;
+    const nm = Boolean(s.nightmare);
+    const sndOn = Boolean(s.sound);
+    const lite = Boolean(s.compact);
+    const want = Math.min(1.04, Math.max(0.45, Math.min((this.w - 24) / PW, (this.h - 28) / PH)));
+    const baseFit = Math.max(0.25, Math.min(1, this.h / 800, this.w / 1180));
+    const k = want / baseFit;
+
     return h(Instrument, {
       key: 'pause-console', skin: 'orbital', lean: false, still: true,
       turn: this.compact ? [0, 0, 0] : [5, -6, 0], deep: 52, scale: k,
       at: (w, H, x, y) => [(w - x) / 2, (H - y) / 2],
     },
-    h(Col, { gap: 12, align: 'center' },
+    h(Col, { gap: 10, align: 'center' },
+      // Row 1: Telemetry Header OLED + Primary RESUME MachinedKey (>=48px)
       h(Row, { gap: 14, align: 'center' },
-        h(Readout, { key: 'hdr', w: 344, h: 98, r: 8, draw: (c, w, H) => this.drawHeader(c, w, H) }),
+        h(Readout, { key: 'hdr', w: 368, h: 98, r: 8, draw: (c, w, H) => this.drawHeader(c, w, H) }),
         h(MachinedKey, {
-          key: 'resume', name: 'RESUME', sub: 'ESC', w: 150, h: 98, tall: 20, size: 16,
+          key: 'resume', name: 'RESUME', sub: 'ESC', w: 156, h: 98, tall: 20, size: 16,
           primary: true, onPress: () => a.resume?.(),
         })),
+      // Row 2: Nightmare OFF Default Toggle, Audio Power Rocker, Compact/iPad Perf Mode Toggle + Indicator, Aim Encoder
       h(Row, { gap: 14, align: 'center' },
         h(Col, { gap: 4, align: 'center' },
           h(Row, { gap: 5, align: 'center' },
             h(SafetyRocker, {
-              key: 'nm', w: 48, h: 72, value: nm,
+              key: 'nm', w: 50, h: 74, value: nm,
               accent: nm ? [1, .2, .08] : [.18, .75, .58],
               onChange: () => a.nightmare?.(),
             }),
             h(Jewel, { key: 'nmLed', r: 8, col: nm ? [1, .2, .08] : [.22, .9, .62], value: 1 })),
-          h(Text, { text: nm ? 'NIGHTMARE' : 'DREAM SAFE', w: 96, size: 9.5, col: nm ? P_BAD : P_SAFE, align: 'center' })),
+          h(Text, { text: nm ? 'NIGHTMARE' : 'DREAM SAFE', w: 98, size: 9.5, col: nm ? P_BAD : P_SAFE, align: 'center' })),
         h(Col, { gap: 4, align: 'center' },
-          h(SafetyRocker, { key: 'aud', w: 48, h: 72, value: sndOn, onChange: () => a.sound?.() }),
-          h(Text, { text: sndOn ? 'AUDIO ON' : 'AUDIO OFF', w: 80, size: 9.5, col: sndOn ? P_HOT : P_DIM, align: 'center' })),
+          h(SafetyRocker, { key: 'aud', w: 50, h: 74, value: sndOn, onChange: () => a.sound?.() }),
+          h(Text, { text: sndOn ? 'AUDIO ON' : 'AUDIO OFF', w: 84, size: 9.5, col: sndOn ? P_HOT : P_DIM, align: 'center' })),
         h(Col, { gap: 4, align: 'center' },
-          h(SafetyRocker, { key: 'gfx', w: 48, h: 72, value: lite, accent: [.22, .72, .92], onChange: () => a.compact?.() }),
-          h(Text, { text: lite ? 'POTATO LITE' : 'FULL GFX', w: 86, size: 9.5, col: lite ? P_SAFE : P_INK, align: 'center' })),
+          h(Row, { gap: 5, align: 'center' },
+            h(SafetyRocker, {
+              key: 'gfx', w: 50, h: 74, value: lite,
+              accent: lite ? [.22, .85, .96] : [.85, .56, .18],
+              onChange: () => a.compact?.(),
+            }),
+            h(Jewel, { key: 'gfxLed', r: 8, col: lite ? [.22, .9, .95] : [1, .64, .2], value: 1 })),
+          h(Text, { text: lite ? 'IPAD COMPACT' : 'FULL PBR', w: 102, size: 9.5, col: lite ? P_CYAN : P_INK, align: 'center' })),
         h(Col, { gap: 2, align: 'center' },
           h(Encoder, {
             key: 'sens', r: 22, steps: 23, value: sensNorm, grip: 'fluted',
             onChange: v => a.sens?.(+(0.3 + v * 2.2).toFixed(1)),
           }),
           h(Text, { text: `AIM ${(s.sens ?? 1).toFixed(1)}×`, w: 78, size: 9.5, col: P_INK, align: 'center' }))),
+      // Row 3: 4 Real 3d-ui PBR Audio Mix Sliders (Master / Weapons / Ambience / Reverb)
       h(Row, { gap: 10, align: 'center' },
-        h(MachinedKey, { key: 'full', name: 'FULLSCRN', w: 118, h: 44, size: 11, onPress: () => a.full?.() }),
-        h(MachinedKey, { key: 'rep', name: 'REPORT', sub: 'CTRL+B', w: 118, h: 44, size: 11, onPress: () => a.report?.() }),
-        h(MachinedKey, { key: 'giveup', name: 'GIVE UP', w: 118, h: 44, size: 11, onPress: () => a.giveup?.() }),
-        h(MachinedKey, { key: 'leave', name: 'LOBBY', w: 120, h: 44, size: 11, col: 'red', onPress: () => a.leave?.() }))));
+        ...MIX_CHANNELS.map(ch => h(Col, { key: `mix_col_${ch}`, gap: 2, align: 'center' },
+          h(Slider, {
+            key: `mix_${ch}`, w: 96, value: this.mix[ch], col: MIX_COLORS[ch],
+            onChange: v => this.setMixChannel(ch, v),
+          }),
+          h(Text, {
+            text: `${MIX_LABELS[ch]} ${Math.round(this.mix[ch] * 100)}%`,
+            w: 118, size: 8.5, col: this.mix[ch] > 0.02 ? P_INK : P_DIM, align: 'center',
+          })))),
+      // Row 4: Co-op & Mesh Quick Actions (>= 48 px tall MachinedKeys)
+      h(Row, { gap: 14, align: 'center' },
+        h(MachinedKey, {
+          key: 'ping', name: 'DROP CO-OP PING', sub: 'G', w: 262, h: 50, size: 11.5,
+          onPress: () => this.triggerDropPing('move'),
+        }),
+        h(MachinedKey, {
+          key: 'trana', name: 'SHARE SEED TO TRANA', sub: 'SEED', w: 262, h: 50, size: 11.5,
+          onPress: () => this.triggerShareTrana(),
+        })),
+      // Row 5: System Controls (>= 48 px tall MachinedKeys for phones/iPads)
+      h(Row, { gap: 10, align: 'center' },
+        h(MachinedKey, { key: 'full', name: 'FULLSCRN', w: 126, h: 48, size: 11, onPress: () => a.full?.() }),
+        h(MachinedKey, { key: 'rep', name: 'REPORT', sub: 'CTRL+B', w: 126, h: 48, size: 11, onPress: () => a.report?.() }),
+        h(MachinedKey, { key: 'giveup', name: 'GIVE UP', w: 126, h: 48, size: 11, onPress: () => a.giveup?.() }),
+        h(MachinedKey, { key: 'leave', name: 'LOBBY', w: 126, h: 48, size: 11, col: 'red', onPress: () => a.leave?.() }))));
   }
   drawHeader(c, w, H) {
     const s = this.s || {};
+    const perf = this.getPerformanceInfo(s);
     const say = (t, x, y, px, col, al = 'left') => {
       c.font = `700 ${px}px ${FONT}`;
       c.textAlign = al;
@@ -199,31 +332,45 @@ export class PauseConsole {
     c.fillStyle = P_HOT; c.fillRect(10, 9, 6, 6);
     say('PAUSED · WEAPONS SAFED', 22, 12, 10.5, P_INK);
     say(s.code ? 'ROOM ' + s.code : 'LOCAL', w - 10, 12, 10.5, P_HOT, 'right');
-    say(s.nightmare ? 'NIGHTMARE MODE · MONSTERS ON' : 'DREAM MODE · NO MONSTERS', 12, 46, 13, s.nightmare ? P_BAD : P_SAFE);
-    say(`TIER: ${(s.tier || 'standard').toUpperCase()}  ·  ESC OR RESUME TO PLAY`, 12, 70, 10.5, P_DIM);
-    say('Click RESUME to re-enter focus without firing', 12, 87, 9.5, P_INK);
+    say(s.nightmare ? 'NIGHTMARE MODE · MONSTERS ON' : 'DREAM MODE · NO MONSTERS', 12, 43, 12.5, s.nightmare ? P_BAD : P_SAFE);
+    say(`PERF: ${perf.label} · DPR<=${perf.maxDpr} · ${perf.compact ? '<=6HZ' : '<=15HZ'}`, 12, 65, 9.5, perf.compact ? P_CYAN : P_DIM);
+    say(
+      `MIX M:${Math.round(this.mix.master * 100)} W:${Math.round(this.mix.weapons * 100)} A:${Math.round(this.mix.ambience * 100)} R:${Math.round(this.mix.reverb * 100)} · RESUME SAFE`,
+      12, 85, 9.0, P_INK
+    );
   }
   render(now) {
-    this.ui.render(now / 1000);
+    this.ui?.render(now / 1000);
   }
-  move(x, y) { this.panel.move(x, y); return !!this.panel.hot; }
-  down(x, y, b) { this.panel.move(x, y); return this.panel.down(x, y, b); }
-  up() { return this.panel.up(); }
-  wheel(x, y, dy) { return this.panel.wheel(x, y, dy); }
+  move(x, y) { if (!this.panel) return false; this.panel.move(x, y); return !!this.panel.hot; }
+  down(x, y, b) { if (!this.panel) return false; this.panel.move(x, y); return this.panel.down(x, y, b); }
+  up() { return this.panel ? this.panel.up() : false; }
+  wheel(x, y, dy) { return this.panel ? this.panel.wheel(x, y, dy) : false; }
 }
 
 export class Menu {
-  constructor(root) {
+  constructor(root, opts = {}) {
     this.scr = 'title';
     this.page = 0;
     this.key = '';
     this.root = root;
+    this.handlers = {
+      onShareTrana: opts?.onShareTrana || null,
+      onCompactToggle: opts?.onCompactToggle || null,
+      onDropPing: opts?.onDropPing || null,
+    };
     this.q = k => root.querySelector(k);
     this.marks = [0, 1, 2, 3].map(() => this.q('#marks').appendChild(document.createElement('i')));
     this.tags = [];
-    this.multiplayer = multiplayer(root);
+    this.multiplayer = multiplayer(root, this.handlers);
   }
-  // d: {max, best, people:[{n,l,on,me}], ready, sound, nightmare}
+  setHandlers(partial = {}) {
+    if (!partial || typeof partial !== 'object') return;
+    if (partial.onShareTrana !== undefined) this.handlers.onShareTrana = partial.onShareTrana;
+    if (partial.onCompactToggle !== undefined) this.handlers.onCompactToggle = partial.onCompactToggle;
+    if (partial.onDropPing !== undefined) this.handlers.onDropPing = partial.onDropPing;
+  }
+  // d: {max, best, people:[{n,l,on,me}], ready, sound, nightmare, seed?, compact?}
   draw(d) {
     const k = JSON.stringify([d, this.scr, this.page]);
     if (k === this.key) return;
@@ -236,7 +383,7 @@ export class Menu {
     this.q('#snd').textContent = d.sound ? 'sound off' : 'sound on';
     const nm = this.q('#titleNightmare');
     if (nm) {
-      const on = !!d.nightmare;
+      const on = Boolean(d.nightmare); // Default OFF (Dream mode · no monsters)
       nm.setAttribute('aria-pressed', String(on));
       nm.dataset.on = on ? '1' : '0';
       nm.textContent = on ? 'Nightmare mode · On (monsters active)' : 'Nightmare mode · Off (Dream mode · no monsters)';
@@ -261,8 +408,9 @@ export class Menu {
 }
 
 // Both the rendered JOIN key and the plain HTML menu open #others. Keep the
-// existing QR, URL and controller name inputs so the game still owns them.
-function multiplayer(root) {
+// existing QR, URL and controller name inputs so the game still owns them,
+// plus >=48px phone/iPad touch ergonomics, Share Seed to Trana & Compact Mode toggle.
+function multiplayer(root, handlers = {}) {
   const panel = root.querySelector('#others');
   const code = location.pathname.match(/\/(\d{6})\/$/)?.[1];
   const pretty = code ? code.slice(0, 3) + ' ' + code.slice(3) : '';
@@ -277,8 +425,8 @@ function multiplayer(root) {
   css.textContent = `
     #title #multiplayer,#title #others button {
       font:500 16px/1.3 Optima,Candara,"Segoe UI",sans-serif;
-      border:1px solid #cae4dc66;border-radius:6px;min-height:44px;
-      padding:9px 14px;color:#edf9f5;background:#0a1819ec;cursor:pointer
+      border:1px solid #cae4dc66;border-radius:6px;min-height:48px;min-width:48px;
+      padding:10px 14px;color:#edf9f5;background:#0a1819ec;cursor:pointer
     }
     #title #multiplayer{position:absolute;top:calc(12px + env(safe-area-inset-top));
       right:calc(12px + env(safe-area-inset-right));z-index:2;font-variant-numeric:tabular-nums}
@@ -290,17 +438,18 @@ function multiplayer(root) {
     #party h2{color:#f3f5ef;font-size:1.55em;font-weight:400}
     #party>div,#party section{display:grid;gap:12px}
     #party .modes{grid-template-columns:1fr 1fr;gap:8px}
+    #party .host-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
     #title #others button[aria-pressed=true]{color:#ffcb80;border-color:#ffc874;background:#352b1e}
     #party .qr{width:min(42vw,30vh,180px);min-width:120px;justify-self:center;margin:0}
     #title #party .url{font-size:16px;overflow-wrap:anywhere;line-height:1.3}
     #title #party .url.digits{font-size:clamp(34px,6vh,60px);font-variant-numeric:tabular-nums;letter-spacing:.07em;color:#ffcb80}
     #party p,#party #how{font-size:15px;line-height:1.4;color:#c7d7d2}
-    #title #others .pn{width:100%;padding:10px 6px;font-size:16px;border:1px solid #cae4dc66;border-radius:5px;background:#0a1819ec}
+    #title #others .pn{width:100%;min-height:48px;padding:10px 6px;font-size:16px;border:1px solid #cae4dc66;border-radius:5px;background:#0a1819ec}
     #party .pads{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
     #title #others #done{background:#efc384;color:#14231f;border-color:#efc384}
     #title #others #done:hover{background:#ffd8a4}
-    #party a{color:inherit;text-underline-offset:4px;padding:8px;font-size:15px}
-    @media(max-width:380px){#title #multiplayer{font-size:14px;padding:7px 10px}}
+    #party a{color:inherit;text-underline-offset:4px;padding:10px;min-height:48px;display:inline-flex;align-items:center;justify-content:center;font-size:15px}
+    @media(max-width:380px){#title #multiplayer{font-size:14px;padding:8px 10px}#party .host-actions{grid-template-columns:1fr}}
   `;
   document.head.append(css);
   const box = document.createElement('div');
@@ -317,11 +466,16 @@ function multiplayer(root) {
       <div class="pads"></div>
       <p>Choose a level with ↑ or ↓. Press ✕ or A again to play. Switch Pro and Joy-Con are supported.</p>
     </section>
+    <div class="host-actions">
+      <button id="shareTrana" type="button">Share Seed to Trana</button>
+      <button id="compactModeToggle" type="button" aria-pressed="false">Perf: Auto</button>
+    </div>
     <p id="online" role="status"></p>
     <button id="done">Done</button>
   `;
   const q = s => box.querySelector(s);
   const remote = q('#remotePlayers'), local = q('#localPlayers');
+  const shareBtn = q('#shareTrana'), compactBtn = q('#compactModeToggle');
   const qr = panel.querySelector('.qr'), url = panel.querySelector('.url'), how = panel.querySelector('#how');
   if (code) url.classList.add('digits');
   remote.append(qr, url, how);
@@ -352,6 +506,55 @@ function multiplayer(root) {
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
   panel.setAttribute('aria-labelledby', 'partyTitle');
+
+  let lastDrawState = {};
+  const isCompactNow = () => {
+    if (lastDrawState.compact !== undefined) return Boolean(lastDrawState.compact);
+    return detectTier() === 'compact';
+  };
+  const syncCompactBtn = () => {
+    const on = isCompactNow();
+    compactBtn.setAttribute('aria-pressed', String(on));
+    compactBtn.textContent = on ? 'Perf: iPad Compact' : 'Perf: Full PBR';
+  };
+  syncCompactBtn();
+
+  shareBtn.onclick = async () => {
+    const payload = {
+      source: 'host-menu',
+      code: pretty || code || '',
+      seed: lastDrawState.seed ?? null,
+      nightmare: Boolean(lastDrawState.nightmare),
+      compact: isCompactNow(),
+    };
+    if (typeof handlers.onShareTrana === 'function') {
+      handlers.onShareTrana(payload);
+      shareBtn.textContent = 'Shared to Trana';
+      setTimeout(() => { shareBtn.textContent = 'Share Seed to Trana'; }, 2500);
+      return;
+    }
+    try {
+      const shareText = `ce://trana · The Dungeon ${payload.code ? 'Room ' + payload.code : 'Seed ' + (payload.seed ?? 'local')}`;
+      await navigator.clipboard?.writeText(shareText);
+      shareBtn.textContent = 'Trana seed copied';
+    } catch {
+      shareBtn.textContent = 'Trana share ready';
+    }
+    setTimeout(() => { shareBtn.textContent = 'Share Seed to Trana'; }, 2500);
+  };
+
+  compactBtn.onclick = () => {
+    const nextCompact = !isCompactNow();
+    if (typeof handlers.onCompactToggle === 'function') {
+      handlers.onCompactToggle(nextCompact);
+      lastDrawState.compact = nextCompact;
+      syncCompactBtn();
+    } else if (typeof location !== 'undefined') {
+      location.hash = nextCompact ? 'lite' : 'full';
+      location.reload();
+    }
+  };
+
   function choose(split) {
     local.hidden = !split;
     remote.hidden = split;
@@ -360,6 +563,7 @@ function multiplayer(root) {
   }
   function show(split) {
     choose(split);
+    syncCompactBtn();
     panel.hidden = false;
   }
   function close() { panel.hidden = true; }
@@ -394,6 +598,8 @@ function multiplayer(root) {
   }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   let started = false, previousPads = 0;
   return d => {
+    lastDrawState = d || {};
+    syncCompactBtn();
     if (!d.ready) return;
     if (!started) {
       started = true;

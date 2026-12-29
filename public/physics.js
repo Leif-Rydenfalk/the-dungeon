@@ -4,6 +4,7 @@ const CELL = .5; export let slides = []; export const setSlides = s => slides = 
 // A grown person of 1.7 m, and a weaker pull than at home: 6.2 m/s² (the earth has 9.8). A trot of 3.4 m/s, a run of 6.4, and a jump
 // that leaves the ground at 4.45 m/s, as an athlete's does, which here is 1.6 m high and a second and a half long
 export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, CRAWL = .44, RIDE = R - 0.12;
+export const COYOTE_TIME = 0.11, JUMP_BUFFER_TIME = 0.12, MANTLE_MIN = 0.45, MANTLE_MAX = 1.35, STEP_SMOOTH_DECAY = 14;
 export class World {
   constructor(layout) { this.l = layout; this.dyn = []; }
   cell(x, y, z) { return this.l.cell(x, y, z); }
@@ -60,7 +61,7 @@ export class World {
     return best;
   }
 }
-export const newBody = p => ({ p: [...p], v: [0,0,0], h: TALL, ground: false, duck: false, sl: null, cool: 0, burn: 0, ext: [0,0] });
+export const newBody = p => ({ p: [...p], v: [0,0,0], h: TALL, ground: false, duck: false, sl: null, cool: 0, burn: 0, ext: [0,0], coyote: 0, jumpBuf: 0, stepSmooth: 0, mantled: false, coyoteJump: false, bufferedJump: false, _mantleT: 0, _mantleY: null });
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const GR = G; // the same pull in a pipe
 export function frame(S, s) {
@@ -84,9 +85,18 @@ function capture(b) {
 }
 // inp: mx (right), mz (forward) in -1..1, jump (pressed this tick), yaw
 export function step(b, inp, dt, w) {
-  b.cool -= dt; b.hop = false; b.die = null;
+  b.cool -= dt; b.hop = false; b.die = null; b.mantled = false; b.coyoteJump = false; b.bufferedJump = false;
+  if (b.stepSmooth) {
+    b.stepSmooth *= Math.exp(-STEP_SMOOTH_DECAY * dt);
+    if (Math.abs(b.stepSmooth) < 1e-4) b.stepSmooth = 0;
+  }
+  if (b._mantleT > 0) {
+    b._mantleT = Math.max(0, b._mantleT - dt);
+    if (b._mantleT === 0) b._mantleY = null;
+  }
   const sn = Math.sin(inp.yaw), cs = Math.cos(inp.yaw);
   if (b.sl) {
+    b.coyote = 0; b.jumpBuf = 0; b.stepSmooth = 0; b._mantleT = 0; b._mantleY = null;
     const q = b.sl, S = slides[q.k], F = frame(S, q.s), nx = frame(S, q.s + 1), steep = -F.T[1];
     // a body on a wet pipe: gravity down the slope, a little rubbing that grows where a bend presses you to the wall, air and water that hold you back with the square of the speed, and the stream, which carries you on where it is nearly level
     const ice = S.kind === 'ice', turn = Math.hypot(...[0,1,2].map(k => nx.T[k]-F.T[k])), press = GR*Math.sqrt(Math.max(0, 1-steep*steep)) + q.v*q.v*turn, dir = Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0, flow = ice ? 0 : 2.6;
@@ -117,6 +127,9 @@ export function step(b, inp, dt, w) {
     b.kicks = can & 1 ? 2 : 1;
     b.grip = can & 2 ? 2.6 : .48;
     b.fuel = Math.min(2.4, (b.fuel ?? 2.4)+dt*1.6);
+    b.coyote = COYOTE_TIME;
+  } else {
+    b.coyote = Math.max(0, (b.coyote || 0) - dt);
   }
   b.fly = b.wall = b.kicked = b.swim = false;
   let waterY = null;
@@ -132,7 +145,7 @@ export function step(b, inp, dt, w) {
   if (b.wasHeadSub && !headSub) b.swimBreath = true;
   b.wasHeadSub = headSub;
   if (swimming) {
-    b.swim = true; b.ground = false;
+    b.swim = true; b.ground = false; b.coyote = 0; b.jumpBuf = 0; b._mantleT = 0; b._mantleY = null;
     // Buoyant water drag and comfortable treading/swimming control
     const wSp = SPEED * (inp.run ? 1.18 : 0.82);
     const wx = (sn * inp.mz - cs * inp.mx) * k * wSp, wz = (cs * inp.mz + sn * inp.mx) * k * wSp;
@@ -162,20 +175,36 @@ export function step(b, inp, dt, w) {
       }
     }
   } else {
-    if (b.ground && inp.jump && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
+    b.jumpBuf = Math.max(0, (b.jumpBuf || 0) - dt);
+    const hasHeadroom = !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h);
+    const wasGrounded = b.ground;
+    const canCoyote = !wasGrounded && (b.coyote || 0) > 0;
+    if ((wasGrounded || canCoyote) && (inp.jump || b.jumpBuf > 0) && hasHeadroom) {
+      const fromBuf = !inp.jump && b.jumpBuf > 0;
       b.v[1] = JUMP; b.ground = false; b.hop = true;
-    }
-    // A second jump takes priority over a kick. Push off a wall, or dash forward in open air.
-    if (!b.ground && !b.hop && inp.jump && !b.duck) {
-      if ((can & 1) && b.again > 0) {
-        b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true;
-      } else if (b.kicks > 0) {
+      b.coyoteJump = canCoyote; b.bufferedJump = fromBuf;
+      b.coyote = 0; b.jumpBuf = 0;
+    } else if (!b.ground && !b.hop && inp.jump) {
+      // If falling within the pre-landing jump buffer window above a solid floor, buffer the jump rather than triggering an unintended air-kick.
+      const fallDist = b.v[1] <= 0
+        ? Math.min(1.3, Math.max(0.22, (-b.v[1]) * JUMP_BUFFER_TIME + 0.5 * G * JUMP_BUFFER_TIME * JUMP_BUFFER_TIME))
+        : 0;
+      const nearFloor = fallDist > 0 && w.box(b.p[0] - HW, b.p[1] - fallDist, b.p[2] - HW, b.p[0] + HW, b.p[1] - 1e-4, b.p[2] + HW);
+      if (nearFloor) {
+        b.jumpBuf = JUMP_BUFFER_TIME;
+      } else if (!b.duck && (can & 1) && b.again > 0) {
+        b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true; b.jumpBuf = 0;
+      } else if (!b.duck && b.kicks > 0) {
         const near = w.hit([b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32], .8);
         const power = near ? -5.8 : 8.5;
         b.v[0] = sn*power; b.v[2] = cs*power;
         b.v[1] = Math.max(b.v[1], near ? JUMP : 1.5);
-        b.kicks--; b.hop = b.kicked = true;
+        b.kicks--; b.hop = b.kicked = true; b.jumpBuf = 0;
+      } else {
+        b.jumpBuf = JUMP_BUFFER_TIME;
       }
+    } else if (inp.jump) {
+      b.jumpBuf = JUMP_BUFFER_TIME;
     }
     // Hold jump into a wall for a short scramble. A climbing pickup extends reach.
     if (!b.duck && !b.kicked && inp.hold && inp.mz > .3 && b.grip > 0 &&
@@ -190,6 +219,7 @@ export function step(b, inp, dt, w) {
   const pad = HW + .12;
   const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-pad && b.p[0] < c[1]+pad && b.p[1] > c[2]-.15 && b.p[1] < c[3]+.12 && b.p[2] > c[4]-pad && b.p[2] < c[5]+pad); b.climb = !!rung;
   if (rung) {
+    b.coyote = 0; b.jumpBuf = 0; b._mantleT = 0; b._mantleY = null;
     const at = (rung[6] === 0 ? tx : tz)*rung[7]/sp;
     const up = at > .20 || (inp.hold && at > -.25);
     const dn = at < -.25 || inp.duck;
@@ -219,38 +249,89 @@ export function step(b, inp, dt, w) {
       const q = [...b.p]; q[ax] += d[ax]; if (!d[ax]) continue;
       if (!w.hit(q, b.h)) { b.p = q; continue; }
       let ok = false; const wantDown = l > 0.1;
-      for (const up of [0.26, 0.52]) { const u = [q[0], b.p[1]+up, q[2]]; if ((b.ground || b.v[1] < 0.5) && !w.hit(u, b.h) && !w.hit([b.p[0], b.p[1]+up, b.p[2]], b.h)) { b.p = u; ok = true; break; } }
+      for (const up of [0.26, 0.52]) {
+        const u = [q[0], b.p[1]+up, q[2]];
+        if ((b.ground || b.v[1] < 0.5) && !w.hit(u, b.h) && !w.hit([b.p[0], b.p[1]+up, b.p[2]], b.h)) {
+          let lo = up > 0.3 ? 0.26 : 0, hi = up;
+          for (let s = 0; s < 5; s++) {
+            const m = (lo + hi) * 0.5;
+            if (!w.hit([q[0], b.p[1]+m, q[2]], b.h) && !w.hit([b.p[0], b.p[1]+m, b.p[2]], b.h)) hi = m;
+            else lo = m;
+          }
+          const prevY = b.p[1];
+          b.p = [q[0], prevY + hi, q[2]];
+          const dy = b.p[1] - prevY;
+          b.stepSmooth = Math.max(-0.65, Math.min(0.35, (b.stepSmooth || 0) - dy));
+          ok = true;
+          break;
+        }
+      }
       if (ok) continue;
       const through = [...q];
       through[ax] += Math.sign(d[ax])*.22;
       if (wantDown && b.h > CRAWL && !w.hit(q, CRAWL) && !w.hit(through, CRAWL)) {
         b.duck = true; b.h = w.hit(through, DUCK) || w.hit(q, DUCK) ? CRAWL : DUCK; b.p = q; continue;
       }
-      // Only grab solid voxel ledges in the direction of travel. Doors and lifts cannot be climbed over.
+      // Only grab/mantle solid voxel ledges in the direction of travel. Doors and lifts cannot be climbed over.
+      let mantlingNow = false;
       if (!b.duck && inp.mz > .3 && d[ax]*(ax === 0 ? sn : cs) > 0 &&
-          ((b.ground && inp.run) || (!b.ground && b.v[1] > -6))) {
+          ((b.ground && (inp.run || inp.hold || inp.jump)) || (!b.ground && b.v[1] > -6) || b._mantleT > 0)) {
         const reach = [...q];
         reach[ax] += Math.sign(d[ax])*.28;
-        const top = Math.floor((b.p[1]+1.85)/CELL)*CELL;
-        if (!w.hit([reach[0],top,reach[2]], TALL)) {
-          for (let y = top; y > b.p[1]+.45; y -= CELL) {
-            if (!w.at(reach[0],y-.02,reach[2])) continue;
-            const up = y-b.p[1];
-            if (w.hit(b.p,TALL+up) || w.hit([reach[0],y,reach[2]],TALL) || w.hit([q[0],y,q[2]],TALL)) break;
-            if (b.ground && up <= 1.5) {
-              b.v[1] = JUMP; d[1] = JUMP*dt/n; b.hop = true; b.ground = false;
-            } else if (!b.ground) {
-              // Lift at arm speed. Normal substeps still resolve the ceiling and the lip.
-              b.v[1] = Math.max(b.v[1], Math.min(5.5, 1.4+up*4));
-              b.wall = true;
-            }
-            break;
+        if (b._mantleT > 0 && b._mantleY !== null) {
+          const rem = b._mantleY - b.p[1];
+          if (rem > -0.05 && rem <= 0.34 &&
+              !w.hit([q[0], b._mantleY + 0.002, q[2]], b.h) &&
+              !w.hit([reach[0], b._mantleY + 0.002, reach[2]], TALL)) {
+            const prevY = b.p[1];
+            b.p = [q[0], b._mantleY + 0.002, q[2]];
+            const dy = b.p[1] - prevY;
+            if (dy > 0) b.stepSmooth = Math.max(-0.65, Math.min(0.35, (b.stepSmooth || 0) - dy));
+            b.v[1] = Math.min(b.v[1], 0.45);
+            d[1] = b.v[1] * dt / n;
+            b._mantleT = 0; b._mantleY = null;
+            continue;
           }
+        }
+        const top = Math.floor((b.p[1]+1.85)/CELL)*CELL;
+        for (let y = top; y > b.p[1]+MANTLE_MIN-1e-4; y -= CELL) {
+          if (!w.at(reach[0],y-.02,reach[2])) continue;
+          if (w.at(reach[0],y+.02,reach[2])) break;
+          const up = y-b.p[1];
+          if (w.hit(b.p,TALL+up) || w.hit([reach[0],y,reach[2]],TALL) || w.hit([q[0],y,q[2]],TALL)) break;
+          if (up >= MANTLE_MIN && up <= MANTLE_MAX) {
+            const fromGround = b.ground;
+            if (b._mantleY !== y || b._mantleT <= 0) b.mantled = true;
+            b._mantleY = y; b._mantleT = 0.42;
+            const liftV = Math.min(5.2, Math.sqrt(2 * G * (up + 0.14)) + 0.65);
+            b.v[1] = Math.max(b.v[1], liftV);
+            d[1] = b.v[1]*dt/n;
+            b.wall = true; b.ground = false; b.coyote = 0;
+            if (fromGround && inp.run) b.hop = true;
+            mantlingNow = true;
+          } else if (b.ground && inp.run && up <= 1.5) {
+            b.v[1] = JUMP; d[1] = JUMP*dt/n; b.hop = true; b.ground = false; b.coyote = 0;
+          } else if (!b.ground) {
+            // Lift at arm speed. Normal substeps still resolve the ceiling and the lip.
+            b.v[1] = Math.max(b.v[1], Math.min(5.5, 1.4+up*4));
+            d[1] = b.v[1]*dt/n;
+            b.wall = true;
+          }
+          break;
         }
       }
       // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
       const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { if (Math.abs(d[o]) > .002 && e*d[o] < 0) continue; /* never back against the way you are going */ const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
-      if (!slip) { b.v[ax] = 0; d[ax] = 0; }
+      if (!slip) {
+        if (mantlingNow) {
+          // Preserve gentle forward press while actively mantling so the player cleanly crests the lip
+          const dirSign = Math.sign(d[ax]);
+          b.v[ax] = dirSign * Math.max(Math.abs(b.v[ax]), SPEED * 0.65);
+          d[ax] = 0;
+        } else {
+          b.v[ax] = 0; d[ax] = 0;
+        }
+      }
     }
     const q = [b.p[0], b.p[1]+d[1], b.p[2]];
     if (!w.hit(q, b.h)) { b.p = q; if (d[1] !== 0) b.ground = false; }
@@ -263,9 +344,19 @@ export function step(b, inp, dt, w) {
     const dest = w.poolExit(b.p, inp.level || 1);
     if (dest) {
       b.p = dest; b.v = [0,-1.5,0]; b.cool = .8; b.transferred = true;
+      b.coyote = 0; b.jumpBuf = 0; b.stepSmooth = 0; b._mantleT = 0; b._mantleY = null;
     }
   }
-  if (b.ground) b.crossing = false;
+  if (b.ground) {
+    b.crossing = false;
+    if (b.jumpBuf > 0 && !b.climb && !b.swim && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
+      b.again = 1;
+      b.kicks = can & 1 ? 2 : 1;
+      b.grip = can & 2 ? 2.6 : .48;
+      b.v[1] = JUMP; b.ground = false; b.hop = true; b.bufferedJump = true;
+      b.coyote = 0; b.jumpBuf = 0;
+    }
+  }
   if (b.duck) {
     if (!inp.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
     else if (b.h === CRAWL && !w.hit(b.p, DUCK)) b.h = DUCK;

@@ -7,7 +7,7 @@ use places::{CLOUD, SKY, STONE, WORKS};
 
 pub struct Rng(pub u64);
 impl Rng {
-    pub fn f(&mut self) -> f32 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % 1_000_003) as f32/1_000_003.0 }
+    pub fn f(&mut self) -> f32 { self.0 = crate::blood_kernel::rng_next_u64(self.0); ((self.0 >> 11) % 1_000_003) as f32/1_000_003.0 }
     pub fn r(&mut self, a: f32, b: f32) -> f32 { a+(b-a)*self.f() }
     pub fn n(&mut self, n: usize) -> usize { ((self.f()*n as f32) as usize).min(n.max(1)-1) }
     fn p(&mut self, p: f32) -> bool { self.f() < p }
@@ -321,26 +321,29 @@ impl Gen {
         let topy = 146.0; self.o_rooms.push(json!({"b":[cx-3.0,cx+3.0,y,topy+30.0,cz-3.0,cz+3.0],"rt":0.0,"m":[STEEL,WHITE,WHITE],"l":4,"th":"shaft"})); self.lifts.push(json!({"id":"elev","x":[cx-3.0,cx+3.0],"z":[cz-3.0,cz+3.0],"y0":y,"y1":topy,"speed":22})); self.uses.push(json!({"id":"elev","kind":"elev","p":[cx,y+1.2,cz+2.6]})); let mut yy = y+6.0; while yy < topy { self.points.push(json!([cx,yy,cz,13.0,0.9,1])); yy += 17.0; } self.points.push(json!([cx+7.0,y+6.0,cz+7.0,16.0,1.6,0])); self.points.push(json!([cx-7.0,y+6.0,cz-7.0,16.0,1.6,0])); self.spawn(4, q); let sp = self.spawns.len()-1; self.spawns[sp]["p"] = json!([x.0+4.0,y+0.02,z.1-4.0]);
         // the last way down, once the elevator has its place
         { let a = self.next_of(b3, 3, "dark")?; let (_, end) = self.descend(3, a, &[("dark", 3, 2), ("castle", 3, 0)]); let mut heart = None; for nf in [3, 2] { if heart.is_none() { heart = self.deep(end, 3, "dark", nf, true) } } let w = heart?; let n = self.wells.len()-1; self.wells[n].kind = 99; self.rooms[w].special = true; } if !self.ways(3, b3) { return None }
-        let wings = self.add_wings(); self.windows(); for i in 0..self.rooms.len() { self.furnish(i) } for i in 0..self.rooms.len() { self.hole(i) }
+        let wings = self.add_wings();
+        let organic = self.add_organic_wings(wings::MAX_WING_ROOMS.saturating_sub(wings.len()));
+        self.windows(); for i in 0..self.rooms.len() { self.furnish(i) } for i in 0..self.rooms.len() { self.hole(i) }
         let lamps = self.lifts.iter().find_map(|l| l.get("lamps").cloned())?; self.lifts.retain(|l| l.get("lamps").is_none());
         let counts: Vec<usize> = (1..5).map(|l| self.rooms.iter().filter(|r| r.l == l).count()).collect();
         self.finds(); let first_cache = self.loot.len(); self.lights(&wings);
-        Some(json!({"wingRooms":wings.len(),"wingCaches":self.loot.len()-first_cache,"rooms":self.o_rooms,"solids":self.solids,"decor":self.decor,"mass":self.mass,"cuts":self.cuts,"water":self.water,"slides":self.slides,"panels":self.panels,"points":self.points,"loot":self.loot,"monsters":self.mobs,"doors":self.doors,"uses":self.uses,"spawns":self.spawns,"bosses":self.bosses,"darkSpawns":self.dark,"lifts":self.lifts,"holes":self.holes,"props":self.props,"voids":self.voids,"soft":self.soft,"climb":self.climb,"panes":self.panes,"zones":[zone1,zone2],"lamps":{"start":[1,0,1],"lampA":[0,1],"lampB":[1,2],"lampC":[0,1,2],"at":lamps},"sea":140.0,"counts":counts}))
+        self.stock_organic_wings(&organic.rooms);
+        Some(json!({"wingRooms":wings.len()+organic.rooms.len(),"organicWingRooms":organic.rooms.len(),"organicConnectors":organic.connectors,"organicCycles":organic.cycle_edges,"wingCaches":self.loot.len()-first_cache,"rooms":self.o_rooms,"solids":self.solids,"decor":self.decor,"mass":self.mass,"cuts":self.cuts,"water":self.water,"slides":self.slides,"panels":self.panels,"points":self.points,"loot":self.loot,"monsters":self.mobs,"doors":self.doors,"uses":self.uses,"spawns":self.spawns,"bosses":self.bosses,"darkSpawns":self.dark,"lifts":self.lifts,"holes":self.holes,"props":self.props,"voids":self.voids,"soft":self.soft,"climb":self.climb,"panes":self.panes,"zones":[zone1,zone2],"lamps":{"start":[1,0,1],"lampA":[0,1],"lampB":[1,2],"lampC":[0,1,2],"at":lamps},"sea":140.0,"counts":counts}))
     }
 }
 
-/// how far a point is from an oval, near enough
-fn oval(u: f32, v: f32, a: f32, b: f32) -> f32 { let p = (u/a).hypot(v/b); let q = (u/a/a).hypot(v/b/b); if q < 1e-4 { -a.min(b) } else { p*(p-1.0)/q } }
 /// one solid shape and how far a point is from it
 pub struct Mass { pub k: i32, pub b: [f32; 6], pub p: [f32; 5], pub m: u8 }
 impl Mass { pub fn all(w: &Value) -> Vec<Mass> { w["mass"].as_array().into_iter().flatten().map(|q| { let mut b = [0.0; 6]; for i in 0..6 { b[i] = q["b"][i].as_f64().unwrap() as f32 } let mut p = [0.0; 5]; for i in 0..5 { p[i] = q["p"][i].as_f64().unwrap_or(0.0) as f32 } Mass { k: q["k"].as_i64().unwrap() as i32, b, p, m: q["m"].as_u64().unwrap() as u8 } }).collect() }
-    pub fn sd(&self, q: [f32; 3]) -> f32 { let b = &self.b; let p = &self.p; let c = [(b[0]+b[1])*0.5, (b[2]+b[3])*0.5, (b[4]+b[5])*0.5]; let h = [(b[1]-b[0])*0.5, (b[3]-b[2])*0.5, (b[5]-b[4])*0.5]; let d = [q[0]-c[0], q[1]-c[1], q[2]-c[2]]; let e = [d[0].abs()-h[0], d[1].abs()-h[1], d[2].abs()-h[2]]; let bx = e[0].max(e[1]).max(e[2]);
-        match self.k { 1 => { let u = if p[0] == 0.0 { q[2] } else { q[0] }; let (a, v) = ((u-p[1]).abs()-p[2]+p[4], q[1]-p[3]+p[4]); bx.max(-(a.max(0.0).hypot(v.max(0.0))+a.max(v).min(0.0)-p[4])) } 2 => (d[0].hypot(d[2])-h[0]).max(e[1]), 3 => ((d[0]/h[0]).powi(2)+(d[1]/h[1]).powi(2)+(d[2]/h[2]).powi(2)).sqrt()*h[0].min(h[1]).min(h[2])-h[0].min(h[1]).min(h[2]), 4 => if p[0] == 0.0 { (d[2].hypot(d[1])-h[1]).max(e[0]) } else { (d[0].hypot(d[1])-h[1]).max(e[2]) }, 5 => { let (u, l) = if p[0] == 0.0 { (d[0], h[0]) } else { (d[2], h[2]) }; let t = (u*p[1]/l+1.0)*0.5; bx.max((q[1]-b[2]-t*h[1]*2.0)*l/(l*l+h[1]*h[1]).sqrt()) } 6 => { let r = d[0].hypot(d[2]); let ring = (r-h[0]).max(h[0]-p[0]-r).max(e[1]); let (f, s) = (d[0]*p[1]+d[2]*p[2], (d[0]*p[2]-d[2]*p[1]).abs()); ring.max(-(-f).max(s-p[3]).max(q[1]-p[4])) } 7 => { let i = p[0] as usize; let (j, k) = ((i+1)%3, (i+2)%3); let t = (d[i]*p[1]/h[i]+1.0)*0.5; let w = h[j].min(h[k]); let l = h[i]*2.0; ((d[j].hypot(d[k])-w*(1.0-t))*l/(l*l+w*w).sqrt()).max(e[i]) } 8 => { let i = p[0] as usize; let (j, k) = ((i+1)%3, (i+2)%3); (d[j].hypot(d[k])-(h[j].min(h[k])-p[1])).hypot(d[i])-p[1] } 9 => { let l = 1.0/(1.0/(h[0]*h[0])+1.0/(h[1]*h[1])+1.0/(h[2]*h[2])).sqrt(); (d[0].abs()/h[0]+d[1].abs()/h[1]+d[2].abs()/h[2]-1.0)*l } 10 => { let a = d[1]/h[1]*p[0]*0.5; let (s, c) = a.sin_cos(); let r = 0.7072; (((d[0]*c-d[2]*s).abs()-h[0]*r).max((d[0]*s+d[2]*c).abs()-h[2]*r)*0.85).max(e[1]) }
-            // Vitruvian's own: a plane through a block, a round hole, an egg taken out, two drums that cross, a rolling under side
-            11 => bx.max(p[3]-q[0]*p[0]-q[1]*p[1]-q[2]*p[2]), 12 => { let (u, v) = match p[0] as i32 { 0 => (q[2], q[1]), 1 => (q[0], q[2]), _ => (q[0], q[1]) }; bx.max(-oval(u-p[1], v-p[2], p[3], p[4])) }
-            13 => { let (x, y, z) = (d[0], q[1]-p[0], d[2]); let a = ((x/p[1]).powi(2)+(y/p[2]).powi(2)+(z/p[3]).powi(2)).sqrt(); let b = ((x/p[1]/p[1]).powi(2)+(y/p[2]/p[2]).powi(2)+(z/p[3]/p[3]).powi(2)).sqrt(); bx.max(if b < 1e-4 { p[1].min(p[2]).min(p[3]) } else { -a*(a-1.0)/b }) }
-            14 => { let y = q[1]-p[0]; bx.max(-oval(d[0], y, p[1], p[2])).max(-oval(d[2], y, p[3], p[2])) }
-            15 => { let u = if p[0] == 0.0 { q[0] } else { q[2] }; let k = std::f32::consts::TAU/p[3]; bx.max((p[1]+p[2]*(u*k+p[4]*std::f32::consts::TAU).sin()-q[1])/(1.0+(p[2]*k).powi(2)).sqrt()) } _ => bx } } }
+    pub fn sd(&self, q: [f32; 3]) -> f32 {
+        let km = crate::blood_kernel::Mass {
+            k: self.k,
+            b0: self.b[0], b1: self.b[1], b2: self.b[2], b3: self.b[3], b4: self.b[4], b5: self.b[5],
+            p0: self.p[0], p1: self.p[1], p2: self.p[2], p3: self.p[3], p4: self.p[4],
+            m: self.m, pad0: 0, pad1: 0, pad2: 0,
+        };
+        crate::blood_kernel::mass_sd(&km, crate::blood_kernel::Vec3::from_array(q))
+    } }
 
 /// The same solid/air rule the client uses, for monsters and shots. Built in 8 m pieces when somebody gets near.
 pub struct Grid { pub w: Value, idx: HashMap<(i32, i32, i32), Vec<(u8, usize)>>, tubes: Vec<Vec<[f32; 4]>>, prims: [Vec<[f32; 7]>; 3], mass: Vec<Mass>, cache: std::cell::RefCell<HashMap<(i32, i32, i32), Box<[u8; 4096]>>> }
@@ -375,4 +378,4 @@ static BUILDING: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, BuildSlot>>> 
 fn known(seed: u64) -> Option<Value> { if let Some(v) = LAST.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == seed) { return Some(v.1.clone()) } let v: Value = serde_json::from_slice(&std::fs::read(file(seed)?).ok()?).ok()?; if v["by"].as_str() != BY || v["seed"] != json!(seed.to_string()) { return None } remember(seed, &v); Some(v) }
 fn remember(seed: u64, v: &Value) { { let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner()); if !l.iter().any(|q| q.0 == seed) { if l.len() >= 3 { l.remove(0); } l.push((seed, v.clone())); } }
     if let Some(f) = file(seed) { if !f.exists() || std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_none_or(|o| o["by"].as_str() != BY) { let t = f.with_extension("part"); if std::fs::write(&t, v.to_string()).is_ok() { let _ = std::fs::rename(&t, &f); } } } }
-pub fn good_seed(mut s: u64) -> u64 { loop { if Grid::new(Gen::build(s)).walkable() { return s } s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 32 } }
+pub fn good_seed(mut s: u64) -> u64 { loop { if Grid::new(Gen::build(s)).walkable() { return s } s = crate::blood_kernel::next_seed_candidate(s) } }

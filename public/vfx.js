@@ -1,6 +1,6 @@
-// Pooled visual effects, volumetric flashlight cone, combat streaks, shockwaves, and Dream/Nightmare atmosphere.
+// Pooled visual effects, volumetric flashlight cone, volumetric light shafts, spatial GI driver, combat streaks, shockwaves, and Dream/Nightmare atmosphere.
 // Zero per-frame allocations; fixed-size typed-array pools scaled for desktop and compact/iPad devices.
-import { T, U, mk } from './gfx.js';
+import { T, U, PU, mk, computeRoomGI, setSpatialGI } from './gfx.js';
 
 const SK_SPRAY = 0;
 const SK_STEAM = 1;
@@ -15,7 +15,13 @@ const _v1 = new T.Vector3();
 const _v2 = new T.Vector3();
 const _v3 = new T.Vector3();
 const _q1 = new T.Quaternion();
+const _eu = new T.Euler();
 const _zAxis = new T.Vector3(0, 0, 1);
+
+const PANEL_TINT = [
+  [1.00, 0.76, 0.48], [0.76, 0.92, 1.00], [1.00, 0.38, 0.16], [0.72, 0.48, 1.00],
+  [0.98, 0.99, 1.00], [0.46, 1.00, 0.58], [1.00, 0.76, 0.32], [0.44, 0.92, 1.00],
+];
 
 const METAL_MATS = new Set([3, 6, 24, 46, 60, 61]);
 const fin = (x, y, z) => Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z);
@@ -91,10 +97,83 @@ function makeConeGeo(seg = 24) {
   return g;
 }
 
+// 2 crossed vertical tapered volumetric light-shaft cards (y in 0..1; narrower at ceiling y=1, fanning gently toward floor y=0).
+function makeShaftGeo() {
+  const tw = 0.36, bw = 0.68;
+  const pos = new Float32Array([
+    // Z-facing quad
+    -bw, 0, 0,   bw, 0, 0,   tw, 1, 0,
+    -bw, 0, 0,   tw, 1, 0,  -tw, 1, 0,
+    // X-facing quad
+    0, 0, -bw,   0, 0, bw,   0, 1, tw,
+    0, 0, -bw,   0, 1, tw,   0, 1, -tw,
+  ]);
+  const nor = new Float32Array([
+    0, 0, 1,  0, 0, 1,  0, 0, 1,
+    0, 0, 1,  0, 0, 1,  0, 0, 1,
+    1, 0, 0,  1, 0, 0,  1, 0, 0,
+    1, 0, 0,  1, 0, 0,  1, 0, 0,
+  ]);
+  const uv = new Float32Array([
+    0, 0,  1, 0,  1, 1,
+    0, 0,  1, 1,  0, 1,
+    0, 0,  1, 0,  1, 1,
+    0, 0,  1, 1,  0, 1,
+  ]);
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new T.BufferAttribute(nor, 3));
+  g.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  return g;
+}
+
 const DEPTH_FN = `
 uniform sampler2D tDep; uniform vec2 uRes, uNF;
 float linD(float d){ float z=d*2.-1.; return 2.*uNF.x*uNF.y/(uNF.y+uNF.x-z*(uNF.y-uNF.x)); }
 `;
+
+const SHAFT_VS = `attribute vec4 aCol; attribute float aPhase; varying vec2 vUv; varying vec3 vNv, vMv; varying vec4 vCol; varying float vZ, vPhase;
+void main(){
+  vUv=uv;
+  vCol=aCol;
+  vPhase=aPhase;
+  vec4 p=instanceMatrix*vec4(position,1.);
+  vW=p.xyz;
+  vec4 mv=viewMatrix*p;
+  vMv=mv.xyz;
+  vNv=normalize(mat3(viewMatrix)*mat3(instanceMatrix)*normal);
+  vZ=-mv.z;
+  gl_Position=projectionMatrix*mv;
+}`;
+
+const SHAFT_FS = `${DEPTH_FN} varying vec2 vUv; varying vec3 vNv, vMv; varying vec4 vCol; varying float vZ, vPhase;
+void main(){
+  if(vCol.a<.002) discard;
+  float dep=linD(texture2D(tDep,gl_FragCoord.xy/uRes).x);
+  float depthFade=clamp((dep-vZ)*.72,0.,1.);
+  if(depthFade<.002) discard;
+  vec3 V=normalize(-vMv);
+  float across=1.-abs(vUv.x*2.-1.);
+  float radial=pow(max(0.,across),1.85);
+  float graze=pow(max(0.,abs(dot(normalize(vNv),V))),1.25);
+  float vert=smoothstep(0.0,0.28,vUv.y)*(1.-smoothstep(0.76,1.0,vUv.y)*.32);
+  float nearFade=smoothstep(0.85,3.2,vZ)*(1.-smoothstep(34.,62.,vZ));
+#ifdef LITE
+  float mote=.86+.14*sin(vUv.y*6.283-uTime*.55+vPhase);
+#else
+  float mote=.72+.42*fbm(vec2(vW.x*.52+vW.z*.44+uTime*.045,vW.y*.40-uTime*.065+vPhase));
+#endif
+  float z=zone();
+  float k=radial*graze*vert*depthFade*nearFade*mote*vCol.a*(z*.92+.08);
+  vec3 col=mix(vCol.rgb*.82,vCol.rgb*1.12,vUv.y)*k;
+  gl_FragColor=vec4(col,1.);
+}`;
+
+export function getVfxShaderSources() {
+  return {
+    shaft: { vs: SHAFT_VS, fs: SHAFT_FS },
+  };
+}
 
 export function poolBudgets(opts = {}) {
   const compact = !!opts.compact;
@@ -106,6 +185,7 @@ export function poolBudgets(opts = {}) {
     sparks: compact ? 140 : weak ? 240 : 380,
     tracers: compact ? 12 : weak ? 20 : 32,
     rings: compact ? 6 : weak ? 8 : 12,
+    shafts: compact ? 6 : weak ? 10 : 18,
     coneSeg: compact ? 16 : 24,
     emitScale: compact ? 0.42 : weak ? 0.72 : 1.0,
   };
@@ -126,6 +206,14 @@ export class Vfx {
     this._bossAcc = 0;
     this._grenAcc = 0;
     this._slideAcc = 0;
+    this._hazeAcc = 0;
+    this._shaftTimer = 0;
+    this._lastRoomRef = null;
+    this._lavaNear = 0;
+    this._waterNear = 0;
+    this._shaftsDirty = false;
+    this._giTmp = { sky: [0.96, 1.01, 1.08], ground: [0.62, 0.68, 0.72], openness: 0.18, height: 9, waterBounce: 0.28, lavaBounce: 0, floorY: 0, ceilY: 12, depth: 0, wetness: 0.22 };
+    this._giOpts = { camY: 1.7, mood: 0, waterNear: 0, lavaNear: 0 };
     this._time = 0;
     this._muzzleT = 0;
     this._muzzleMax = 0.055;
@@ -178,9 +266,21 @@ export class Vfx {
     this.rr0 = new Float32Array(RG); this.rr1 = new Float32Array(RG);
     this.rcr = new Float32Array(RG); this.rcg = new Float32Array(RG); this.rcb = new Float32Array(RG);
 
+    // 5. Pre-allocated Volumetric Light-Shaft / God-Ray Pool (SoA + 1 InstancedMesh)
+    const SH = B.shafts;
+    this.shMax = SH;
+    this.shCount = 0;
+    this.shpx = new Float32Array(SH); this.shpy = new Float32Array(SH); this.shpz = new Float32Array(SH);
+    this.shw = new Float32Array(SH); this.shh = new Float32Array(SH);
+    this.shtx = new Float32Array(SH); this.shtz = new Float32Array(SH);
+    this.shcr = new Float32Array(SH); this.shcg = new Float32Array(SH); this.shcb = new Float32Array(SH);
+    this.shalpha = new Float32Array(SH); this.shphase = new Float32Array(SH);
+    this._shScore = new Float32Array(SH);
+
     // Build GPU meshes only if scenes were supplied (allows headless Node unit tests too!)
     this.tracerMesh = null;
     this.ringMesh = null;
+    this.shaftMesh = null;
     this.coneMesh = null;
     this.muzzleMesh = null;
     if (water) this._initWaterMeshes(water, B);
@@ -286,6 +386,21 @@ export class Vfx {
     this.coneMesh.visible = false;
     this.coneMesh.renderOrder = 4;
     water.add(this.coneMesh);
+
+    // Volumetric Light Shafts / God-Ray Cards (1 InstancedMesh draw call; bounded compact/full budgets)
+    const shg = makeShaftGeo();
+    this.shColAttr = new T.InstancedBufferAttribute(new Float32Array(B.shafts * 4), 4);
+    this.shPhaseAttr = new T.InstancedBufferAttribute(new Float32Array(B.shafts), 1);
+    shg.setAttribute('aCol', this.shColAttr);
+    shg.setAttribute('aPhase', this.shPhaseAttr);
+    const shMat = mk(SHAFT_VS, SHAFT_FS, {}, {
+      transparent: true, depthWrite: false, depthTest: false, side: T.DoubleSide, blending: T.AdditiveBlending,
+    });
+    this.shaftMesh = new T.InstancedMesh(shg, shMat, B.shafts);
+    this.shaftMesh.frustumCulled = false;
+    this.shaftMesh.visible = false;
+    this.shaftMesh.renderOrder = 4;
+    water.add(this.shaftMesh);
   }
 
   _initGunMeshes(gunScene) {
@@ -345,6 +460,17 @@ export class Vfx {
       this.coneMat.uniforms.uConeK.value = 0.001;
       this.coneMesh.visible = true;
     }
+    if (this.shaftMesh) {
+      this.shaftMesh.count = 1;
+      this.shaftMesh.visible = true;
+      _m4.identity();
+      this.shaftMesh.setMatrixAt(0, _m4);
+      this.shColAttr.setXYZW(0, 1, 0.95, 0.85, 0.005);
+      this.shPhaseAttr.setX(0, 0);
+      this.shaftMesh.instanceMatrix.needsUpdate = true;
+      this.shColAttr.needsUpdate = true;
+      this.shPhaseAttr.needsUpdate = true;
+    }
     if (this.muzzleMesh) {
       this.muzzleMat.uniforms.uFlashK.value = 0.001;
       this.muzzleMesh.visible = true;
@@ -354,6 +480,7 @@ export class Vfx {
   finishPrewarm() {
     if (this.tracerMesh) { this.tracerMesh.count = 0; this.tracerMesh.visible = false; }
     if (this.ringMesh) { this.ringMesh.count = 0; this.ringMesh.visible = false; }
+    if (this.shaftMesh) { this.shaftMesh.count = 0; this.shaftMesh.visible = false; }
     if (this.coneMesh) { this.coneMat.uniforms.uConeK.value = 0; this.coneMesh.visible = false; }
     if (this.muzzleMesh) { this.muzzleMat.uniforms.uFlashK.value = 0; this.muzzleMesh.visible = false; }
   }
@@ -363,6 +490,11 @@ export class Vfx {
     this.kCount = 0;
     this.tCount = 0;
     this.rCount = 0;
+    this.shCount = 0;
+    this._shaftsDirty = false;
+    this._lastRoomRef = null;
+    this._lavaNear = 0;
+    this._waterNear = 0;
     this._muzzleT = 0;
     this.finishPrewarm();
   }
@@ -730,13 +862,27 @@ export class Vfx {
 
   // 2. Lava steam wisps & drifting glowing ember sparks above nearby lava pools
   emitLava(dt, lavaPools, camPos) {
-    if (!lavaPools || !lavaPools.length || !camPos) return;
+    if (!lavaPools || !lavaPools.length || !camPos) { this._lavaNear = 0; return; }
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    const maxR = this.compact ? 26 : 42;
+    let bestProx = 0;
+    for (let p = 0; p < lavaPools.length; p++) {
+      const q = lavaPools[p], b = q.b;
+      const dx = b[0] > cx ? b[0] - cx : cx > b[1] ? cx - b[1] : 0;
+      const dz = b[2] > cz ? b[2] - cz : cz > b[3] ? cz - b[3] : 0;
+      const dy = Math.abs(q.y - cy);
+      if (dy > 20) continue;
+      const d = Math.hypot(dx, dy * 0.65, dz);
+      if (d < 22) {
+        const k = 1 - d / 22;
+        if (k > bestProx) bestProx = k;
+      }
+    }
+    this._lavaNear = bestProx;
     this._lavaAcc += dt * (this.compact ? 11 : 28);
     const steps = this._lavaAcc | 0;
     if (steps <= 0) return;
     this._lavaAcc -= steps;
-    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
-    const maxR = this.compact ? 26 : 42;
     let emitted = 0;
     for (let p = 0; p < lavaPools.length && emitted < steps; p++) {
       const q = lavaPools[p], b = q.b;
@@ -945,10 +1091,165 @@ export class Vfx {
     }
   }
 
-  // 6. Dream sunlit dust motes, Nightmare eerie ash, and Orchard cavern drifting indoor cloud wisps
+  // Set/override one volumetric light shaft slot directly (zero allocations)
+  setLightShaft(idx, x, y, z, width, height, r, g, b, alpha, tiltX = 0, tiltZ = 0, phase = 0) {
+    if (idx < 0 || idx >= this.shMax || !fin(x, y, z)) return;
+    this.shpx[idx] = x; this.shpy[idx] = y; this.shpz[idx] = z;
+    this.shw[idx] = Math.max(0.4, width); this.shh[idx] = Math.max(1.0, height);
+    this.shtx[idx] = tiltX; this.shtz[idx] = tiltZ;
+    this.shcr[idx] = r; this.shcg[idx] = g; this.shcb[idx] = b;
+    this.shalpha[idx] = Math.max(0, Math.min(0.35, alpha));
+    this.shphase[idx] = phase;
+    if (idx >= this.shCount) this.shCount = idx + 1;
+    this._shaftsDirty = true;
+  }
+
+  // Zero-allocation insertion into bounded volumetric light-shaft pool (keeps top shMax scored shafts)
+  _offerShaft(score, x, y, z, width, height, r, g, b, alpha, tiltX, tiltZ, phase) {
+    if (score <= 0 || alpha < 0.004 || !fin(x, y, z)) return;
+    const max = this.shMax;
+    let pos = this.shCount;
+    if (pos >= max) {
+      if (score <= this._shScore[max - 1]) return;
+      pos = max - 1;
+    } else {
+      this.shCount = pos + 1;
+    }
+    while (pos > 0 && score > this._shScore[pos - 1]) {
+      this._shScore[pos] = this._shScore[pos - 1];
+      this.shpx[pos] = this.shpx[pos - 1]; this.shpy[pos] = this.shpy[pos - 1]; this.shpz[pos] = this.shpz[pos - 1];
+      this.shw[pos] = this.shw[pos - 1]; this.shh[pos] = this.shh[pos - 1];
+      this.shtx[pos] = this.shtx[pos - 1]; this.shtz[pos] = this.shtz[pos - 1];
+      this.shcr[pos] = this.shcr[pos - 1]; this.shcg[pos] = this.shcg[pos - 1]; this.shcb[pos] = this.shcb[pos - 1];
+      this.shalpha[pos] = this.shalpha[pos - 1]; this.shphase[pos] = this.shphase[pos - 1];
+      pos--;
+    }
+    this._shScore[pos] = score;
+    this.shpx[pos] = x; this.shpy[pos] = y; this.shpz[pos] = z;
+    this.shw[pos] = width; this.shh[pos] = height;
+    this.shtx[pos] = tiltX; this.shtz[pos] = tiltZ;
+    this.shcr[pos] = r; this.shcg[pos] = g; this.shcb[pos] = b;
+    this.shalpha[pos] = alpha; this.shphase[pos] = phase;
+  }
+
+  // Refresh pool-allocated volumetric light shafts around sunlit openings, bright ceiling panels, and portals (zero GC)
+  syncLightShafts(camPos, inRoom, world, mood = 0, ambientLight = 0.25) {
+    this.shCount = 0;
+    this._shaftsDirty = true;
+    if (!camPos || !fin(camPos[0], camPos[1], camPos[2])) return;
+    const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+    const maxDist = this.compact ? 24 : 38;
+    const maxDist2 = maxDist * maxDist;
+    const moodScale = 1 - Math.max(0, Math.min(1, mood)) * 0.42;
+    const floorHint = inRoom?.b ? inRoom.b[2] : (cy - 6);
+    const isOpenSky = !!(inRoom && (inRoom.garden || inRoom.th === 'sky' || inRoom.th === 'sky-lobby' || inRoom.th === 'inner-court' || inRoom.m?.[2] === 20 || inRoom.m?.[2] === 22));
+
+    // 1. Bright ceiling panels & skylight openings from world layout
+    const panels = world?.l?.w?.panels;
+    if (panels && panels.length) {
+      const minBright = this.compact ? 0.95 : 0.62;
+      for (let i = 0; i < panels.length; i++) {
+        const l = panels[i];
+        if (!l || l[7]) continue;
+        const bright = l[5];
+        if (bright < minBright) continue;
+        const dx = l[0] - cx, dy = l[1] - cy, dz = l[2] - cz;
+        if (dy < -1.5 || dy > 32) continue;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > maxDist2) continue;
+        const dist = Math.sqrt(d2);
+        const w = Math.max(1.2, Math.min(5.2, Math.max(l[3], l[4]) * 1.45));
+        const h = Math.max(2.5, Math.min(22, l[1] - floorHint));
+        const tint = PANEL_TINT[l[6]] || PANEL_TINT[4];
+        const alpha = Math.min(0.11, (0.022 + Math.min(1.6, bright) * 0.032) * (isOpenSky ? 1.35 : 1.0) * moodScale * (this.compact ? 0.72 : 1.0));
+        const score = (bright * 24 + (l[3] + l[4]) * 2.5) / (1 + dist * 0.09);
+        const tilt = isOpenSky ? 0.14 : 0.04;
+        this._offerShaft(
+          score, l[0], l[1] - h, l[2], w, h,
+          tint[0], tint[1], tint[2], alpha, tilt, tilt * 0.6, (l[0] * 0.37 + l[2] * 0.29)
+        );
+      }
+    }
+
+    // 2. Sunlit garden / high sky-vault god-ray anchor when open overhead
+    if (isOpenSky && inRoom?.b && ambientLight > 0.06) {
+      const b = inRoom.b;
+      const rw = b[1] - b[0], rd = b[5] - b[4], rh = Math.min(28, b[3] - b[2]);
+      if (rw > 6 && rd > 6 && rh > 6) {
+        const sx = Math.max(b[0] + 3, Math.min(b[1] - 3, cx + 4));
+        const sz = Math.max(b[4] + 3, Math.min(b[5] - 3, cz + 3));
+        const alpha = Math.min(0.12, 0.068 * moodScale * (this.compact ? 0.7 : 1.0));
+        this._offerShaft(
+          42, sx, b[2], sz, Math.min(6.0, Math.min(rw, rd) * 0.28), rh,
+          1.08, 1.00, 0.84, alpha, 0.18, 0.11, 1.7
+        );
+      }
+    }
+
+    // 3. Portal / sanctum accent shafts around idols & hearts
+    const uses = world?.l?.w?.uses;
+    if (uses && uses.length && !this.compact) {
+      for (let i = 0; i < uses.length; i++) {
+        const u = uses[i];
+        if (!u || (u.kind !== 'heart' && u.kind !== 'idol' && u.kind !== 'elev')) continue;
+        const p = u.p;
+        if (!p) continue;
+        const dx = p[0] - cx, dy = p[1] - cy, dz = p[2] - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > maxDist2) continue;
+        const isHeart = u.kind === 'heart';
+        const isElev = u.kind === 'elev';
+        this._offerShaft(
+          30 / (1 + Math.sqrt(d2) * 0.1), p[0], p[1] - 0.5, p[2],
+          isElev ? 2.8 : 1.6, isElev ? 11 : 6.5,
+          isHeart ? 1.15 : isElev ? 0.75 : 1.1,
+          isHeart ? 0.38 : isElev ? 0.96 : 0.88,
+          isHeart ? 1.45 : isElev ? 1.15 : 0.44,
+          0.062 * moodScale, 0.0, 0.0, i * 1.1
+        );
+      }
+    }
+  }
+
+  // 6. Dream sunlit dust motes, Nightmare eerie ash, live spatial GI driver, volumetric light shafts, and depth-layered atmospheric haze
   emitAtmosphere(dt, camPos, inRoom, mood, ambientLight, world) {
     if (!camPos) return;
     const cx = camPos[0], cy = camPos[1], cz = camPos[2];
+
+    // Live water proximity from active nearest-pool uniforms (zero allocations)
+    let wNear = 0;
+    const uP = PU.uP.value, uPh = PU.uPh.value;
+    for (let i = 0; i < 4; i++) {
+      const p = uP[i];
+      if (p.y <= p.x) continue;
+      const dx = p.x > cx ? p.x - cx : cx > p.y ? cx - p.y : 0;
+      const dz = p.z > cz ? p.z - cz : cz > p.w ? cz - p.w : 0;
+      const dy = Math.abs(uPh[i].x - cy);
+      const d = Math.hypot(dx, dy * 0.7, dz);
+      if (d < 16) {
+        const k = 1 - d / 16;
+        if (k > wNear) wNear = k;
+      }
+    }
+    this._waterNear = wNear;
+
+    // Drive real-time Dual-Hemisphere Multi-Bounce GI uniforms smoothly on every frame (zero GC)
+    const opts = this._giOpts;
+    opts.camY = cy;
+    opts.mood = mood || 0;
+    opts.waterNear = wNear;
+    opts.lavaNear = this._lavaNear;
+    computeRoomGI(inRoom, opts, this._giTmp);
+    const blend = 1 - Math.exp(-Math.min(0.1, Math.max(0.001, dt)) * 3.8);
+    setSpatialGI(this._giTmp, blend);
+
+    // Periodically refresh pool-allocated volumetric light shafts (<= 0.05 ms/frame, zero GC)
+    this._shaftTimer -= dt;
+    if (this._shaftTimer <= 0 || inRoom !== this._lastRoomRef) {
+      this._lastRoomRef = inRoom;
+      this._shaftTimer = this.compact ? 0.55 : 0.35;
+      this.syncLightShafts(camPos, inRoom, world, mood, ambientLight);
+    }
 
     // Sunlit dust motes (Dream mode in lit spaces) / Cold eerie ash (Nightmare mode)
     this._moteAcc += dt * (this.compact ? 4.5 : 13.0);
@@ -978,6 +1279,34 @@ export class Vfx {
             (this._rand() - 0.5) * 0.22, -0.16 - this._rand() * 0.14, (this._rand() - 0.5) * 0.22,
             3.6 + this._rand() * 2.8, 0.04 + this._rand() * 0.035, 0.02,
             0.48, 0.54, 0.62, 0.34, 0, 0.35, 0.24, SK_MOTE, 0
+          );
+        }
+      }
+    }
+
+    // Depth-layered low atmospheric haze in humid pool halls & tall chambers (strictly bounded)
+    if (inRoom?.b && (wNear > 0.25 || this._giTmp.height > 10) && ambientLight > 0.05) {
+      this._hazeAcc += dt * (this.compact ? 0.9 : 2.4);
+      const hSteps = this._hazeAcc | 0;
+      if (hSteps > 0) {
+        this._hazeAcc -= hSteps;
+        const gi = this._giTmp;
+        const b = inRoom.b;
+        const a = this._rand() * 6.283;
+        const rad = 5.5 + this._rand() * (this.compact ? 9.0 : 16.0);
+        const px = Math.max(b[0] + 1.5, Math.min(b[1] - 1.5, cx + Math.cos(a) * rad));
+        const pz = Math.max(b[4] + 1.5, Math.min(b[5] - 1.5, cz + Math.sin(a) * rad));
+        const py = b[2] + 0.8 + this._rand() * Math.min(4.5, gi.height * 0.45);
+        if (!world || !world.at(px, py, pz)) {
+          this._spawnSoft(
+            px, py, pz,
+            (this._rand() - 0.5) * 0.22, 0.03 + this._rand() * 0.05, (this._rand() - 0.5) * 0.22,
+            5.5 + this._rand() * 4.5, 2.0 + this._rand() * 1.4, 3.8 + this._rand() * 2.0,
+            gi.ground[0] * 0.55 + gi.sky[0] * 0.30,
+            gi.ground[1] * 0.55 + gi.sky[1] * 0.30,
+            gi.ground[2] * 0.55 + gi.sky[2] * 0.30,
+            (this.compact ? 0.042 : 0.058) * (1 - mood * 0.3),
+            0, 0.14, 0.10, SK_CLOUD, 0
           );
         }
       }
@@ -1041,7 +1370,8 @@ export class Vfx {
         continue;
       }
       this.sage[i] = age;
-      const damp = Math.exp(-this.sdrag[i] * h);
+      const dh = this.sdrag[i] * h;
+      const damp = dh <= 0.0001 ? 1.0 : 1.0 / (1.0 + dh + 0.5 * dh * dh);
       const tb = this.sturb[i];
       let vx = this.svx[i] * damp;
       let vy = (this.svy[i] - this.sgrav[i] * h) * damp;
@@ -1220,6 +1550,30 @@ export class Vfx {
         this.rColAttr.clearUpdateRanges(); this.rColAttr.addUpdateRange(0, n * 4); this.rColAttr.needsUpdate = true;
       }
     }
+
+    // Update volumetric light-shaft InstancedMesh only when changed (zero-GC, < 0.05 ms/frame)
+    if (this.shaftMesh && this._shaftsDirty) {
+      this._shaftsDirty = false;
+      const n = this.shCount;
+      this.shaftMesh.count = n;
+      this.shaftMesh.visible = n > 0;
+      if (n > 0) {
+        for (let i = 0; i < n; i++) {
+          _v1.set(this.shpx[i], this.shpy[i], this.shpz[i]);
+          _eu.set(this.shtx[i], 0, this.shtz[i]);
+          _q1.setFromEuler(_eu);
+          _v3.set(this.shw[i], this.shh[i], this.shw[i]);
+          _m4.compose(_v1, _q1, _v3);
+          this.shaftMesh.setMatrixAt(i, _m4);
+          this.shColAttr.setXYZW(i, this.shcr[i], this.shcg[i], this.shcb[i], this.shalpha[i]);
+          this.shPhaseAttr.setX(i, this.shphase[i]);
+        }
+        const im = this.shaftMesh.instanceMatrix;
+        im.clearUpdateRanges(); im.addUpdateRange(0, n * 16); im.needsUpdate = true;
+        this.shColAttr.clearUpdateRanges(); this.shColAttr.addUpdateRange(0, n * 4); this.shColAttr.needsUpdate = true;
+        this.shPhaseAttr.clearUpdateRanges(); this.shPhaseAttr.addUpdateRange(0, n); this.shPhaseAttr.needsUpdate = true;
+      }
+    }
   }
 
   // Update volumetric flashlight cone transform & subtle halo strength for current viewport
@@ -1273,6 +1627,7 @@ export class Vfx {
       sparks: this.kCount, sparksMax: this.kMax,
       tracers: this.tCount, tracersMax: this.tMax,
       rings: this.rCount, ringsMax: this.rMax,
+      shafts: this.shCount, shaftsMax: this.shMax,
       compact: this.compact,
       weak: this.weak,
     };

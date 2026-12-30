@@ -97,6 +97,22 @@ pub fn bv_bubble_wobble_impl(age: f64, phase: f64) -> f64 {
     0.096 * std.f64.sin(5.2 * t + p) + 0.038 * std.f64.sin(9.7 * t + 0.67 * p)
 }
 
+// Fused horizontal velocity step: drag + optional bubble wobble or turbulence drift in 1 WASM call.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+pub fn bv_particle_step_horiz_impl(
+    velocity: f64, drag: f64, age: f64, phase: f64, turbulence: f64, bubble: i32, dt: f64
+) -> f64 {
+    if bubble != 0i32 {
+        return bv_bubble_wobble_impl(age, phase)
+    }
+    let v = bv_particle_step_impl(velocity, 0.0, drag, dt)
+    let turb = coord(turbulence)
+    if turb == 0.0 {
+        return v
+    }
+    bv_particle_drift_impl(v, age, phase, turb, dt)
+}
+
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 pub fn bv_particle_drift_impl(velocity: f64, age: f64, phase: f64, turbulence: f64, dt: f64) -> f64 {
     coord(velocity) + frame(dt) * coord(turbulence) * std.f64.sin(coord(age) * 2.1 + coord(phase))
@@ -202,4 +218,11 @@ pub fn bv_particle_fade(mode: i32, age: f64, life: f64, phase: f64) -> f64 {
 @export("bv_particle_size")
 pub fn bv_particle_size(start: f64, end: f64, age: f64, life: f64, ring: i32) -> f64 {
     bv_particle_size_impl(start, end, age, life, ring)
+}
+
+@export("bv_particle_step_horiz")
+pub fn bv_particle_step_horiz(
+    velocity: f64, drag: f64, age: f64, phase: f64, turbulence: f64, bubble: i32, dt: f64
+) -> f64 {
+    bv_particle_step_horiz_impl(velocity, drag, age, phase, turbulence, bubble, dt)
 }

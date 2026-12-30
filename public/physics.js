@@ -5,23 +5,134 @@ const CELL = .5; export let slides = []; export const setSlides = s => slides = 
 // that leaves the ground at 4.45 m/s, as an athlete's does, which here is 1.6 m high and a second and a half long
 export const G = 6.2, JUMP = 4.45, SPEED = 3.4, RUN = 1.88, HW = 0.24, TALL = 1.7, DUCK = 0.85, CRAWL = .44, RIDE = R - 0.12;
 export const COYOTE_TIME = 0.11, JUMP_BUFFER_TIME = 0.12, MANTLE_MIN = 0.45, MANTLE_MAX = 1.35, STEP_SMOOTH_DECAY = 14;
+
+const GRID_CELL = 16;
+const gridKey = (gx, gz) => (gx + 4096) * 8192 + (gz + 4096);
+function buildXZGrid(items, getBox, pad = 0) {
+  const m = new Map();
+  if (!items || !items.length) return m;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const b = getBox(it);
+    if (!b) continue;
+    const x0 = Math.floor((b[0] - pad) / GRID_CELL), x1 = Math.floor((b[1] + pad) / GRID_CELL);
+    const z0 = Math.floor((b[2] - pad) / GRID_CELL), z1 = Math.floor((b[3] + pad) / GRID_CELL);
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const k = gridKey(gx, gz);
+        let arr = m.get(k);
+        if (!arr) m.set(k, arr = []);
+        arr.push(it);
+      }
+    }
+  }
+  return m;
+}
+const _waterBox = q => (q && q.k === 0 ? q.b : null);
+const _climbBox = c => (c ? [c[0], c[1], c[4], c[5]] : null);
+const _voidBox = v => (v ? v.b : null);
+const _softBox = s => (s ? [s[0], s[1], s[2], s[3]] : null);
+
 export class World {
-  constructor(layout) { this.l = layout; this.dyn = []; this._rayHit = { t: 0, n: [0, 1, 0], c: null, m: 0 }; this._rayCell = [0, 0, 0]; }
+  constructor(layout) {
+    this.l = layout;
+    this.dyn = [];
+    this._rayHit = { t: 0, n: [0, 1, 0], c: null, m: 0 };
+    this._rayCell = [0, 0, 0];
+    this._wRef = null; this._wLen = -1; this._wGrid = null;
+    this._cRef = null; this._cLen = -1; this._cGrid = null;
+    this._vRef = null; this._vLen = -1; this._vGrid = null;
+    this._sRef = null; this._sLen = -1; this._sGrid = null;
+  }
   cell(x, y, z) { return this.l.cell(x, y, z); }
   at(x, y, z) { const c = this.cell(Math.floor(x/CELL), Math.floor(y/CELL), Math.floor(z/CELL)); return c !== 0 && c !== 255; }
   box(x0, y0, z0, x1, y1, z1) {
     const e = 1e-4, f = Math.floor;
-    for (let y = f((y0+e)/CELL); y <= f((y1-e)/CELL); y++) for (let z = f((z0+e)/CELL); z <= f((z1-e)/CELL); z++) for (let x = f((x0+e)/CELL); x <= f((x1-e)/CELL); x++) { const c = this.cell(x, y, z); if (c !== 0 && c !== 255) return true; }
-    for (const b of this.dyn) if (x1 > b.x[0]+e && x0 < b.x[1]-e && y1 > b.y[0]+e && y0 < b.y[1]-e && z1 > b.z[0]+e && z0 < b.z[1]-e) return true;
+    const iy0 = f((y0+e)/CELL), iy1 = f((y1-e)/CELL);
+    const iz0 = f((z0+e)/CELL), iz1 = f((z1-e)/CELL);
+    const ix0 = f((x0+e)/CELL), ix1 = f((x1-e)/CELL);
+    for (let y = iy0; y <= iy1; y++) for (let z = iz0; z <= iz1; z++) for (let x = ix0; x <= ix1; x++) {
+      const c = this.cell(x, y, z);
+      if (c !== 0 && c !== 255) return true;
+    }
+    const dyn = this.dyn;
+    for (let i = 0; i < dyn.length; i++) {
+      const b = dyn[i];
+      if (x1 > b.x[0]+e && x0 < b.x[1]-e && y1 > b.y[0]+e && y0 < b.y[1]-e && z1 > b.z[0]+e && z0 < b.z[1]-e) return true;
+    }
     return false;
   }
-  // deep water at the bottom of a shaft: a long fall ends in it and you walk away
-  soft(p) { for (const s of this.l.w?.soft || []) if (p[0] > s[0] && p[0] < s[1] && p[2] > s[2] && p[2] < s[3] && Math.abs(p[1]-s[4]) < 4) return true; return false; }
-  // The foot of a deep shaft leads to another pool on this floor.
-  gone(p) { for (const v of this.l.w?.voids || []) { const b = v.b; if (p[1] < v.y && p[1] > v.y-60 && p[0] > b[0] && p[0] < b[1] && p[2] > b[2] && p[2] < b[3]) return true; } return false; }
-  hit(p, h) {
+  hitXYZ(x, y, z, h) {
     const r = h <= CRAWL ? .17 : h === DUCK ? .20 : HW;
-    return this.box(p[0]-r, p[1], p[2]-r, p[0]+r, p[1]+h, p[2]+r);
+    return this.box(x - r, y, z - r, x + r, y + h, z + r);
+  }
+  waterSurfaceAt(x, y, z) {
+    const arr = this.l.w?.water;
+    if (!arr || !arr.length) return null;
+    if (this._wRef !== arr || this._wLen !== arr.length) {
+      this._wGrid = buildXZGrid(arr, _waterBox, 0);
+      this._wRef = arr; this._wLen = arr.length;
+    }
+    const bucket = this._wGrid.get(gridKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)));
+    if (!bucket) return null;
+    let waterY = null;
+    for (let i = 0; i < bucket.length; i++) {
+      const q = bucket[i];
+      if (x > q.b[0] && x < q.b[1] && z > q.b[2] && z < q.b[3] && y < q.y - .12 && y > q.y - 5.0) {
+        if (waterY === null || q.y > waterY) waterY = q.y;
+      }
+    }
+    return waterY;
+  }
+  climbAt(x, y, z, pad) {
+    const arr = this.l.w?.climb;
+    if (!arr || !arr.length) return null;
+    if (this._cRef !== arr || this._cLen !== arr.length) {
+      this._cGrid = buildXZGrid(arr, _climbBox, 0.5);
+      this._cRef = arr; this._cLen = arr.length;
+    }
+    const bucket = this._cGrid.get(gridKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)));
+    if (!bucket) return null;
+    for (let i = 0; i < bucket.length; i++) {
+      const c = bucket[i];
+      if (x > c[0]-pad && x < c[1]+pad && y > c[2]-.15 && y < c[3]+.12 && z > c[4]-pad && z < c[5]+pad) return c;
+    }
+    return null;
+  }
+  // deep water at the bottom of a shaft: a long fall ends in it and you walk away
+  soft(p) {
+    const arr = this.l.w?.soft;
+    if (!arr || !arr.length) return false;
+    if (this._sRef !== arr || this._sLen !== arr.length) {
+      this._sGrid = buildXZGrid(arr, _softBox, 0);
+      this._sRef = arr; this._sLen = arr.length;
+    }
+    const bucket = this._sGrid.get(gridKey(Math.floor(p[0] / GRID_CELL), Math.floor(p[2] / GRID_CELL)));
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i++) {
+      const s = bucket[i];
+      if (p[0] > s[0] && p[0] < s[1] && p[2] > s[2] && p[2] < s[3] && Math.abs(p[1]-s[4]) < 4) return true;
+    }
+    return false;
+  }
+  // The foot of a deep shaft leads to another pool on this floor.
+  gone(p) {
+    const arr = this.l.w?.voids;
+    if (!arr || !arr.length) return false;
+    if (this._vRef !== arr || this._vLen !== arr.length) {
+      this._vGrid = buildXZGrid(arr, _voidBox, 0);
+      this._vRef = arr; this._vLen = arr.length;
+    }
+    const bucket = this._vGrid.get(gridKey(Math.floor(p[0] / GRID_CELL), Math.floor(p[2] / GRID_CELL)));
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i++) {
+      const v = bucket[i], b = v.b;
+      if (p[1] < v.y && p[1] > v.y-60 && p[0] > b[0] && p[0] < b[1] && p[2] > b[2] && p[2] < b[3]) return true;
+    }
+    return false;
+  }
+  hit(p, h) {
+    return this.hitXYZ(p[0], p[1], p[2], h);
   }
   poolExit(p, level) {
     const data = this.l.w, water = data.water || [], zones = data.zones || [];
@@ -35,7 +146,7 @@ export class World {
       if (Math.hypot(x-p[0],z-p[2]) < 12 || b[1]-b[0] < 2 || b[3]-b[2] < 2) continue;
       const q = [x, y+.25, z];
       tries++;
-      if (this.gone(q) || this.hit(q,TALL) || !this.box(x-.1,y-3,z-.1,x+.1,q[1],z+.1)) continue;
+      if (this.gone(q) || this.hitXYZ(x, y+.25, z, TALL) || !this.box(x-.1,y-3,z-.1,x+.1,q[1],z+.1)) continue;
       if (water.some(w => w.k === 1 && x > w.b[0] && x < w.b[1] && z > w.b[2] && z < w.b[3] && Math.abs(y-w.y) < 4)) continue;
       return q;
     }
@@ -109,24 +220,68 @@ export class World {
   }
 }
 export const newBody = p => ({ p: [...p], v: [0,0,0], h: TALL, ground: false, duck: false, sl: null, cool: 0, burn: 0, ext: [0,0], coyote: 0, jumpBuf: 0, stepSmooth: 0, mantled: false, coyoteJump: false, bufferedJump: false, _mantleT: 0, _mantleY: null });
-const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const GR = G; // the same pull in a pipe
-export function frame(S, s) {
-  const f = Math.max(0, Math.min(S.n - 1.001, s*2)), i = Math.floor(f), t = f - i, m = (A) => [0,1,2].map(k => A[i][k] + (A[i+1][k]-A[i][k])*t);
-  return { C: m(S.C), T: m(S.T), B: m(S.B), N: m(S.N), open: S.open[i], i };
+
+// Module-level zero-allocation scratch buffers for 60Hz/120Hz step()
+const _d = [0, 0, 0];
+const _slipOffs = [0, 0, 0.12, -0.12, 0.3, -0.3];
+const _stepUps = [0.26, 0.52];
+const _fCur = { C: [0, 0, 0], T: [0, 0, 0], B: [0, 0, 0], N: [0, 0, 0], open: false, i: 0 };
+const _fNxt = { C: [0, 0, 0], T: [0, 0, 0], B: [0, 0, 0], N: [0, 0, 0], open: false, i: 0 };
+
+function _frameInto(S, s, out) {
+  const f = Math.max(0, Math.min(S.n - 1.001, s * 2)), i = Math.floor(f), t = f - i;
+  const C0 = S.C[i], C1 = S.C[i+1], T0 = S.T[i], T1 = S.T[i+1], B0 = S.B[i], B1 = S.B[i+1], N0 = S.N[i], N1 = S.N[i+1];
+  out.C[0] = C0[0] + (C1[0]-C0[0])*t; out.C[1] = C0[1] + (C1[1]-C0[1])*t; out.C[2] = C0[2] + (C1[2]-C0[2])*t;
+  out.T[0] = T0[0] + (T1[0]-T0[0])*t; out.T[1] = T0[1] + (T1[1]-T0[1])*t; out.T[2] = T0[2] + (T1[2]-T0[2])*t;
+  out.B[0] = B0[0] + (B1[0]-B0[0])*t; out.B[1] = B0[1] + (B1[1]-B0[1])*t; out.B[2] = B0[2] + (B1[2]-B0[2])*t;
+  out.N[0] = N0[0] + (N1[0]-N0[0])*t; out.N[1] = N0[1] + (N1[1]-N0[1])*t; out.N[2] = N0[2] + (N1[2]-N0[2])*t;
+  out.open = S.open[i]; out.i = i;
+  return out;
 }
-export function onSlide(F, th, h) { const r = RIDE - h, s = Math.sin(th)*r, c = -Math.cos(th)*r; return [0,1,2].map(k => F.C[k] + F.B[k]*s + F.N[k]*c); }
+export function frame(S, s) {
+  const f = Math.max(0, Math.min(S.n - 1.001, s*2)), i = Math.floor(f), t = f - i;
+  const C0 = S.C[i], C1 = S.C[i+1], T0 = S.T[i], T1 = S.T[i+1], B0 = S.B[i], B1 = S.B[i+1], N0 = S.N[i], N1 = S.N[i+1];
+  return {
+    C: [C0[0]+(C1[0]-C0[0])*t, C0[1]+(C1[1]-C0[1])*t, C0[2]+(C1[2]-C0[2])*t],
+    T: [T0[0]+(T1[0]-T0[0])*t, T0[1]+(T1[1]-T0[1])*t, T0[2]+(T1[2]-T0[2])*t],
+    B: [B0[0]+(B1[0]-B0[0])*t, B0[1]+(B1[1]-B0[1])*t, B0[2]+(B1[2]-B0[2])*t],
+    N: [N0[0]+(N1[0]-N0[0])*t, N0[1]+(N1[1]-N0[1])*t, N0[2]+(N1[2]-N0[2])*t],
+    open: S.open[i], i,
+  };
+}
+export function onSlide(F, th, h) {
+  const r = RIDE - h, s = Math.sin(th)*r, c = -Math.cos(th)*r;
+  return [F.C[0] + F.B[0]*s + F.N[0]*c, F.C[1] + F.B[1]*s + F.N[1]*c, F.C[2] + F.B[2]*s + F.N[2]*c];
+}
 function capture(b) {
-  for (let k = 0; k < slides.length; k++) { const S = slides[k];
-    if (S.bb.some((q, j) => b.p[j] < q[0] || b.p[j] > q[1])) continue;
-    let best = 1e9, bi = 0; for (let i = 0; i < S.n; i++) { const c = S.C[i], d = (c[0]-b.p[0])**2 + (c[1]-b.p[1])**2 + (c[2]-b.p[2])**2; if (d < best) { best = d; bi = i; } }
+  const px = b.p[0], py = b.p[1], pz = b.p[2];
+  for (let k = 0; k < slides.length; k++) {
+    const S = slides[k], bb = S.bb;
+    if (px < bb[0][0] || px > bb[0][1] || py < bb[1][0] || py > bb[1][1] || pz < bb[2][0] || pz > bb[2][1]) continue;
+    let best = 1e9, bi = 0;
+    const SC = S.C;
+    for (let i = 0; i < S.n; i++) {
+      const c = SC[i], dx = c[0]-px, dy = c[1]-py, dz = c[2]-pz;
+      const d = dx*dx + dy*dy + dz*dz;
+      if (d < best) { best = d; bi = i; }
+    }
     if (bi > S.n - 4) continue;
-    const r = [0,1,2].map(j => b.p[j] - S.C[bi][j]), a = dot(r, S.B[bi]), n = dot(r, S.N[bi]), t = dot(r, S.T[bi]);
+    const c = SC[bi], B = S.B[bi], N = S.N[bi], T = S.T[bi];
+    const rx = px - c[0], ry = py - c[1], rz = pz - c[2];
+    const a = rx*B[0] + ry*B[1] + rz*B[2];
+    const n = rx*N[0] + ry*N[1] + rz*N[2];
+    const t = rx*T[0] + ry*T[1] + rz*T[2];
     if (bi === 0 && t < 0) continue;
-    const q = Math.hypot(a, n); if (n > 0.3 || q > R + 0.7 || (S.open[bi] && q < RIDE - 0.55 && b.v[1] < 0 && b.v[1] > -30 && q < 0.9)) continue;
+    const q = Math.hypot(a, n);
+    if (n > 0.3 || q > R + 0.7 || (S.open[bi] && q < RIDE - 0.55 && b.v[1] < 0 && b.v[1] > -30 && q < 0.9)) continue;
     if (S.open[bi] && b.v[1] > 1) continue;
     if (q < RIDE - 0.75) continue;
-    b.sl = { k, s: bi*0.5 + Math.max(0, t), th: Math.atan2(a, -n), w: dot(b.v, S.B[bi])/R, v: Math.max(1.6, dot(b.v, S.T[bi])), h: 0, vh: 0 }; b.duck = false; return true;
+    const vw = (b.v[0]*B[0] + b.v[1]*B[1] + b.v[2]*B[2]) / R;
+    const vt = b.v[0]*T[0] + b.v[1]*T[1] + b.v[2]*T[2];
+    b.sl = { k, s: bi*0.5 + Math.max(0, t), th: Math.atan2(a, -n), w: vw, v: Math.max(1.6, vt), h: 0, vh: 0 };
+    b.duck = false;
+    return true;
   }
   return false;
 }
@@ -144,22 +299,33 @@ export function step(b, inp, dt, w) {
   const sn = Math.sin(inp.yaw), cs = Math.cos(inp.yaw);
   if (b.sl) {
     b.coyote = 0; b.jumpBuf = 0; b.stepSmooth = 0; b._mantleT = 0; b._mantleY = null;
-    const q = b.sl, S = slides[q.k], F = frame(S, q.s), nx = frame(S, q.s + 1), steep = -F.T[1];
-    // a body on a wet pipe: gravity down the slope, a little rubbing that grows where a bend presses you to the wall, air and water that hold you back with the square of the speed, and the stream, which carries you on where it is nearly level
-    const ice = S.kind === 'ice', turn = Math.hypot(...[0,1,2].map(k => nx.T[k]-F.T[k])), press = GR*Math.sqrt(Math.max(0, 1-steep*steep)) + q.v*q.v*turn, dir = Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0, flow = ice ? 0 : 2.6;
+    const q = b.sl, S = slides[q.k], F = _frameInto(S, q.s, _fCur), nx = _frameInto(S, q.s + 1, _fNxt), steep = -F.T[1];
+    const dtx = nx.T[0]-F.T[0], dty = nx.T[1]-F.T[1], dtz = nx.T[2]-F.T[2];
+    const ice = S.kind === 'ice', turn = Math.hypot(dtx, dty, dtz), press = GR*Math.sqrt(Math.max(0, 1-steep*steep)) + q.v*q.v*turn, dir = Math.abs(cs*F.T[2] + sn*F.T[0]) > 0.3 ? Math.sign(cs*F.T[2] + sn*F.T[0]) : 0, flow = ice ? 0 : 2.6;
     q.v += (GR*steep - press*(ice ? .02 : .05) - (ice ? .013 : .036)*q.v*q.v + inp.mz*.9*dir + (q.v < flow ? (flow-q.v)*2.2 : 0)) * dt; q.v = Math.max(ice ? 2.4 : 1.4, Math.min(20, q.v));
-    // swing up the wall in bends, steer with the stick (relative to where you look)
-    const bend = dot([nx.T[0]-F.T[0], nx.T[1]-F.T[1], nx.T[2]-F.T[2]], F.B), wx = -cs*inp.mx + sn*inp.mz*0.4, wz = sn*inp.mx + cs*inp.mz*0.4;
+    const bend = dtx*F.B[0] + dty*F.B[1] + dtz*F.B[2], wx = -cs*inp.mx + sn*inp.mz*0.4, wz = sn*inp.mx + cs*inp.mz*0.4;
     const steer = Math.max(-1, Math.min(1, wx*F.B[0] + wz*F.B[2]));
     q.w += (-GR/R*Math.sin(q.th) - bend*q.v*q.v/R + steer*5.4) * dt; q.w *= Math.exp(-1.3*dt); q.th += q.w*dt;
     if (q.h > 0 || q.vh > 0) { q.vh -= G*dt; q.h = Math.max(0, q.h + q.vh*dt); if (q.h === 0) q.vh = 0; if (q.h > 1.5) { q.h = 1.5; q.vh = 0; } }
     if (F.open) { const lim = 1.42; if (Math.abs(q.th) > lim) { q.th = lim*Math.sign(q.th); if (q.w*q.th > 0) q.w *= -0.3; } }
-    q.s += q.v*dt; b.p = onSlide(F, q.th, q.h); b.v = [0,1,2].map(k => F.T[k]*q.v); b.ground = q.h === 0; b.h = TALL;
-    for (const o of S.obs) { const ds = q.s - o.s; if (ds < -.9 || ds > .5) continue; const a = obsAngle(o, inp.t || 0); if (o.t === 'saw' ? Math.abs(q.th - a) < .40 && q.h < .95 && Math.abs(ds) < .55 : o.a*q.th > -.10 && Math.abs(ds) < .4) { b.die = o.t; return; } }
+    q.s += q.v*dt;
+    const rad = RIDE - q.h, sth = Math.sin(q.th)*rad, cth = -Math.cos(q.th)*rad;
+    b.p[0] = F.C[0] + F.B[0]*sth + F.N[0]*cth;
+    b.p[1] = F.C[1] + F.B[1]*sth + F.N[1]*cth;
+    b.p[2] = F.C[2] + F.B[2]*sth + F.N[2]*cth;
+    b.v[0] = F.T[0]*q.v; b.v[1] = F.T[1]*q.v; b.v[2] = F.T[2]*q.v;
+    b.ground = q.h === 0; b.h = TALL;
+    for (let oi = 0; oi < S.obs.length; oi++) { const o = S.obs[oi], ds = q.s - o.s; if (ds < -.9 || ds > .5) continue; const a = obsAngle(o, inp.t || 0); if (o.t === 'saw' ? Math.abs(q.th - a) < .40 && q.h < .95 && Math.abs(ds) < .55 : o.a*q.th > -.10 && Math.abs(ds) < .4) { b.die = o.t; return; } }
     if (inp.jump) { b.hop = true;
-      if (F.open) { b.v = [0,1,2].map(k => F.T[k]*q.v*0.75 + F.B[k]*(steer*6.5 + q.w*0.8)); b.v[1] = Math.max(b.v[1], 0) + JUMP; b.p[1] += 0.3; b.sl = null; b.cool = 0.35; b.ground = false; return; }
+      if (F.open) {
+        const lat = steer*6.5 + q.w*0.8;
+        b.v[0] = F.T[0]*q.v*0.75 + F.B[0]*lat;
+        b.v[1] = Math.max(F.T[1]*q.v*0.75 + F.B[1]*lat, 0) + JUMP;
+        b.v[2] = F.T[2]*q.v*0.75 + F.B[2]*lat;
+        b.p[1] += 0.3; b.sl = null; b.cool = 0.35; b.ground = false; return;
+      }
       if (q.h === 0) { q.vh = 4.1; q.h = 0.01; } }
-    if (q.s >= S.len - 0.3) { b.v = [0,1,2].map(k => F.T[k]*q.v); b.v[1] += .5; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
+    if (q.s >= S.len - 0.3) { b.v[0] = F.T[0]*q.v; b.v[1] = F.T[1]*q.v + .5; b.v[2] = F.T[2]*q.v; b.sl = null; b.cool = 0.8; b.ground = false; b.shot = true; }
     return;
   }
   // Crouch before moving, then unfold in stages only when the wider box fits.
@@ -179,13 +345,7 @@ export function step(b, inp, dt, w) {
     b.coyote = Math.max(0, (b.coyote || 0) - dt);
   }
   b.fly = b.wall = b.kicked = b.swim = false;
-  let waterY = null;
-  for (const q of w.l.w?.water || []) {
-    if (q.k !== 0) continue;
-    if (b.p[0] > q.b[0] && b.p[0] < q.b[1] && b.p[2] > q.b[2] && b.p[2] < q.b[3] && b.p[1] < q.y - .12 && b.p[1] > q.y - 5.0) {
-      if (waterY === null || q.y > waterY) waterY = q.y;
-    }
-  }
+  const waterY = w.waterSurfaceAt(b.p[0], b.p[1], b.p[2]);
   const sub = waterY !== null ? waterY - b.p[1] : 0;
   const swimming = sub > .55;
   const headSub = waterY !== null && b.p[1] + b.h - .18 < waterY - .04;
@@ -193,21 +353,18 @@ export function step(b, inp, dt, w) {
   b.wasHeadSub = headSub;
   if (swimming) {
     b.swim = true; b.ground = false; b.coyote = 0; b.jumpBuf = 0; b._mantleT = 0; b._mantleY = null;
-    // Buoyant water drag and comfortable treading/swimming control
     const wSp = SPEED * (inp.run ? 1.18 : 0.82);
     const wx = (sn * inp.mz - cs * inp.mx) * k * wSp, wz = (cs * inp.mz + sn * inp.mx) * k * wSp;
     const wf = 1 - Math.exp(-5.2 * dt);
     b.v[0] += (wx - b.v[0]) * wf; b.v[2] += (wz - b.v[2]) * wf;
     if (inp.hold) {
       b.v[1] = Math.min(3.1, b.v[1] + 10.5 * dt);
-      // Clean ledge hop when swimming up right at the edge of a pool
-      if (sub < 1.15 && inp.mz > .25 && w.hit([b.p[0]+sn*.34, b.p[1]+.2, b.p[2]+cs*.34], .9) && !w.hit([b.p[0]+sn*.34, waterY+.12, b.p[2]+cs*.34], TALL)) {
+      if (sub < 1.15 && inp.mz > .25 && w.hitXYZ(b.p[0]+sn*.34, b.p[1]+.2, b.p[2]+cs*.34, .9) && !w.hitXYZ(b.p[0]+sn*.34, waterY+.12, b.p[2]+cs*.34, TALL)) {
         b.v[1] = Math.max(b.v[1], JUMP * .95); b.hop = true;
       }
     } else if (inp.duck) {
       b.v[1] = Math.max(-2.1, b.v[1] - 6.5 * dt);
     } else {
-      // Gentle buoyancy settles near chest/shoulder depth so the player floats naturally
       const targetVy = Math.max(-1.6, Math.min(1.6, (sub - 1.12) * 2.4));
       b.v[1] += (targetVy - b.v[1]) * (1 - Math.exp(-4.5 * dt));
     }
@@ -223,7 +380,7 @@ export function step(b, inp, dt, w) {
     }
   } else {
     b.jumpBuf = Math.max(0, (b.jumpBuf || 0) - dt);
-    const hasHeadroom = !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h);
+    const hasHeadroom = !w.hitXYZ(b.p[0], b.p[1]+0.2, b.p[2], b.h);
     const wasGrounded = b.ground;
     const canCoyote = !wasGrounded && (b.coyote || 0) > 0;
     if ((wasGrounded || canCoyote) && (inp.jump || b.jumpBuf > 0) && hasHeadroom) {
@@ -232,7 +389,6 @@ export function step(b, inp, dt, w) {
       b.coyoteJump = canCoyote; b.bufferedJump = fromBuf;
       b.coyote = 0; b.jumpBuf = 0;
     } else if (!b.ground && !b.hop && inp.jump) {
-      // If falling within the pre-landing jump buffer window above a solid floor, buffer the jump rather than triggering an unintended air-kick.
       const fallDist = b.v[1] <= 0
         ? Math.min(1.3, Math.max(0.22, (-b.v[1]) * JUMP_BUFFER_TIME + 0.5 * G * JUMP_BUFFER_TIME * JUMP_BUFFER_TIME))
         : 0;
@@ -242,7 +398,7 @@ export function step(b, inp, dt, w) {
       } else if (!b.duck && (can & 1) && b.again > 0) {
         b.again = 0; b.v[1] = JUMP*1.02; b.hop = b.twice = true; b.jumpBuf = 0;
       } else if (!b.duck && b.kicks > 0) {
-        const near = w.hit([b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32], .8);
+        const near = w.hitXYZ(b.p[0]+sn*.32, b.p[1]+.3, b.p[2]+cs*.32, .8);
         const power = near ? -5.8 : 8.5;
         b.v[0] = sn*power; b.v[2] = cs*power;
         b.v[1] = Math.max(b.v[1], near ? JUMP : 1.5);
@@ -253,18 +409,17 @@ export function step(b, inp, dt, w) {
     } else if (inp.jump) {
       b.jumpBuf = JUMP_BUFFER_TIME;
     }
-    // Hold jump into a wall for a short scramble. A climbing pickup extends reach.
     if (!b.duck && !b.kicked && inp.hold && inp.mz > .3 && b.grip > 0 &&
-        w.hit([b.p[0]+sn*.30, b.p[1]+.5, b.p[2]+cs*.30], .6) &&
-        !w.hit([b.p[0], b.p[1]+.1, b.p[2]], b.h)) {
+        w.hitXYZ(b.p[0]+sn*.30, b.p[1]+.5, b.p[2]+cs*.30, .6) &&
+        !w.hitXYZ(b.p[0], b.p[1]+.1, b.p[2], b.h)) {
       b.wall = true; b.ground = false; b.grip -= dt; b.v[1] = Math.max(b.v[1], 2.9);
     }
     if (!b.wall && can & 8 && inp.hold && !b.ground && (b.fuel ?? 0) > 0 && b.v[1] < 4.2 && !b.hop) { b.fly = true; b.fuel -= dt; b.v[1] += (G+9)*dt; }
     b.v[1] = Math.max(-28, b.v[1] - G*dt);
   }
-  // a ladder: walk at it (or hold jump) to climb smoothly, back off/duck to descend, stand still to hold on
   const pad = HW + .12;
-  const rung = !b.hop && (w.l.w?.climb || []).find(c => b.p[0] > c[0]-pad && b.p[0] < c[1]+pad && b.p[1] > c[2]-.15 && b.p[1] < c[3]+.12 && b.p[2] > c[4]-pad && b.p[2] < c[5]+pad); b.climb = !!rung;
+  const rung = !b.hop ? w.climbAt(b.p[0], b.p[1], b.p[2], pad) : null;
+  b.climb = !!rung;
   if (rung) {
     b.coyote = 0; b.jumpBuf = 0; b._mantleT = 0; b._mantleY = null;
     const at = (rung[6] === 0 ? tx : tz)*rung[7]/sp;
@@ -273,7 +428,6 @@ export function step(b, inp, dt, w) {
     const ax = rung[6] === 0 ? 0 : 2, sideAx = 2 - ax;
     if (up) {
       b.v[1] = 2.65; b.ground = false;
-      // Smooth top-of-ladder dismount onto the upper landing; otherwise stay planted on the rungs
       if (b.p[1] >= rung[3] - .48) {
         b.v[ax] = rung[7] * 2.4;
       } else {
@@ -290,113 +444,145 @@ export function step(b, inp, dt, w) {
       if (b.rungT >= .34) { b.rungT -= .34; b.ladderStep = true; }
     }
   }
-  const n = Math.max(1, Math.ceil(Math.hypot(...b.v)*dt/0.25)), d = b.v.map(v => v*dt/n);
+  const n = Math.max(1, Math.ceil(Math.hypot(b.v[0], b.v[1], b.v[2])*dt/0.25));
+  const invN = dt / n;
+  _d[0] = b.v[0]*invN; _d[1] = b.v[1]*invN; _d[2] = b.v[2]*invN;
+  const bp = b.p;
   for (let i = 0; i < n; i++) {
-    for (const ax of [0, 2]) {
-      const q = [...b.p]; q[ax] += d[ax]; if (!d[ax]) continue;
-      if (!w.hit(q, b.h)) { b.p = q; continue; }
+    for (let ai = 0; ai < 2; ai++) {
+      const ax = ai === 0 ? 0 : 2;
+      const dax = _d[ax];
+      if (!dax) continue;
+      const qx = ax === 0 ? bp[0] + dax : bp[0];
+      const qy = bp[1];
+      const qz = ax === 2 ? bp[2] + dax : bp[2];
+      if (!w.hitXYZ(qx, qy, qz, b.h)) { bp[0] = qx; bp[2] = qz; continue; }
       let ok = false; const wantDown = l > 0.1;
-      for (const up of [0.26, 0.52]) {
-        const u = [q[0], b.p[1]+up, q[2]];
-        if ((b.ground || b.v[1] < 0.5) && !w.hit(u, b.h) && !w.hit([b.p[0], b.p[1]+up, b.p[2]], b.h)) {
+      for (let ui = 0; ui < 2; ui++) {
+        const up = _stepUps[ui];
+        if ((b.ground || b.v[1] < 0.5) && !w.hitXYZ(qx, qy+up, qz, b.h) && !w.hitXYZ(bp[0], qy+up, bp[2], b.h)) {
           let lo = up > 0.3 ? 0.26 : 0, hi = up;
           for (let s = 0; s < 5; s++) {
             const m = (lo + hi) * 0.5;
-            if (!w.hit([q[0], b.p[1]+m, q[2]], b.h) && !w.hit([b.p[0], b.p[1]+m, b.p[2]], b.h)) hi = m;
+            if (!w.hitXYZ(qx, qy+m, qz, b.h) && !w.hitXYZ(bp[0], qy+m, bp[2], b.h)) hi = m;
             else lo = m;
           }
-          const prevY = b.p[1];
-          b.p = [q[0], prevY + hi, q[2]];
-          const dy = b.p[1] - prevY;
-          b.stepSmooth = Math.max(-0.65, Math.min(0.35, (b.stepSmooth || 0) - dy));
+          bp[0] = qx; bp[1] = qy + hi; bp[2] = qz;
+          b.stepSmooth = Math.max(-0.65, Math.min(0.35, (b.stepSmooth || 0) - hi));
           ok = true;
           break;
         }
       }
       if (ok) continue;
-      const through = [...q];
-      through[ax] += Math.sign(d[ax])*.22;
-      if (wantDown && b.h > CRAWL && !w.hit(q, CRAWL) && !w.hit(through, CRAWL)) {
-        b.duck = true; b.h = w.hit(through, DUCK) || w.hit(q, DUCK) ? CRAWL : DUCK; b.p = q; continue;
+      const stepSign = Math.sign(dax);
+      const thx = ax === 0 ? qx + stepSign*.22 : qx;
+      const thz = ax === 2 ? qz + stepSign*.22 : qz;
+      if (wantDown && b.h > CRAWL && !w.hitXYZ(qx, qy, qz, CRAWL) && !w.hitXYZ(thx, qy, thz, CRAWL)) {
+        b.duck = true; b.h = w.hitXYZ(thx, qy, thz, DUCK) || w.hitXYZ(qx, qy, qz, DUCK) ? CRAWL : DUCK;
+        bp[0] = qx; bp[2] = qz; continue;
       }
-      // Only grab/mantle solid voxel ledges in the direction of travel. Doors and lifts cannot be climbed over.
       let mantlingNow = false;
-      if (!b.duck && inp.mz > .3 && d[ax]*(ax === 0 ? sn : cs) > 0 &&
+      if (!b.duck && inp.mz > .3 && dax*(ax === 0 ? sn : cs) > 0 &&
           ((b.ground && (inp.run || inp.hold || inp.jump)) || (!b.ground && b.v[1] > -6) || b._mantleT > 0)) {
-        const reach = [...q];
-        reach[ax] += Math.sign(d[ax])*.28;
+        const rx = ax === 0 ? qx + stepSign*.28 : qx;
+        const rz = ax === 2 ? qz + stepSign*.28 : qz;
         if (b._mantleT > 0 && b._mantleY !== null) {
-          const rem = b._mantleY - b.p[1];
+          const rem = b._mantleY - bp[1];
           if (rem > -0.05 && rem <= 0.34 &&
-              !w.hit([q[0], b._mantleY + 0.002, q[2]], b.h) &&
-              !w.hit([reach[0], b._mantleY + 0.002, reach[2]], TALL)) {
-            const prevY = b.p[1];
-            b.p = [q[0], b._mantleY + 0.002, q[2]];
-            const dy = b.p[1] - prevY;
+              !w.hitXYZ(qx, b._mantleY + 0.002, qz, b.h) &&
+              !w.hitXYZ(rx, b._mantleY + 0.002, rz, TALL)) {
+            const prevY = bp[1];
+            bp[0] = qx; bp[1] = b._mantleY + 0.002; bp[2] = qz;
+            const dy = bp[1] - prevY;
             if (dy > 0) b.stepSmooth = Math.max(-0.65, Math.min(0.35, (b.stepSmooth || 0) - dy));
             b.v[1] = Math.min(b.v[1], 0.45);
-            d[1] = b.v[1] * dt / n;
+            _d[1] = b.v[1] * invN;
             b._mantleT = 0; b._mantleY = null;
             continue;
           }
         }
-        const top = Math.floor((b.p[1]+1.85)/CELL)*CELL;
-        for (let y = top; y > b.p[1]+MANTLE_MIN-1e-4; y -= CELL) {
-          if (!w.at(reach[0],y-.02,reach[2])) continue;
-          if (w.at(reach[0],y+.02,reach[2])) break;
-          const up = y-b.p[1];
-          if (w.hit(b.p,TALL+up) || w.hit([reach[0],y,reach[2]],TALL) || w.hit([q[0],y,q[2]],TALL)) break;
+        const top = Math.floor((bp[1]+1.85)/CELL)*CELL;
+        for (let y = top; y > bp[1]+MANTLE_MIN-1e-4; y -= CELL) {
+          if (!w.at(rx,y-.02,rz)) continue;
+          if (w.at(rx,y+.02,rz)) break;
+          const up = y-bp[1];
+          if (w.hitXYZ(bp[0],bp[1],bp[2],TALL+up) || w.hitXYZ(rx,y,rz,TALL) || w.hitXYZ(qx,y,qz,TALL)) break;
           if (up >= MANTLE_MIN && up <= MANTLE_MAX) {
             const fromGround = b.ground;
             if (b._mantleY !== y || b._mantleT <= 0) b.mantled = true;
             b._mantleY = y; b._mantleT = 0.42;
             const liftV = Math.min(5.2, Math.sqrt(2 * G * (up + 0.14)) + 0.65);
             b.v[1] = Math.max(b.v[1], liftV);
-            d[1] = b.v[1]*dt/n;
+            _d[1] = b.v[1]*invN;
             b.wall = true; b.ground = false; b.coyote = 0;
             if (fromGround && inp.run) b.hop = true;
             mantlingNow = true;
           } else if (b.ground && inp.run && up <= 1.5) {
-            b.v[1] = JUMP; d[1] = JUMP*dt/n; b.hop = true; b.ground = false; b.coyote = 0;
+            b.v[1] = JUMP; _d[1] = JUMP*invN; b.hop = true; b.ground = false; b.coyote = 0;
           } else if (!b.ground) {
-            // Lift at arm speed. Normal substeps still resolve the ceiling and the lip.
             b.v[1] = Math.max(b.v[1], Math.min(5.5, 1.4+up*4));
-            d[1] = b.v[1]*dt/n;
+            _d[1] = b.v[1]*invN;
             b.wall = true;
           }
           break;
         }
       }
       // slip into gaps you nearly line up with, so nobody gets stuck on a doorframe
-      const o = ax === 0 ? 2 : 0; let slip = false; const mid = (Math.floor(b.p[o]*2)+.5)/2-b.p[o]; /* into line with an opening one body wide; only the way you mostly go, or the sides of the gap would push you out again */ if (Math.abs(d[ax]) >= Math.abs(d[o])*.95) for (const e of [mid, mid+(mid < 0 ? .5 : -.5), 0.12, -0.12, 0.3, -0.3]) { if (Math.abs(d[o]) > .002 && e*d[o] < 0) continue; /* never back against the way you are going */ const u = [...q]; u[o] += e; const side = [...b.p]; side[o] += e; if (!w.hit(u, b.h) && !w.hit(side, b.h)) { if (Math.abs(e) <= .06) b.p = u; else b.p[o] += Math.sign(e)*.06; slip = true; break; } }
+      const o = ax === 0 ? 2 : 0; let slip = false;
+      const mid = (Math.floor(bp[o]*2)+.5)/2 - bp[o];
+      if (Math.abs(dax) >= Math.abs(_d[o])*.95) {
+        _slipOffs[0] = mid;
+        _slipOffs[1] = mid + (mid < 0 ? .5 : -.5);
+        for (let ei = 0; ei < 6; ei++) {
+          const e = _slipOffs[ei];
+          if (Math.abs(_d[o]) > .002 && e*_d[o] < 0) continue;
+          const ux = o === 0 ? qx + e : qx, uz = o === 2 ? qz + e : qz;
+          const sx = o === 0 ? bp[0] + e : bp[0], sz = o === 2 ? bp[2] + e : bp[2];
+          if (!w.hitXYZ(ux, qy, uz, b.h) && !w.hitXYZ(sx, qy, sz, b.h)) {
+            if (Math.abs(e) <= .06) { bp[0] = ux; bp[2] = uz; }
+            else bp[o] += Math.sign(e)*.06;
+            slip = true; break;
+          }
+        }
+      }
       if (!slip) {
         if (mantlingNow) {
-          // Preserve gentle forward press while actively mantling so the player cleanly crests the lip
-          const dirSign = Math.sign(d[ax]);
-          b.v[ax] = dirSign * Math.max(Math.abs(b.v[ax]), SPEED * 0.65);
-          d[ax] = 0;
+          b.v[ax] = stepSign * Math.max(Math.abs(b.v[ax]), SPEED * 0.65);
+          _d[ax] = 0;
         } else {
-          b.v[ax] = 0; d[ax] = 0;
+          b.v[ax] = 0; _d[ax] = 0;
         }
       }
     }
-    const q = [b.p[0], b.p[1]+d[1], b.p[2]];
-    if (!w.hit(q, b.h)) { b.p = q; if (d[1] !== 0) b.ground = false; }
-    else if (d[1] < 0) { let lo = 0, hi = -d[1]; for (let j = 0; j < 6; j++) { const m = (lo+hi)/2; w.hit([b.p[0], b.p[1]-m, b.p[2]], b.h) ? hi = m : lo = m; } b.p[1] -= lo; if (!b.ground && b.v[1] < -4.6) b.land = -b.v[1]*1.36; b.v[1] = 0; d[1] = 0; b.ground = true; }
-    else { b.v[1] = 0; d[1] = 0; }
+    const ny = bp[1] + _d[1];
+    if (!w.hitXYZ(bp[0], ny, bp[2], b.h)) { bp[1] = ny; if (_d[1] !== 0) b.ground = false; }
+    else if (_d[1] < 0) {
+      let lo = 0, hi = -_d[1];
+      for (let j = 0; j < 6; j++) {
+        const m = (lo+hi)*0.5;
+        w.hitXYZ(bp[0], bp[1]-m, bp[2], b.h) ? hi = m : lo = m;
+      }
+      bp[1] -= lo;
+      if (!b.ground && b.v[1] < -4.6) b.land = -b.v[1]*1.36;
+      b.v[1] = 0; _d[1] = 0; b.ground = true;
+    } else {
+      b.v[1] = 0; _d[1] = 0;
+    }
     if (b.cool <= 0 && capture(b)) return;
   }
-  if (!b.ground && b.v[1] < -6 && w.gone(b.p) && !b.crossing) {
+  if (!b.ground && b.v[1] < -6 && w.gone(bp) && !b.crossing) {
     b.crossing = true;
-    const dest = w.poolExit(b.p, inp.level || 1);
+    const dest = w.poolExit(bp, inp.level || 1);
     if (dest) {
-      b.p = dest; b.v = [0,-1.5,0]; b.cool = .8; b.transferred = true;
+      bp[0] = dest[0]; bp[1] = dest[1]; bp[2] = dest[2];
+      b.v[0] = 0; b.v[1] = -1.5; b.v[2] = 0;
+      b.cool = .8; b.transferred = true;
       b.coyote = 0; b.jumpBuf = 0; b.stepSmooth = 0; b._mantleT = 0; b._mantleY = null;
     }
   }
   if (b.ground) {
     b.crossing = false;
-    if (b.jumpBuf > 0 && !b.climb && !b.swim && !w.hit([b.p[0], b.p[1]+0.2, b.p[2]], b.h)) {
+    if (b.jumpBuf > 0 && !b.climb && !b.swim && !w.hitXYZ(bp[0], bp[1]+0.2, bp[2], b.h)) {
       b.again = 1;
       b.kicks = can & 1 ? 2 : 1;
       b.grip = can & 2 ? 2.6 : .48;
@@ -405,7 +591,7 @@ export function step(b, inp, dt, w) {
     }
   }
   if (b.duck) {
-    if (!inp.duck && !w.hit(b.p, TALL)) { b.duck = false; b.h = TALL; }
-    else if (b.h === CRAWL && !w.hit(b.p, DUCK)) b.h = DUCK;
+    if (!inp.duck && !w.hitXYZ(bp[0], bp[1], bp[2], TALL)) { b.duck = false; b.h = TALL; }
+    else if (b.h === CRAWL && !w.hitXYZ(bp[0], bp[1], bp[2], DUCK)) b.h = DUCK;
   }
 }

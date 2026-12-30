@@ -80,3 +80,15 @@ test "nearby 32 bit crate keys remain distinct" {
     assert !close(a, b)
     assert !close(bv_particle_life_impl(5, 2147483647.0), bv_particle_life_impl(5, 2147483648.0))
 }
+
+test "fused horizontal particle step matches drag plus bubble or turbulence" {
+    let dt = 0.016
+    let drag = bv_particle_drag_impl(1)
+    let base = bv_particle_step_impl(3.2, 0.0, drag, dt)
+    assert close(bv_particle_step_horiz_impl(3.2, drag, 0.5, 1.2, 0.0, 0, dt), base)
+    let drifted = bv_particle_drift_impl(base, 0.5, 1.2, 0.35, dt)
+    assert close(bv_particle_step_horiz_impl(3.2, drag, 0.5, 1.2, 0.35, 0, dt), drifted)
+    let wob = bv_bubble_wobble_impl(0.5, 1.2)
+    assert close(bv_particle_step_horiz_impl(3.2, drag, 0.5, 1.2, 0.35, 1, dt), wob)
+    assert std.f64.is_finite(bv_particle_step_horiz_impl(std.f64.NAN, std.f64.INFINITY, std.f64.NAN, 0.0, std.f64.INFINITY, 0, dt))
+}

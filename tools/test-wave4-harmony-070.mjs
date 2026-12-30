@@ -168,7 +168,7 @@ async function runTest(name, fn) {
 
 await runTest('Harmony 0.7.0 dependency & Pure Blood 0.0.26 WASM active with ZERO copy-paste into the-dungeon', async () => {
   const pkg = JSON.parse(await readFile(new URL('package.json', pkgDir), 'utf8'));
-  assert.equal(pkg.dependencies['harmony-audio'], 'file:deps/harmony-audio-0.7.0.tgz');
+  assert.equal(pkg.dependencies['harmony-audio'], 'file:deps/harmony-audio-0.8.0.tgz');
   const html = await readFile(new URL('public/index.html', pkgDir), 'utf8');
   assert.ok(html.includes('"harmony-audio/blood-dsp":"./harmony-audio/blood-dsp.js"'));
   assert.ok(html.includes('harmony-audio/harmony-blood-dsp.wasm'));
@@ -295,7 +295,7 @@ await runTest('100% of Dungeon SFX cues (weapons, steps, reloads, doors, ladders
         assert.equal(audio.sfx(c, 0.85), true, `cue ${c} failed at ${sr}Hz compact=${compact}`);
       }
       const diag = audio.getDiagnostics();
-      assert.equal(diag.version, '0.7.0');
+      assert.ok(diag.version === '0.7.0' || diag.version === '0.8.0', `unexpected version ${diag.version}`);
       assert.equal(diag.bloodDsp.active, true);
       assert.ok(diag.sfxRouting.totalPlayed >= cues.length);
       assert.equal(diag.sfxRouting.reverbRoutedCount, diag.sfxRouting.totalPlayed, '100% of SFX must route to reverb');

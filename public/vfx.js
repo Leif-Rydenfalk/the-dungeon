@@ -308,6 +308,9 @@ export class Vfx {
     if (gunScene) this._initGunMeshes(gunScene);
     this.onBounce = opts.onBounce ?? null;
     this._eject = [0,0,0];
+    this._lootCacheRef = null; this._lootCacheLen = -1; this._lootBeacons = null;
+    this._useCacheRef = null; this._useCacheLen = -1; this._useBeaconGrid = null; this._useShaftList = null;
+    this._panelCacheRef = null; this._panelCacheLen = -1; this._panelGrid = null;
     this.casings = Array.from({ length: B.casings }, () => ({
       p: [0,0,0], v: [0,0,0], active: false, sleeping: false,
       age: 0, mat: 0, floor: null, callback: null,
@@ -1146,6 +1149,65 @@ export class Vfx {
     }
   }
 
+  _getBeaconLoot(worldLoot) {
+    if (!worldLoot || !worldLoot.length) return null;
+    if (this._lootCacheRef === worldLoot && this._lootCacheLen === worldLoot.length) return this._lootBeacons;
+    const out = [];
+    for (let i = 0; i < worldLoot.length; i++) {
+      const l = worldLoot[i];
+      if (!l) continue;
+      const k = l.k;
+      if (k === 'j' || k === 'w' || k === 'k' || k === 'u') out.push(i, l);
+    }
+    this._lootCacheRef = worldLoot;
+    this._lootCacheLen = worldLoot.length;
+    this._lootBeacons = out;
+    return out;
+  }
+
+  _ensureUseCaches(uses) {
+    if (!uses || !uses.length) return;
+    if (this._useCacheRef === uses && this._useCacheLen === uses.length) return;
+    const grid = new Map();
+    const shafts = [];
+    for (let i = 0; i < uses.length; i++) {
+      const u = uses[i];
+      if (!u || !u.p) continue;
+      const k = u.kind;
+      if (k === 'chest' || k === 'idol' || k === 'heart') {
+        const gx = Math.floor(u.p[0] / 32), gz = Math.floor(u.p[2] / 32);
+        const key = (gx + 2048) * 4096 + (gz + 2048);
+        let bucket = grid.get(key);
+        if (!bucket) grid.set(key, bucket = []);
+        bucket.push(u);
+      }
+      if (k === 'heart' || k === 'idol' || k === 'elev') shafts.push(i, u);
+    }
+    this._useCacheRef = uses;
+    this._useCacheLen = uses.length;
+    this._useBeaconGrid = grid;
+    this._useShaftList = shafts;
+  }
+
+  _getBrightPanelGrid(panels) {
+    if (!panels || !panels.length) return null;
+    if (this._panelCacheRef === panels && this._panelCacheLen === panels.length) return this._panelGrid;
+    const grid = new Map();
+    for (let i = 0; i < panels.length; i++) {
+      const l = panels[i];
+      if (!l || l[7] || l[5] < 0.62) continue;
+      const gx = Math.floor(l[0] / 32), gz = Math.floor(l[2] / 32);
+      const key = (gx + 2048) * 4096 + (gz + 2048);
+      let bucket = grid.get(key);
+      if (!bucket) grid.set(key, bucket = []);
+      bucket.push(l);
+    }
+    this._panelCacheRef = panels;
+    this._panelCacheLen = panels.length;
+    this._panelGrid = grid;
+    return grid;
+  }
+
   // 5. Crisp loot-beacon shimmer particles for relics, weapons, chests, idols, hearts, and nearby drops
   emitLootBeacons(dt, worldLoot, taken, uses, got, drops, camPos) {
     if (!camPos) return;
@@ -1157,12 +1219,13 @@ export class Vfx {
     const maxD2 = this.compact ? 484 : 900; // 22m / 30m
     let budget = steps;
 
-    // Priority 1: relics ('j') & weapons ('w')
-    if (worldLoot) {
-      for (let i = 0; i < worldLoot.length && budget > 0; i++) {
+    // Priority 1: pre-filtered relics ('j'), weapons ('w'), hearts ('k') & upgrades ('u')
+    const bl = this._getBeaconLoot(worldLoot);
+    if (bl) {
+      for (let idx = 0; idx < bl.length && budget > 0; idx += 2) {
+        const i = bl[idx];
         if (taken.has(i)) continue;
-        const l = worldLoot[i];
-        if (l.k !== 'j' && l.k !== 'w' && l.k !== 'k' && l.k !== 'u') continue;
+        const l = bl[idx + 1];
         const dx = l.p[0] - cx, dy = l.p[1] - cy, dz = l.p[2] - cz;
         if (dx * dx + dy * dy + dz * dz > maxD2) continue;
         if (this._rand() > 0.35) continue;
@@ -1182,24 +1245,36 @@ export class Vfx {
       }
     }
 
-    // Priority 2: unopened chests, idols, hearts
+    // Priority 2: spatially bucketed unopened chests, idols, hearts (3x3 32m XZ neighborhood)
     if (uses && budget > 0) {
-      for (let i = 0; i < uses.length && budget > 0; i++) {
-        const u = uses[i];
-        if ((u.kind !== 'chest' && u.kind !== 'idol' && u.kind !== 'heart') || got?.has(u.id)) continue;
-        const dx = u.p[0] - cx, dy = u.p[1] - cy, dz = u.p[2] - cz;
-        if (dx * dx + dy * dy + dz * dz > maxD2) continue;
-        if (this._rand() > 0.4) continue;
-        const a = this._rand() * 6.283, r = 0.15 + this._rand() * 0.42;
-        const isChest = u.kind === 'chest';
-        this._spawnSoft(
-          u.p[0] + Math.cos(a) * r, u.p[1] + (isChest ? -0.35 : 0.2) + this._rand() * 0.4, u.p[2] + Math.sin(a) * r,
-          0, 0.48 + this._rand() * 0.45, 0,
-          1.1 + this._rand() * 0.7, 0.10, 0.02,
-          isChest ? 1.75 : 1.45, isChest ? 1.30 : 0.62, isChest ? 0.45 : 2.05,
-          0, -0.12, 0.8, 0.24, SK_LOOT, 0
-        );
-        budget--;
+      this._ensureUseCaches(uses);
+      const grid = this._useBeaconGrid;
+      if (grid && grid.size) {
+        const gcx = Math.floor(cx / 32), gcz = Math.floor(cz / 32);
+        for (let ox = -1; ox <= 1 && budget > 0; ox++) {
+          const row = (gcx + ox + 2048) * 4096;
+          for (let oz = -1; oz <= 1 && budget > 0; oz++) {
+            const bucket = grid.get(row + (gcz + oz + 2048));
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length && budget > 0; i++) {
+              const u = bucket[i];
+              if (got?.has(u.id)) continue;
+              const dx = u.p[0] - cx, dy = u.p[1] - cy, dz = u.p[2] - cz;
+              if (dx * dx + dy * dy + dz * dz > maxD2) continue;
+              if (this._rand() > 0.4) continue;
+              const a = this._rand() * 6.283, r = 0.15 + this._rand() * 0.42;
+              const isChest = u.kind === 'chest';
+              this._spawnSoft(
+                u.p[0] + Math.cos(a) * r, u.p[1] + (isChest ? -0.35 : 0.2) + this._rand() * 0.4, u.p[2] + Math.sin(a) * r,
+                0, 0.48 + this._rand() * 0.45, 0,
+                1.1 + this._rand() * 0.7, 0.10, 0.02,
+                isChest ? 1.75 : 1.45, isChest ? 1.30 : 0.62, isChest ? 0.45 : 2.05,
+                0, -0.12, 0.8, 0.24, SK_LOOT, 0
+              );
+              budget--;
+            }
+          }
+        }
       }
     }
 
@@ -1278,30 +1353,39 @@ export class Vfx {
     const floorHint = inRoom?.b ? inRoom.b[2] : (cy - 6);
     const isOpenSky = !!(inRoom && (inRoom.garden || inRoom.th === 'sky' || inRoom.th === 'sky-lobby' || inRoom.th === 'inner-court' || inRoom.m?.[2] === 20 || inRoom.m?.[2] === 22));
 
-    // 1. Bright ceiling panels & skylight openings from world layout
+    // 1. Spatially bucketed bright ceiling panels & skylight openings from world layout
     const panels = world?.l?.w?.panels;
-    if (panels && panels.length) {
+    const pGrid = this._getBrightPanelGrid(panels);
+    if (pGrid && pGrid.size) {
       const minBright = this.compact ? 0.95 : 0.62;
-      for (let i = 0; i < panels.length; i++) {
-        const l = panels[i];
-        if (!l || l[7]) continue;
-        const bright = l[5];
-        if (bright < minBright) continue;
-        const dx = l[0] - cx, dy = l[1] - cy, dz = l[2] - cz;
-        if (dy < -1.5 || dy > 32) continue;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > maxDist2) continue;
-        const dist = Math.sqrt(d2);
-        const w = Math.max(1.2, Math.min(5.2, Math.max(l[3], l[4]) * 1.45));
-        const h = Math.max(2.5, Math.min(22, l[1] - floorHint));
-        const tint = PANEL_TINT[l[6]] || PANEL_TINT[4];
-        const alpha = Math.min(0.11, (0.022 + Math.min(1.6, bright) * 0.032) * (isOpenSky ? 1.35 : 1.0) * moodScale * (this.compact ? 0.72 : 1.0));
-        const score = (bright * 24 + (l[3] + l[4]) * 2.5) / (1 + dist * 0.09);
-        const tilt = isOpenSky ? 0.14 : 0.04;
-        this._offerShaft(
-          score, l[0], l[1] - h, l[2], w, h,
-          tint[0], tint[1], tint[2], alpha, tilt, tilt * 0.6, (l[0] * 0.37 + l[2] * 0.29)
-        );
+      const radCells = this.compact ? 1 : 2;
+      const gcx = Math.floor(cx / 32), gcz = Math.floor(cz / 32);
+      for (let ox = -radCells; ox <= radCells; ox++) {
+        const row = (gcx + ox + 2048) * 4096;
+        for (let oz = -radCells; oz <= radCells; oz++) {
+          const bucket = pGrid.get(row + (gcz + oz + 2048));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const l = bucket[i];
+            const bright = l[5];
+            if (bright < minBright) continue;
+            const dx = l[0] - cx, dy = l[1] - cy, dz = l[2] - cz;
+            if (dy < -1.5 || dy > 32) continue;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > maxDist2) continue;
+            const dist = Math.sqrt(d2);
+            const w = Math.max(1.2, Math.min(5.2, Math.max(l[3], l[4]) * 1.45));
+            const h = Math.max(2.5, Math.min(22, l[1] - floorHint));
+            const tint = PANEL_TINT[l[6]] || PANEL_TINT[4];
+            const alpha = Math.min(0.11, (0.022 + Math.min(1.6, bright) * 0.032) * (isOpenSky ? 1.35 : 1.0) * moodScale * (this.compact ? 0.72 : 1.0));
+            const score = (bright * 24 + (l[3] + l[4]) * 2.5) / (1 + dist * 0.09);
+            const tilt = isOpenSky ? 0.14 : 0.04;
+            this._offerShaft(
+              score, l[0], l[1] - h, l[2], w, h,
+              tint[0], tint[1], tint[2], alpha, tilt, tilt * 0.6, (l[0] * 0.37 + l[2] * 0.29)
+            );
+          }
+        }
       }
     }
 
@@ -1320,27 +1404,28 @@ export class Vfx {
       }
     }
 
-    // 3. Portal / sanctum accent shafts around idols & hearts
+    // 3. Portal / sanctum accent shafts around pre-filtered idols, hearts & elevators
     const uses = world?.l?.w?.uses;
     if (uses && uses.length && !this.compact) {
-      for (let i = 0; i < uses.length; i++) {
-        const u = uses[i];
-        if (!u || (u.kind !== 'heart' && u.kind !== 'idol' && u.kind !== 'elev')) continue;
-        const p = u.p;
-        if (!p) continue;
-        const dx = p[0] - cx, dy = p[1] - cy, dz = p[2] - cz;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > maxDist2) continue;
-        const isHeart = u.kind === 'heart';
-        const isElev = u.kind === 'elev';
-        this._offerShaft(
-          30 / (1 + Math.sqrt(d2) * 0.1), p[0], p[1] - 0.5, p[2],
-          isElev ? 2.8 : 1.6, isElev ? 11 : 6.5,
-          isHeart ? 1.15 : isElev ? 0.75 : 1.1,
-          isHeart ? 0.38 : isElev ? 0.96 : 0.88,
-          isHeart ? 1.45 : isElev ? 1.15 : 0.44,
-          0.062 * moodScale, 0.0, 0.0, i * 1.1
-        );
+      this._ensureUseCaches(uses);
+      const su = this._useShaftList;
+      if (su) {
+        for (let idx = 0; idx < su.length; idx += 2) {
+          const i = su[idx], u = su[idx + 1], p = u.p;
+          const dx = p[0] - cx, dy = p[1] - cy, dz = p[2] - cz;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > maxDist2) continue;
+          const isHeart = u.kind === 'heart';
+          const isElev = u.kind === 'elev';
+          this._offerShaft(
+            30 / (1 + Math.sqrt(d2) * 0.1), p[0], p[1] - 0.5, p[2],
+            isElev ? 2.8 : 1.6, isElev ? 11 : 6.5,
+            isHeart ? 1.15 : isElev ? 0.75 : 1.1,
+            isHeart ? 0.38 : isElev ? 0.96 : 0.88,
+            isHeart ? 1.45 : isElev ? 1.15 : 0.44,
+            0.062 * moodScale, 0.0, 0.0, i * 1.1
+          );
+        }
       }
     }
   }
@@ -1510,17 +1595,10 @@ export class Vfx {
         continue;
       }
       this.sage[i] = age;
-      const phase = this.sphase[i], drag = this.sdrag[i];
-      let vx = bv.bv_particle_step(this.svx[i], 0, drag, h);
+      const phase = this.sphase[i], drag = this.sdrag[i], turb = this.sturb[i], isBub = this.skind[i] === SK_BUBBLE ? 1 : 0;
+      const vx = bv.bv_particle_step_horiz(this.svx[i], drag, age, phase, turb, isBub, h);
       const vy = bv.bv_particle_step(this.svy[i], this.sgrav[i], drag, h);
-      let vz = bv.bv_particle_step(this.svz[i], 0, drag, h);
-      if (this.skind[i] === SK_BUBBLE) {
-        vx = bv.bv_bubble_wobble(age, phase);
-        vz = bv.bv_bubble_wobble(age, phase+1.57);
-      } else if (this.sturb[i]) {
-        vx = bv.bv_particle_drift(vx, age, phase, this.sturb[i], h);
-        vz = bv.bv_particle_drift(vz, age, phase+1.57, this.sturb[i], h);
-      }
+      const vz = bv.bv_particle_step_horiz(this.svz[i], drag, age, phase + 1.57, turb, isBub, h);
       this.svx[i] = vx; this.svy[i] = vy; this.svz[i] = vz;
       this.spx[i] = bv.bv_particle_move(this.spx[i], vx, h);
       this.spy[i] = bv.bv_particle_move(this.spy[i], vy, h);

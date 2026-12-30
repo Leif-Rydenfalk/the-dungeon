@@ -97,7 +97,7 @@ footer{font:12px ui-monospace,monospace;color:#aec4bf;margin-top:1em}
 </section>
 <footer>Use the same code and name to keep your gear, gold and skills.</footer>
 </main>
-<small id="build">v0.5.0 · Blood<span id="revision"></span></small>
+<small id="build">v0.5.1 · Blood<span id="revision"></span></small>
 <script>
 const $ = s => document.querySelector(s), inp = $('#in'), cells = [...document.querySelectorAll('#code b')];
 const here = location.pathname.replace(/\/?$/, '/'), valid = c => typeof c === 'string' && /^\d{6}$/.test(c);
@@ -105,7 +105,7 @@ Promise.all([
   fetch(here+'version.txt', { cache: 'no-store', redirect: 'error' }).then(r => r.ok ? r.text() : '').catch(() => ''),
   fetch(here+'release.txt', { cache: 'no-store', redirect: 'error' }).then(r => r.ok ? r.text() : '').catch(() => ''),
 ]).then(([ver, rev]) => {
-  const v = /^\d+\.\d+\.\d+/.test(ver.trim()) ? ver.trim() : '0.5.0';
+  const v = /^\d+\.\d+\.\d+/.test(ver.trim()) ? ver.trim() : '0.5.1';
   const b = $('#build');
   if (b?.firstChild) b.firstChild.nodeValue = 'v'+v+' · Blood';
   const revision = rev.trim();

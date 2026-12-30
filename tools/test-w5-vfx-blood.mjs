@@ -62,7 +62,7 @@ const expected = `abi_version frame surface water_depth
   casing_step_x casing_step_y casing_step_z casing_bounce_gain casing_bounce_pitch
   casing_velocity casing_spin casing_contact casing_floor casing_eject
   particle_count particle_velocity particle_drag particle_fade particle_size particle_life
-  particle_step particle_move particle_reflect particle_drift particle_profile bubble_wobble
+  particle_step particle_step_horiz particle_move particle_reflect particle_drift particle_profile bubble_wobble
   weapon_phase weapon_sway_x weapon_sway_y weapon_lag weapon_rate weapon_kick weapon_impulse
   weapon_bob_roll weapon_recoil_step weapon_pose weapon_reload weapon_ammo_led weapon_led_pulse
   speaker_pulse beacon_scale beacon_alpha`.split(/\s+/).map(s => 'bv_' + s).sort();

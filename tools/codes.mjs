@@ -1,7 +1,7 @@
 // Do games with a join code work, and stay apart? node tools/codes.mjs http://127.0.0.1:8667/dungeon/ [--flood] [--guess]
 // Makes two new games (given back after two days unless somebody plays). --guess tries wrong codes until the server says stop: only on a spare server.
 import { readFileSync } from 'node:fs';
-const cargoVersion = readFileSync(new URL('../server/Cargo.toml', import.meta.url), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1] || '0.5.0';
+const cargoVersion = readFileSync(new URL('../server/Cargo.toml', import.meta.url), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1] || '0.5.1';
 const base = new URL(process.argv[2]), has = f => process.argv.includes(f); let bad = 0; const ok = (n, v, x = '') => { console.log(v ? 'ok  ' : 'FAIL', n, x); if (!v) bad++; }, wait = ms => new Promise(r => setTimeout(r, ms)), until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now()-t < ms) { if (f()) return true; await wait(50); } return false; };
 const get = (p, o) => fetch(new URL(p, base), o);
 const open = async code => { const ws = new WebSocket(new URL(code+'/ws', base).href.replace(/^http/, 'ws')), c = { ws, n: 0, joined: 0, all: [], send: m => ws.readyState === 1 && ws.send(typeof m === 'string' ? m : JSON.stringify(m)) }; ws.onmessage = e => { const m = JSON.parse(e.data); if (m.t === 'w') c.w = m; else if (m.t === 's') { c.s = m; c.n++; } else { if (m.t === 'joined') c.joined = m.pid; c.all.push(m); } }; ws.onclose = () => c.closed = true; ws.onerror = () => c.closed = true; await until(() => c.w || c.closed); return c; };
